@@ -217,6 +217,7 @@ class Apps:
         self.root.mkdir(parents=True, exist_ok=True)
         self.secret = secrets.token_bytes(24)       # frame addresses change at each start
         self.asking = {}                            # app id -> lock: one question to a model at a time
+        self.media_jobs = {}                        # 2.41.0: media key -> the task making it (asked twice, made once)
         self.preview_data = {}                      # frame key -> what the preview page answers with (2.35.0)
         self.preview_results = {}                   # frame key -> what the preview page sent back (2.36.0)
         self.previewing = asyncio.Lock()            # one preview at a time: a headless browser is not small
@@ -333,7 +334,7 @@ class Apps:
              "icon": icon or {"emoji": "🎮" if kind == "game" else "🎛️",
                               "color": COLORS[int(hashlib.sha1(app_id.encode()).hexdigest(), 16) % len(COLORS)]},
              "device": device, "dims": dims, "versions": [], "current": None, "source": source,
-             "permissions": {"control": False, "ai": False}, "shortcut": False, "chat_id": None, "building": None,
+             "permissions": {"control": False, "ai": False, "media": False}, "shortcut": False, "chat_id": None, "building": None,
              "installed": None, "created": now()}
         (self._dir(app_id) / "draft").mkdir(parents=True, exist_ok=True)
         return self._save(m)
@@ -349,7 +350,7 @@ class Apps:
                          "color": str(changes["icon"].get("color") or m["icon"].get("color"))[:9]}
         if isinstance(changes.get("permissions"), dict):
             m["permissions"] = {**(m.get("permissions") or {}),
-                                **{k: bool(v) for k, v in changes["permissions"].items() if k in ("control", "ai")}}
+                                **{k: bool(v) for k, v in changes["permissions"].items() if k in ("control", "ai", "media")}}
         if "shortcut" in changes:
             m["shortcut"] = bool(changes["shortcut"])
         return self._save(m)
@@ -427,6 +428,50 @@ class Apps:
             raise AppError(f"{m['name']} has no version {n or ''} yet: build it first".replace("  ", " "))
         return self._dir(app_id) / f"v{n}"
 
+    # ---------------------------------------------------------------- templates (2.41.0)
+    TEMPLATE_WORDS = [            # first match wins; the words a request uses for each kind (whole words)
+        ("board", r"\b(chess|checkers|draughts|connect ?(four|4)|four in a row|tic.?tac.?toe|noughts|othello|reversi|"
+                  r"board game|go|mancala|card game|cards|turn.based)\b"),
+        ("tower", r"\b(tower defen[cs]e|defen[cs]e|towers?|creeps)\b"),
+        ("racer", r"\b(rac(e|es|ing|er)|kart|drift(ing)?|laps?|circuit|race ?track)\b"),
+        ("platformer", r"\b(platform(er|s)?|jump(ing)?|mario|side.?scroll(er|ing)?|runner|climb(ing)?)\b"),
+        ("maze", r"\b(maze|pac.?man|labyrinth|dots|ghosts?|dungeon|snakes?)\b"),
+        ("sports", r"\b(football|soccer|basketball|hockey|tennis|golf|sports?|goals?|penalt(y|ies))\b"),
+        ("paddle", r"\b(pong|paddles?|breakout|bricks?|air hockey)\b"),
+        ("arena3d", r"\b(tanks?|arena|third.person|battle royale|mechs?)\b"),
+        ("shooter", r"\b(shoot(er|ing)?|space|asteroids?|invaders?|bullets?|zombies?|enem(y|ies)|survive|waves?|guns?|"
+                    r"twin.stick)\b"),
+    ]
+
+    def templates(self):
+        """The game templates kimi/game comes with: [{kind, title, dims, about, lines}]."""
+        f = LIB / "kimi-game" / "templates" / "index.json"
+        return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else []
+
+    def pick_template(self, prompt, dims=""):
+        """The template closest to a request, by the words it uses (3D asks get a 3D one)."""
+        text = str(prompt or "").lower()
+        three = str(dims or "").upper() == "3D" or bool(re.search(r"\b3d\b|three.?dimension", text))
+        for kind, words in self.TEMPLATE_WORDS:
+            if re.search(words, text):
+                if three and kind not in ("racer", "arena3d"):
+                    return "arena3d" if kind in ("shooter", "maze", "sports") else kind
+                return kind
+        return "arena3d" if three else "shooter"
+
+    def use_template(self, app_id, kind):
+        """Put a template into the app's draft as its index.html (anything else the draft had stays)."""
+        src = LIB / "kimi-game" / "templates" / f"{re.sub(r'[^a-z0-9]', '', str(kind).lower())}.html"
+        if not src.is_file():
+            raise AppError(f"There is no {kind} template. There are: " + ", ".join(t["kind"] for t in self.templates()))
+        draft = self._dir(app_id) / "draft"
+        draft.mkdir(parents=True, exist_ok=True)
+        html = src.read_text(encoding="utf-8")
+        m = self.manifest(app_id)
+        html = re.sub(r"<title>[^<]*</title>", f"<title>{m['name']}</title>", html, count=1)
+        (draft / "index.html").write_text(html, encoding="utf-8")
+        return draft / "index.html"
+
     def reset_draft(self, app_id, fresh=False):
         """The builder's folder: a copy of the version in use (so a rebuild improves it), or empty (fresh)."""
         m = self.manifest(app_id)
@@ -463,6 +508,12 @@ class Apps:
             return SDK, app_id, int(n)
         if path in ("_preview.html", "_preview.js"):          # 2.35.0: the page an app is tried in
             return EXAMPLES / path[1:], app_id, int(n)
+        if path.startswith("_media/"):                       # 2.41.0: pictures and music the app had made
+            base = (self._dir(app_id) / "media").resolve()
+            target = (base / path[7:]).resolve()
+            if base not in target.parents or not target.is_file():
+                raise KeyError(path)
+            return target, app_id, int(n)
         if path.startswith("_lib/"):
             base = LIB.resolve()
             target = (base / path[5:]).resolve()
@@ -654,11 +705,22 @@ class Apps:
     def import_bytes(self, data, origin="a file", device=None):
         """Install an app from a .kimiapp file's bytes (or a zip of a folder with index.html). A device panel made
         elsewhere is bound to `device` (one of this computer's) when given; otherwise it waits to be bound."""
+        desktop = ("This is a desktop program (a game or app packaged to install on its own), not a KimiLM app. "
+                   "Install it on the computer instead: on Linux, unpack the .tar.gz with its install-linux.sh "
+                   "(or run the AppImage); on Windows, run the setup .exe. Games made for KimiLM come as .kimiapp "
+                   "files or appear under Games → examples.")
+        head = bytes(data[:264])
+        if head[:2] == b"\x1f\x8b" or head[:2] == b"MZ" or head[:4] == b"\x7fELF" or head[257:262] == b"ustar":
+            raise AppError(desktop)                       # 2.41.0: a .tar.gz, an .exe, an AppImage or a tar
         try:
             z = zipfile.ZipFile(io.BytesIO(data))
         except zipfile.BadZipFile:
             raise AppError("That is not an app file (.kimiapp)") from None
         names = [n for n in z.namelist() if not n.endswith("/")]
+        base = {n.rsplit("/", 1)[-1].lower() for n in names}
+        if base & {"app.asar", "chrome-sandbox", "libffmpeg.so", "ffmpeg.dll", "licenses.chromium.html", "resources.pak"} \
+                or any(n.lower().endswith(".exe") for n in names):
+            raise AppError(desktop)                       # an Electron or other desktop program in a zip
         if len(names) > MAX_FILES + 1:
             raise AppError("The app file has too many files")
         if sum(i.file_size for i in z.infolist()) > MAX_APP_BYTES + 200_000:
@@ -825,7 +887,11 @@ class Apps:
         if m.get("kind") == "device" and not (m.get("device") or {}).get("id"):
             raise AppError("Choose this panel's device first (it was made on another computer)")
         draft = self.reset_draft(m["id"], fresh=fresh or not m.get("current"))
-        message = self.request(m, prompt, draft, rebuild=bool(m.get("current")) and not fresh)
+        template = None
+        if m["kind"] == "game" and not (m.get("current") and not fresh):
+            template = self.pick_template(prompt, m.get("dims") or dims)       # 2.41.0: start from a working game
+            self.use_template(m["id"], template)
+        message = self.request(m, prompt, draft, rebuild=bool(m.get("current")) and not fresh, template=template)
         chat = self.app.create_chat(project_id=project_id, title=f"{'Rebuild' if m.get('current') else 'Build'}: {m['name']}",
                                     model=model or None, harness="app-builder", folders=[str(draft)], origin="app")
         # the builder writes only in the app's own draft folder (the chat's one folder): that needs no yes each time
@@ -861,17 +927,21 @@ class Apps:
         text = " ".join(out).strip()
         return (text[:1].upper() + text[1:]) if text else ("New game" if kind == "game" else "Control panel")
 
-    def request(self, m, prompt, draft, rebuild=False):
+    def request(self, m, prompt, draft, rebuild=False, template=None):
         """The first message to the App builder: what to make, for which device, and where."""
         lines = []
         if m["kind"] == "game":
             dims = (m.get("dims") or "").upper()
             lines.append(f"Build a game called “{m['name']}”{f' in {dims}' if dims in ('2D', '3D') else ''}: {prompt}")
-            lines.append("Things the player moves must move smoothly (requestAnimationFrame, keys and touch, a gamepad "
-                         "if one is there), and the computer must play too (an opponent, enemies or a rival with a "
-                         "simple, beatable strategy written in the code). Show the score and how to play on the "
-                         "screen, and let the player start again." + (" For 3D use three.js: import * as THREE from "
-                                                                      "'three' in a module script." if dims == "3D" else ""))
+            if template:
+                about = next((t["about"] for t in self.templates() if t["kind"] == template), "")
+                lines.append(f"The folder starts with the kimi/game template “{template}” ({about}). Read index.html, "
+                             "then change it into the game asked for: its name, rules, shapes, colours, the computer's "
+                             "strategy and the how-to-play lines. Keep using the engine. If another template fits "
+                             "better, call game_template first.")
+            else:
+                lines.append("Make it with kimi/game (see the reference in your instructions): the computer must play "
+                             "too, with a strategy that can be beaten.")
         else:
             dev = m.get("device") or {}
             lines.append(f"Build a control panel called “{m['name']}” for the device {dev.get('name')} "
@@ -973,6 +1043,17 @@ class Apps:
     def _say(self, chat_id, text):
         self.app.bus.publish("notify", title="Apps", body=text, level="info", chat_id=chat_id)
 
+    def building_app(self, chat_id):
+        """The app a chat builds (its manifest), or None."""
+        for app_id in self._ids():
+            try:
+                m = self.manifest(app_id)
+            except KeyError:
+                continue
+            if chat_id in (m.get("chats") or []):
+                return m
+        return None
+
     def saved_by_tool(self, chat_id, notes, model=""):
         """save_app: the app this chat builds, saved from its draft."""
         for app_id in self._ids():
@@ -1011,6 +1092,61 @@ class Apps:
                 out = await self.app.llm.complete(messages, max_tokens=min(1200, int(max_tokens)), temperature=0.5,
                                                   server=server)
                 return {"text": (out.get("content") or "").strip(), "model": why}
+
+    # ---------------------------------------------------------------- pictures and music for apps (2.41.0)
+    async def media(self, app_id, kind, prompt, opts=None, once=False):
+        """A picture (kind "image") or a track ("music") an app asks for, made by the person's own models and kept
+        in the app's folder (media/<hash>), so the same request is instant the next time and works offline.
+        Needs the app's 'media' permission or the person's yes for this time. Returns {"url", "cached"}: the url is
+        relative to the app's frame (./_media/<file>)."""
+        m = self.manifest(app_id)
+        if not (m.get("permissions") or {}).get("media") and not once:
+            raise AppError("This app may not make pictures or music yet: allow it in the app's bar")
+        kind = "music" if str(kind) == "music" else "image"
+        prompt = str(prompt or "").strip()[:1500]
+        if not prompt:
+            raise AppError("Describe the picture or the music")
+        opts = opts or {}
+        if kind == "image":
+            w = max(256, min(1536, int(opts.get("width") or 768))) // 64 * 64
+            h = max(256, min(1536, int(opts.get("height") or 768))) // 64 * 64
+            key = hashlib.sha256(f"image|{prompt}|{w}|{h}|{opts.get('seed')}".encode()).hexdigest()[:20]
+        else:
+            secs = max(10, min(240, int(opts.get("seconds") or 60)))
+            key = hashlib.sha256(f"music|{prompt}|{secs}".encode()).hexdigest()[:20]
+        folder = self._dir(app_id) / "media"
+        folder.mkdir(parents=True, exist_ok=True)
+        done = next((f for f in folder.glob(key + ".*") if f.is_file() and f.stat().st_size > 0), None)
+        if done:
+            return {"url": f"./_media/{done.name}", "cached": True}
+        # one job per request, however many times the app asks while it is being made
+        task = self.media_jobs.get(key)
+        if task is None or task.done():
+            task = asyncio.ensure_future(self._make_media(app_id, kind, prompt, opts, key, folder))
+            self.media_jobs[key] = task
+        name = await task
+        return {"url": f"./_media/{name}", "cached": False}
+
+    async def _make_media(self, app_id, kind, prompt, opts, key, folder):
+        tmp = Path(tempfile.mkdtemp(prefix="appmedia-"))
+        try:
+            if kind == "image":
+                if not self.app.images.available():
+                    raise AppError("No image model is set up (Images → models)")
+                recs = await self.app.images.generate(prompt, out_dir=tmp, width=int(opts.get("width") or 768) // 64 * 64,
+                                                      height=int(opts.get("height") or 768) // 64 * 64,
+                                                      seed=opts.get("seed"), count=1)
+                src = Path(recs[0]["path"])
+            else:
+                rec = await self.app.sound.music(prompt, out_dir=tmp, seconds=int(opts.get("seconds") or 60),
+                                                 instrumental=True)
+                src = Path(rec["path"])
+            dest = folder / f"{key}{src.suffix.lower() or ('.png' if kind == 'image' else '.mp3')}"
+            shutil.copy2(src, dest)
+            self.app.log(f"apps: {app_id} made a {kind}: {dest.name}")
+            return dest.name
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     # ---------------------------------------------------------------- installing on the device
     async def install(self, app_id, on_status=None):

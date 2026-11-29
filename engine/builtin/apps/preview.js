@@ -34,6 +34,7 @@
       case "device.release": case "device.event": case "device.install":
         out.sent.push(m.method); return answer(m, "(a preview: not sent)");
       case "ai.ask": return answer(m, null, "(a preview: no model is asked while the app is tried)");
+      case "media.image": case "media.music": return answer(m, null, "(a preview: no pictures or music are made while the app is tried)");
       default: return answer(m, null, "kimi has no " + m.method);
     }
   });

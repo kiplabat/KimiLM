@@ -33,6 +33,20 @@ async def save_app(ctx, notes=""):
     return "\n".join(lines)
 
 
+async def game_template(ctx, kind):
+    """2.41.0: start the game being built from another kimi/game template (it replaces index.html)."""
+    m = ctx.app.apps.building_app(ctx.chat["id"])
+    if not m:
+        raise ToolError("This chat is not building an app")
+    try:
+        ctx.app.apps.use_template(m["id"], kind)
+    except AppError as exc:
+        raise ToolError(str(exc)) from None
+    t = next((t for t in ctx.app.apps.templates() if t["kind"] == kind), {})
+    return (f"index.html is now the “{kind}” template ({t.get('title', '')}, {t.get('dims', '')}, about "
+            f"{t.get('lines', '?')} lines): {t.get('about', '')} Read it, then change it into the game asked for.")
+
+
 async def build_app(ctx, description, kind="game", name="", dims="", device=""):
     """2.35.0: from any chat: start the App builder on a game or a device's control panel, in a chat of its own."""
     apps = ctx.app.apps
@@ -65,6 +79,14 @@ TOOLS = [
          build_app, "automation", changes=True, label="Build an app",
          summary=lambda a: f"Build {'a control panel' if str(a.get('kind')) == 'device' else 'a game'}: "
                            f"{str(a.get('description') or '')[:100]}"),
+    Tool("game_template", "Start the game you are building from another kimi/game template: it replaces index.html "
+         "with a whole working game of that kind (50–90 lines) to change into what was asked. Kinds: paddle, shooter, "
+         "platformer, racer (3D), maze, board, tower, sports, arena3d (3D).",
+         {"type": "object", "properties": {"kind": {"type": "string", "enum": ["paddle", "shooter", "platformer", "racer",
+                                                                             "maze", "board", "tower", "sports", "arena3d"]}},
+          "required": ["kind"]},
+         game_template, "apps", changes=False, label="Use a game template",
+         summary=lambda a: f"Start from the {a.get('kind')} template"),
     Tool("save_app", "Save the app you are building (index.html and the files beside it in your folder) as its next "
          "version. It checks the scripts first and says what to fix if it cannot be saved. Call it when the app "
          "works, and again after each fix.",

@@ -418,6 +418,41 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         return await A().apps.ask(app_id, data.get("prompt"), data.get("schema"), data.get("max_tokens") or 400,
                                   once=bool(data.get("once")))
 
+    @api.post("/api/gamemode")
+    async def gamemode(request: Request):
+        """2.41.0: a game was shown or hidden in the window (game mode, scope G4)."""
+        data = await body(request)
+        return await A().gamemode.game(data.get("app_id") or "", bool(data.get("shown")))
+
+    @api.get("/api/gamemode")
+    async def gamemode_status():
+        return A().gamemode.status()
+
+    @api.get("/api/devapi")
+    async def devapi_info():
+        """2.41.0: the developer endpoints (MCP and REST): address, key, tools and a config to paste."""
+        return A().devapi.info()
+
+    @api.put("/api/devapi")
+    async def devapi_set(request: Request):
+        data = await body(request)
+        a = A()
+        if "enabled" in data:
+            a.db.set_setting("dev_api", bool(data["enabled"]))
+        if data.get("port"):
+            a.db.set_setting("dev_api_port", max(1024, min(65535, int(data["port"]))))
+        if data.get("renew_key"):
+            a.devapi.key(renew=True)
+        await a.devapi.restart()
+        return a.devapi.info()
+
+    @api.post("/api/apps/{app_id}/media")
+    async def apps_media(app_id: str, request: Request):
+        """2.41.0: a picture or a track an app asks for, made by the person's models and kept with the app."""
+        data = await body(request)
+        return await A().apps.media(app_id, data.get("kind"), data.get("prompt"), data.get("opts") or {},
+                                    once=bool(data.get("once")))
+
     @api.post("/api/apps/{app_id}/versions/{n}/preview")
     async def apps_preview(app_id: str, n: int):
         """2.35.0: try a version for a few seconds in a headless browser (stand-ins for the device and the model)."""

@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>PITCH DUEL</title><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}</style></head><body>
+<script type="module">
+// TEMPLATE: sports (2D, top-down football) — you against the computer: push the ball into the right
+// goal; the computer chases the ball and defends. First to 5. Change the sport, players and look.
+import { game, sprite, ai, sound } from "kimi/game";
+
+const W = 960, H = 600, GOAL = 160;
+const g = game({ title: "PITCH DUEL", size: [W, H], background: "#1f6f3a", accent: "#ffffff",
+  howto: ["Move [W][A][S][D] or arrows · [Space] kick", "Score in the right goal · first to 5"] });
+
+g.scene("play", (s) => {
+  const you = s.ui.score({ at: "top-left", label: "You" });
+  const cpuScore = s.ui.score({ at: "top-right", label: "Computer" });
+  // the pitch: walls with a gap for each goal
+  const wall = (x, y, w, h) => s.add(sprite.block({ at: [x, y], box: [w, h], static: true, solid: true, tags: ["wall"], color: "#e8f5e9" }));
+  wall(W / 2, 4, W, 8); wall(W / 2, H - 4, W, 8);
+  for (const x of [4, W - 4]) { wall(x, (H - GOAL) / 4, 8, (H - GOAL) / 2); wall(x, H - (H - GOAL) / 4, 8, (H - GOAL) / 2); }
+  const me = s.add(sprite.character({ at: [W * 0.3, H / 2], radius: 18, controls: "keys", speed: 260, color: "#4de1ff", tags: ["player"], solid: ["wall", "player"] }));
+  const cpu = s.add(sprite.character({ at: [W * 0.7, H / 2], radius: 18, speed: 230, color: "#ff4d8d", tags: ["player"], solid: ["wall", "player"] }));
+  let ball = null;
+  function kickoff() {
+    ball?.die();
+    ball = s.add(sprite.ball({ at: [W / 2, H / 2], radius: 11, drag: 0.9, bounce: 0.9, tags: ["ball"], color: "#ffffff", solid: ["wall"] }));
+    me.p = [W * 0.3, H / 2]; cpu.p = [W * 0.7, H / 2];
+  }
+  function touch(pl, power) {
+    const d = pl.dirTo(ball);
+    ball.v = [ball.v[0] + d[0] * power, ball.v[1] + d[1] * power];
+    sound.bounce();
+  }
+  me.on("overlap", "ball", () => touch(me, g.input.pressed("jump") ? 520 : 60));
+  cpu.on("overlap", "ball", () => {
+    // the computer kicks toward your goal when it is behind the ball, otherwise it nudges
+    const behind = cpu.x > ball.x;
+    if (behind && cpu.data.kick <= 0) { const d = [-1, (H / 2 - ball.y) / H]; const l = Math.hypot(...d); ball.v = [d[0] / l * 480, d[1] / l * 480]; cpu.data.kick = 0.4; sound.bounce(); }
+    else touch(cpu, 40);
+  });
+  cpu.data.kick = 0;
+  s.on("tick", (dt) => {
+    if (g.input.pressed("jump") && me.dist(ball) < 40) touch(me, 520);
+    cpu.data.kick -= dt;
+    // the computer: get behind the ball (between it and its own goal), then run at it; defend when you are close
+    const behindX = ball.x + 40, target = cpu.x < ball.x ? [behindX, ball.y + (cpu.y < ball.y ? -40 : 40)] : [ball.x, ball.y];
+    const defend = me.dist(ball) < 80 && ball.x > W / 2;
+    ai.steerToward(cpu, ai.seek(cpu, defend ? [Math.min(W - 60, ball.x + 60), ball.y] : target, cpu.speed), dt, 1800);
+    if (ball.x < -10 || ball.x > W + 10) {
+      const mine = ball.x > W;
+      (mine ? you : cpuScore).add(1);
+      mine ? sound.coin() : sound.hurt();
+      s.ui.banner(mine ? "GOAL!" : "Computer scores");
+      if (you.value === 5 || cpuScore.value === 5) return g.over({ score: you.value * 100 - cpuScore.value * 20, win: you.value === 5, message: `${you.value} – ${cpuScore.value}` });
+      kickoff();
+    }
+  });
+  kickoff();
+});
+g.start("play");
+</script>
+</body></html>

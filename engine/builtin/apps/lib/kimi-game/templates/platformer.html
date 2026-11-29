@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>JUMP RUN</title><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}</style></head><body>
+<script type="module">
+// TEMPLATE: platformer (2D, side view) — run and jump across platforms, collect coins, avoid the
+// walkers, reach the flag. Change the level text, the hazards and the look.
+import { game, sprite, ai, sound } from "kimi/game";
+
+// the level: # ground and platforms, c coin, e walker, F flag, P player (each cell 40 px)
+const LEVEL = [
+  "                                                  ",
+  "                                          c c   F ",
+  "                       c c c           ######  ###",
+  "            c c       #######                     ",
+  "     P    #######                 e      c        ",
+  "   ####               c       #######  ####       ",
+  "             e      ####    c                     ",
+  "##################  ##########  #########  #######",
+];
+const T = 40, W = LEVEL[0].length * T, H = LEVEL.length * T;
+const g = game({ title: "JUMP RUN", size: [800, H], world: [W, H], background: "#1a2033", accent: "#ffd166",
+  howto: ["Move [←][→] or [A][D] · jump [Space]", "Collect coins, reach the flag"] });
+
+g.scene("play", (s) => {
+  let p = null;
+  const score = s.ui.score({ at: "top-left" });
+  LEVEL.forEach((row, r) => [...row].forEach((ch, c) => {
+    const at = [c * T + T / 2, r * T + T / 2];
+    if (ch === "#") s.add(sprite.platform({ at, box: [T, T], static: true, solid: true, tags: ["ground"], color: "#3b4a6b" }));
+    if (ch === "c") s.add(sprite.coin({ at, tags: ["coin"] }));
+    if (ch === "F") s.add(sprite.star({ at, tags: ["flag"], color: "#6bff9e", glow: 1 }));
+    if (ch === "e") s.add(sprite.character({ at, box: [28, 34], tags: ["enemy"], color: "#ff4d8d", gravity: 1400, solid: ["ground"],
+      ai: ai.patrol({ path: [[at[0] - 80, at[1]], [at[0] + 80, at[1]]], speed: 70 }) }));
+    if (ch === "P") p = s.add(sprite.character({ at, box: [26, 36], controls: "platformer", speed: 260, jump: 640, gravity: 1500,
+      solid: ["ground"], tags: ["player"], color: "#4de1ff", bounds: "clamp" }));
+  }));
+  s.camera.follow(p);
+  p.on("hit", "coin", (c) => { c.die(); score.add(10); sound.coin(); s.popup(c, "+10"); });
+  p.on("hit", "flag", () => { sound.win(); g.over({ score: score.value + 100, win: true, message: "You made it" }); });
+  p.on("hit", "enemy", (e) => {
+    if (p.vy > 0 && p.y < e.y - 10) { e.die(); p.vy = -420; score.add(25); sound.bounce(); s.burst(e, { count: 12, color: "#ff4d8d" }); }
+    else { sound.hurt(); g.over({ score: score.value, message: "Caught" }); }
+  });
+  s.on("tick", () => { if (p.y > H + 40) { sound.hurt(); g.over({ score: score.value, message: "Fell" }); } });
+});
+g.start("play");
+</script>
+</body></html>

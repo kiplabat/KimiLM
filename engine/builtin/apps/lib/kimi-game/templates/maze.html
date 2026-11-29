@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>MAZE CHASE</title><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}</style></head><body>
+<script type="module">
+// TEMPLATE: maze (2D) — collect every dot while the hunters chase you along the corridors (A*).
+// Change the map text, the hunters' speed and the look.
+import { game, sprite, ai, sound } from "kimi/game";
+
+const MAP = [
+  "###############",
+  "#.....#.......#",
+  "#.###.#.#####.#",
+  "#.#.........#.#",
+  "#.#.##.#.##.#.#",
+  "#......H......#",
+  "#.##.#####.##.#",
+  "#....#.P.#....#",
+  "#.##.#.#.#.##.#",
+  "#...H.....H...#",
+  "###############",
+];
+const T = 40, W = MAP[0].length * T, H = MAP.length * T;
+const g = game({ title: "MAZE CHASE", size: [W, H], background: "#0b0f1e", accent: "#ffd166",
+  howto: ["Move [←][↑][→][↓] or [W][A][S][D]", "Eat every dot, keep away from the hunters"] });
+const cell = (e) => [Math.floor(e.x / T), Math.floor(e.y / T)];
+const mid = ([c, r]) => [c * T + T / 2, r * T + T / 2];
+
+g.scene("play", (s) => {
+  let p = null;
+  const score = s.ui.score({ at: "top-left" });
+  MAP.forEach((row, r) => [...row].forEach((ch, c) => {
+    const at = mid([c, r]);
+    if (ch === "#") s.add(sprite.block({ at, box: [T, T], static: true, solid: true, tags: ["wall"], color: "#24306b" }));
+    if (ch === ".") s.add(sprite.coin({ at, radius: 5, tags: ["dot"] }));
+    if (ch === "H") s.add(sprite.drone({ at, radius: 14, speed: 95, tags: ["hunter"], color: "#ff4d8d", solid: ["wall"] }));
+    if (ch === "P") p = s.add(sprite.character({ at, radius: 14, controls: "keys", speed: 150, solid: ["wall"], tags: ["player"], color: "#ffd166" }));
+  }));
+  // the computer: each hunter re-plans a path to the player on the grid every half second
+  s.every(0.5, () => {
+    for (const h of s.find("hunter")) {
+      const path = ai.astar(MAP, cell(h), cell(p));
+      h.data.path = path && path.length > 1 ? path.slice(1) : null;
+    }
+  });
+  s.on("tick", (dt) => {
+    for (const h of s.find("hunter")) {
+      const next = h.data.path?.[0];
+      if (!next) continue;
+      const [x, y] = mid(next);
+      if (Math.hypot(x - h.x, y - h.y) < 4) { h.data.path.shift(); continue; }
+      ai.steerToward(h, ai.seek(h, [x, y], h.speed), dt, 2000);
+    }
+    if (s.count("dot") === 0) { sound.win(); g.over({ score: score.value + 500, win: true, message: "All dots eaten" }); }
+  });
+  p.on("hit", "dot", (d) => { d.die(); score.add(10); sound.coin(); });
+  p.on("hit", "hunter", () => { s.burst(p, { count: 40, color: "#ffd166" }); sound.hurt(); g.over({ score: score.value, message: "Caught" }); });
+});
+g.start("play");
+</script>
+</body></html>

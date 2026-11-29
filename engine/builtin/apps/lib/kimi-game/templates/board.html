@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>FOUR IN A ROW</title><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}</style></head><body>
+<script type="module">
+// TEMPLATE: board game (2D) — Connect Four against the computer, which looks ahead with minimax
+// (alpha-beta). Click a column (or press 1–7) to drop. Change the board size, the rules, the look.
+import { game, ai, sound } from "kimi/game";
+
+const COLS = 7, ROWS = 6, S = 72, W = COLS * S, H = ROWS * S + 80;
+const g = game({ title: "FOUR IN A ROW", size: [W, H], background: "#101626", accent: "#ffd166",
+  howto: ["Click a column or press [1]–[7] to drop your disc", "Four in a row wins: across, down or diagonal"] });
+for (let c = 0; c < COLS; c++) g.input.bind("col" + c, ["Digit" + (c + 1)]);
+
+const drop = (b, c, who) => { const r = b[c].indexOf(0); if (r < 0) return null; const n = b.map((col) => col.slice()); n[c][r] = who; return n; };
+const moves = (b) => [3, 2, 4, 1, 5, 0, 6].filter((c) => b[c].includes(0));
+function lines(b, fn) {
+  for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS; r++)
+    for (const [dc, dr] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+      const cells = [0, 1, 2, 3].map((k) => [c + dc * k, r + dr * k]);
+      if (cells.every(([x, y]) => x >= 0 && x < COLS && y >= 0 && y < ROWS)) fn(cells.map(([x, y]) => b[x][y]));
+    }
+}
+const winner = (b) => { let w = 0; lines(b, (v) => { if (v[0] && v.every((x) => x === v[0])) w = v[0]; }); return w; };
+function value(b, who) { // how good the board is for `who`: open threes and twos, the centre
+  let v = 0;
+  lines(b, (l) => { const me = l.filter((x) => x === who).length, them = l.filter((x) => x === -who).length;
+    if (me && !them) v += [0, 1, 6, 40, 10000][me]; if (them && !me) v -= [0, 1, 6, 50, 10000][them]; });
+  return v + b[3].filter((x) => x === who).length * 3;
+}
+
+g.scene("play", (s) => {
+  let board = Array.from({ length: COLS }, () => Array(ROWS).fill(0)), turn = 1, thinking = false, wins = 0;
+  const info = s.ui.text({ at: "top", text: "Your move (yellow)" });
+  function play(c, who) {
+    const n = drop(board, c, who);
+    if (!n) return false;
+    board = n; sound.click();
+    const w = winner(board);
+    if (w || !moves(board).length) {
+      if (w === 1) { wins++; sound.win(); } else sound.over();
+      g.over({ score: w === 1 ? 100 + 10 * moves(board).length : 0, win: w === 1, message: w === 1 ? "You win" : w ? "The computer wins" : "A draw" });
+      return true;
+    }
+    turn = -who;
+    return true;
+  }
+  function computer() {
+    thinking = true; info.set("The computer is thinking…");
+    s.after(0.35, () => {
+      const best = ai.minimax({ state: board, player: -1, depth: 5, moves: (b) => moves(b), apply: (b, m, who) => drop(b, m, who),
+        score: (b, who) => value(b, who), done: (b) => !!winner(b) || !moves(b).length });
+      play(best.move ?? moves(board)[0], -1);
+      thinking = false; info.set("Your move (yellow)");
+    });
+  }
+  s.on("tick", () => {
+    if (turn !== 1 || thinking) return;
+    let c = -1;
+    for (let k = 0; k < COLS; k++) if (g.input.pressed("col" + k)) c = k;
+    if (g.input.pressed("fire")) c = Math.floor(g.input.pointer.world.x / S);
+    if (c >= 0 && c < COLS && play(c, 1) && turn === -1) computer();
+  });
+  s.on("draw", (ctx) => {
+    ctx.fillStyle = "#1d4ed8"; ctx.fillRect(0, 80, W, ROWS * S);
+    const hover = Math.floor(g.input.pointer.world.x / S);
+    for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS; r++) {
+      const v = board[c][r];
+      ctx.beginPath(); ctx.arc(c * S + S / 2, 80 + (ROWS - 1 - r) * S + S / 2, S * 0.38, 0, Math.PI * 2);
+      ctx.fillStyle = v === 1 ? "#ffd166" : v === -1 ? "#ff4d8d" : "#0b1020"; ctx.fill();
+    }
+    if (turn === 1 && !thinking && hover >= 0 && hover < COLS) { ctx.fillStyle = "#ffd16688"; ctx.beginPath(); ctx.arc(hover * S + S / 2, 40, S * 0.3, 0, Math.PI * 2); ctx.fill(); }
+  });
+});
+g.start("play");
+</script>
+</body></html>
