@@ -1,6 +1,6 @@
-# kimi/game reference (v0.3)
+# kimi/game reference (v0.4)
 
-A small game engine. Write the game in one module script. You can use the same calls in 2D (canvas) and 3D (three.js). Keys, mouse, touch and gamepads, the title card, pause, game over, high scores, sound and the report all come built in.
+A small game engine: one module script, the same calls in 2D (canvas) and 3D (three.js). Keys, mouse, touch, gamepads, title card, pause, game over, high scores, sound and the report are built in.
 
 ```js
 import { game, sprite, ai, sound } from "kimi/game";
@@ -21,14 +21,13 @@ g.start("play");
 
 - `g.scene(name, (s, params) => {…})`: define a scene. A `"title"` scene runs behind the title card (attract mode).
 - `g.start("play")`, `g.restart()`, `g.over({ score, message, win, title })`: shows the score and the top five, then any key restarts.
-- `g.rand(a, b)`, `g.int(a, b)`, `g.pick(list)`, `g.chance(p)`: seeded random numbers.
+- Seeded random: `g.rand(a, b)`, `g.int(a, b)`, `g.pick(list)`, `g.chance(p)`.
 - `g.slowmo(scale, seconds)`, `g.freeze(seconds)` (hit-stop), `g.flash(color)`, `g.time`, `g.input`, `g.three` (3D: `{ THREE, scene, camera, renderer }`), `g.ctx` (2D canvas).
 - Built-in keys: P/Esc pause, M sound on/off, F3 engine report.
 
 ## Coordinates
-- **2D:** `x, y` are pixels, and y points down.
-- **3D:** things move on the ground plane `x, z`, and y points up. `at: [x, z]` puts a thing on the floor, and `at: [x, y, z]` places it at a height.
-- `e.p` is the position on the plane and `e.v` is the velocity on the plane. Both work in either mode, and the AI uses them.
+- **2D:** `x, y` pixels, y down. **3D:** the ground plane is `x, z`, y up; `at: [x, z]` on the floor, `at: [x, y, z]` at a height.
+- `e.p` and `e.v` are position and velocity on the plane, in either mode.
 
 ## Scene `s`
 - `s.add(options)` → entity. `s.every(sec, fn)`, `s.after(sec, fn)` (both return `{ cancel() }`).
@@ -77,14 +76,12 @@ Entity:
   - `e.invuln = seconds` (no damage while it lasts).
 
 ## Input `g.input`
-- Actions: `down(a)`, `pressed(a)`, `released(a)`. They are:
-  - `"fire"`: J, Z, left click, RT/X, the touch button; also Space if the game never asks for jump.
-  - `"jump"` (also `"dash"`): Space, K, X, A.
-  - `"alt"` (also `"slow"`, `"bomb"`, `"special"`): Shift, E, C, right click, B/LB/RB.
-  - `"pause"`.
+- Actions (`down(a)`, `pressed(a)`, `released(a)`):
+  - `"fire"`: J, Z, left click, RT/X, touch button (Space too if nothing uses jump).
+  - `"jump"`/`"dash"`: Space, K, X, A. `"alt"`/`"slow"`/`"bomb"`/`"special"`: Shift, E, C, right click, B/LB/RB. `"pause"`.
 - `move()` gives `{ x, y }`. `rightStick()` gives the aim stick or null. `pointer.world` is the mouse position in world coordinates.
 - `bind("name", ["KeyT", "pad:3"])` adds keys to an action, and `vibrate(ms)` rumbles the gamepad.
-- Touch sticks and buttons appear only on touch screens, and only for the actions the game uses.
+- Touch controls appear only on touch screens, for the actions the game uses.
 
 ## AI `ai`
 Behaviours go in `ai:`. All take an optional `speed`. `target` can be an entity, a tag (meaning the nearest one) or a function.
@@ -98,11 +95,7 @@ Behaviours go in `ai:`. All take an optional `speed`. `target` can be an entity,
 - `ai.steer({ seek, lead, flee, orbit, keep, keepRange, wander, separate, separateRadius, w: { seek: 1 } })` blends behaviours, for flocks for example.
 - `ai.shooter({ target, every, range, lead: bulletSpeed, spread, blockers: ["wall"], fire: (e, dir, target) => … })` shoots with line of sight and leads its shots.
 - `ai.machine({ initial, states: { name: { enter(e, s), tick(e, dt, s, t) → "next", exit } } })` is a state machine.
-- Helpers:
-  - `ai.seek`, `ai.flee`, `ai.arrive`, `ai.pursue`, `ai.orbit` return a velocity.
-  - `ai.steerToward(e, vel, dt)` turns an entity toward that velocity.
-  - `ai.predict(from, target, speed)` gives the point to aim at.
-  - `ai.faceToward(e, point, rate, dt)` turns an entity to face a point.
+- Helpers: `ai.seek`/`flee`/`arrive`/`pursue`/`orbit` return a velocity; `ai.steerToward(e, vel, dt)` applies one; `ai.predict(from, target, speed)` is the aim point; `ai.faceToward(e, point, rate, dt)`.
 - `ai.astar(rows, [c, r], [c, r])` finds a path on a text grid where `#` is a wall.
 - `ai.minimax({ state, player, depth, moves, apply, score, done })` searches turn-based games with alpha-beta pruning.
 - `await ai.ask(question, { fallback, timeout })` asks the person's model and falls back to code.
@@ -130,7 +123,7 @@ Behaviours go in `ai:`. All take an optional `speed`. `target` can be an entity,
 F3 shows the report on screen.
 
 ## Your own 3D look (v0.2)
-For big 3D games, the engine still runs the loop, input, entities, collisions, AI, sound and the report, while you draw the world yourself:
+The engine keeps the loop, input, entities, collisions, AI, sound and report; you draw the world:
 - `game({ mode: "3d", preset: "custom", bloom: false, floor: false })`: no built-in sky, lights, fog or floor.
 - `s.camera.manual()`, then move `g.three.camera` yourself.
 - `g.three.setPipeline((dt) => composer.render(dt))` replaces the final draw.
@@ -152,6 +145,10 @@ Entity options:
 - `g.three.bake(group)` merges static meshes per material per 64 m cell.
 - Entity `cull: m` (or `g.three.cullDistance`) hides far meshes.
 - Adaptive quality lowers resolution first; your own pipeline reads it with `g.three.onScale(fn)`.
+- `g.three.shadowEvery(Infinity)`, then `g.three.refreshShadows()` when the light or player moved: cached shadows.
+
+## Generated art and music (v0.4)
+`import { media } from "kimi/game"`. Inside KimiLM, `await media.image(prompt)` and `await media.music(prompt, { seconds })` use the person's own models and give a URL; elsewhere, or if refused, null (keep your code-made look). Load with `g.three.texture(url)`, `sound.track(url)`.
 
 ## Rules for good games
 - Tag everything that collides. Use `on("hit")` for events and `solid` only for things that must block.

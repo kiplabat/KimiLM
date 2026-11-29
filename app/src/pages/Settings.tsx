@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ClipboardCheck, Cpu, FolderOpen, Gauge, Globe, Info, Monitor, Search, ShieldCheck, Sparkles, Users, X, Zap } from "lucide-react";
+import { ClipboardCheck, Cpu, FolderOpen, Gauge, Globe, Info, Monitor, Plug, Search, ShieldCheck, Sparkles, Users, X, Zap } from "lucide-react";
 import { api, desktop } from "../api";
 import { go, useApp, useEvent, useShown } from "../store";
 import { Badge, Button, ConfirmButton, Field, FolderInput, PageHeader, Toggle } from "../components/ui";
@@ -163,6 +163,41 @@ function EvaluationCard() {
 // 2.21.0: the size of everything in the window, like a browser's zoom (text, spacing and layout together)
 const SIZES = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
+// 2.41.0: KimiLM's own MCP server and REST API, for IDEs, other agents and KimiOS (games and the engine first)
+function DevApiCard() {
+  const { toast } = useApp();
+  const [d, setD] = useState<any>(null);
+  const [port, setPort] = useState("");
+  const load = () => api.get("/devapi").then((x) => { setD(x); setPort(String(x.port)); }).catch(() => {});
+  useEffect(() => { load(); }, []);
+  const put = async (v: any) => { try { setD(await api.put("/devapi", v)); } catch (e: any) { toast(e.message, "error"); } };
+  const copy = (text: string, what: string) => { navigator.clipboard?.writeText(text).then(() => toast(`${what} copied`, "ok")); };
+  if (!d) return null;
+  const config = JSON.stringify(d.mcp_config, null, 2);
+  return (
+    <div className="card stack-s">
+      <h3>MCP and REST for other programs</h3>
+      <p className="muted small">Other programs on this computer can use what KimiLM can do: Claude Code, VS Code, Cursor, another agent or KimiOS. The first tools are the game engine's: its reference and templates, making, checking, trying and saving games, or having KimiLM's own builder make one. Only this computer can connect, and only with the key.</p>
+      <Toggle checked={d.enabled} onChange={(v: boolean) => put({ enabled: v })} label="Offer KimiLM's endpoints to programs on this computer" />
+      {d.enabled && <>
+        <div className="row gap-s"><Badge kind={d.running ? "ok" : "warn"}>{d.running ? "running" : d.error || "starting"}</Badge>
+          <span className="small mono">{d.mcp_url}</span><Button small onClick={() => copy(d.mcp_url, "Address")}>Copy</Button></div>
+        <div className="row gap-s"><span className="small">REST:</span><span className="small mono">{d.rest_url}</span></div>
+        <div className="row gap-s"><span className="small">Key:</span><span className="small mono">{d.key.slice(0, 12)}…</span>
+          <Button small onClick={() => copy(d.key, "Key")}>Copy</Button>
+          <ConfirmButton small onConfirm={() => put({ renew_key: true })}>New key</ConfirmButton></div>
+        <Field label="Port" help="Fixed, so the address stays the same between starts.">
+          <input className="input narrow" type="number" min={1024} max={65535} value={port} onChange={(e) => setPort(e.target.value)} onBlur={() => Number(port) !== d.port && put({ port: Number(port) })} />
+        </Field>
+        <div className="stack-xs"><span className="small">Settings to paste into an MCP client:</span>
+          <pre className="small mono" style={{ whiteSpace: "pre-wrap", userSelect: "text" }}>{config}</pre>
+          <div><Button small onClick={() => copy(config, "MCP settings")}>Copy MCP settings</Button></div></div>
+        <p className="muted small">Tools: {(d.tools || []).join(", ")}</p>
+      </>}
+    </div>
+  );
+}
+
 function SizeCard() {
   const [zoom, setZoom] = useState<number | null>(null);
   useEffect(() => {
@@ -190,7 +225,7 @@ function SizeCard() {
 }
 
 const KW = {
- "general": "notifications notify sound bell done finished needs me device plugged in size text zoom larger smaller window panels sidebar width resize reset start sign in tray background keep awake running in the background start kimilm when i sign in to windows (in the tray) — needed for schedules closing the window keeps the app running in the tray keep the computer awake while a task is running (the screen may still turn off; closing a laptop's lid still follows windows' own setting)",
+ "general": "game mode performance power profile notifications notify sound bell done finished needs me device plugged in size text zoom larger smaller window panels sidebar width resize reset start sign in tray background keep awake running in the background start kimilm when i sign in to windows (in the tray) — needed for schedules closing the window keeps the app running in the tray keep the computer awake while a task is running (the screen may still turn off; closing a laptop's lid still follows windows' own setting)",
  "models": "models models folder save default context (tokens) longest reply (tokens) free memory after (minutes idle) models loaded at once more lets agents use different models in parallel; each needs memory. time limit per reply (minutes) agents stop and report what they found.",
  "less": "doing less work a model on this computer spends most of its time reading. these settings make it read less: what it has read once is kept, and what it is given to read follows how fast this computer reads. keep what a model has read of its instructions and tools on disk, so a freshly loaded model does not read them again snapshots are used when a model runs with one reply at a time. planned runs always do; for ordinary chats set the model's simultaneous replies to 1 (models), which also saves memory. delete snapshots disk space for snapshots (mb) the oldest are deleted first. memory for prompts already read (mb) reading time per tool result (seconds) how much of a web page, file or command output a model is given follows its measured reading speed: about this many seconds of reading. 0 = always 6,000 characters.",
  "teams": "how agents work think before answering thinking scheduled long-running tasks approve their own actions auto-approve install programs agents install teams of agents a planner (your strongest model) turns a multi-step request into a short sequence of steps and creates an agent for each. a step starts only when the results it needs are accepted. every result is checked; a step that does not pass goes round again with what is missing. before a step starts, its tokens, context and time are forecast, and each model is loaded with only the context the run needs and unloaded when no remaining step uses it. use a team automatically, when a request looks multi-step for every agent or planner request only when i ask (team harness or team builder) order of steps one after another (recommended) side by side when steps are independent load models for a run with the context its steps need (forecast), not each model's full context setting check every step's result against its 'done when' before the next step starts ask me before a plan starts (sche",
@@ -199,7 +234,8 @@ const KW = {
  "about": "about open data folder open logs version data folder logs",
  "explore": "idle measure fastest setup suggestions evaluate better ways",
  "check": "evaluation check setup tasks compare models export csv pause continue delete",
- "telemetry": "performance telemetry readings usage statistics tokens clear graphics cpu gpu kimios"
+ "telemetry": "performance telemetry readings usage statistics tokens clear graphics cpu gpu kimios",
+ "developer": "developer endpoints mcp api rest ide claude code vs code cursor key port games engine kimi/game templates"
 };
 
 // 2.27.0: Settings in sections. A list of sections on the left (drag its edge to widen it), one section at a time
@@ -214,6 +250,7 @@ const SECTIONS: { id: string; label: string; icon: any; words: string }[] = [
   { id: "explore", label: "Finding better ways", icon: Sparkles, words: KW.explore },
   { id: "check", label: "Check this setup", icon: ClipboardCheck, words: KW.check },
   { id: "telemetry", label: "Performance and usage", icon: Gauge, words: KW.telemetry },
+  { id: "developer", label: "Developer endpoints", icon: Plug, words: KW.developer },
   { id: "about", label: "About", icon: Info, words: KW.about },
 ];
 
@@ -270,6 +307,7 @@ export default function Settings({ section }: { section?: string }) {
         <Toggle checked={s.notify_sound ?? true} onChange={(v: boolean) => set({ notify_sound: v })} label="A short sound when something needs me" />
         <Toggle checked={s.devices_watch ?? true} onChange={(v: boolean) => set({ devices_watch: v })} label="Tell me when a device is plugged in or taken out (Devices)" />
         <Toggle checked={s.apps_preview ?? true} onChange={(v: boolean) => set({ apps_preview: v })} label="Try every app the builder saves for a few seconds in a hidden browser, and tell the builder what went wrong (Apps)" />
+        <Toggle checked={s.game_mode ?? true} onChange={(v: boolean) => set({ game_mode: v })} label="Game mode (Linux and KimiOS): while a game is in front, use the performance power profile and hold back notification banners; everything goes back after" />
       </div>
         {shell && (
           <div className="card stack-s">
@@ -452,6 +490,7 @@ export default function Settings({ section }: { section?: string }) {
     explore: () => <ExploreCard s={s} set={set} />,
     check: () => <EvaluationCard />,
     telemetry: () => <TelemetryCard s={s} set={set} />,
+    developer: () => <DevApiCard />,
     about: () => <>
         <div className="card stack-s">
           <h3>About</h3>

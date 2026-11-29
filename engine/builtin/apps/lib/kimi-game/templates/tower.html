@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>HOLD THE ROAD</title><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}</style></head><body>
+<script type="module">
+// TEMPLATE: tower defence (2D) — creeps walk the road; click beside it to build a tower (costs gold),
+// towers shoot the creep nearest the end. Survive 10 waves. Change the road, towers, creeps and look.
+import { game, sprite, sound } from "kimi/game";
+
+const W = 960, H = 600;
+const ROAD = [[-30, 120], [300, 120], [300, 420], [620, 420], [620, 180], [990, 180]];
+const g = game({ title: "HOLD THE ROAD", size: [W, H], background: "#1d2a1f", accent: "#ffd166",
+  howto: ["Click beside the road to build a tower (50 gold)", "Stop the creeps before they reach the end"] });
+const nearRoad = (x, y) => ROAD.slice(1).some(([bx, by], i) => {
+  const [ax, ay] = ROAD[i], dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+  const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2));
+  return Math.hypot(x - ax - dx * t, y - ay - dy * t) < 40;
+});
+
+g.scene("play", (s) => {
+  let gold = 120, lives = 10, wave = 0, left = 0, waiting = false;
+  const goldText = s.ui.text({ at: "top-left", label: "Gold", text: String(gold) });
+  const livesText = s.ui.text({ at: "top-right", label: "Lives", text: String(lives) });
+  const waveText = s.ui.text({ at: "top", label: "Wave", text: "0" });
+  const score = s.ui.score({ at: "bottom-left" });
+  const say = () => { goldText.set(String(gold)); livesText.set(String(lives)); waveText.set(String(wave)); };
+
+  function sendWave() {
+    wave++; say(); s.ui.banner("WAVE " + wave);
+    left = 6 + wave * 2;
+    for (let i = 0; i < left; i++) s.after(i * 0.7, () => {
+      const tough = wave > 3 && i % 4 === 0;
+      const c = s.add(sprite.orb({ at: ROAD[0], radius: tough ? 13 : 10, speed: tough ? 55 : 75 + wave * 4, hp: (tough ? 6 : 2) + wave,
+        color: tough ? "#b06bff" : "#ff6a3d", tags: ["creep"] }));
+      c.data.leg = 1;
+      c.on("tick", (dt) => {
+        const [tx, ty] = ROAD[c.data.leg];
+        const d = Math.hypot(tx - c.x, ty - c.y);
+        if (d < 4) { c.data.leg++; if (c.data.leg >= ROAD.length) { c.die(); lives--; left--; say(); sound.hurt(); if (lives <= 0) g.over({ score: score.value, message: "wave " + wave }); } return; }
+        c.v = [((tx - c.x) / d) * c.speed, ((ty - c.y) / d) * c.speed];
+        c.data.progress = c.data.leg * 1000 - d;
+      });
+      c.on("die", (_, why) => { if (why !== "killed") return; gold += 8; score.add(10); left--; say(); sound.coin(); s.burst(c, { count: 10, color: c.opts.color }); });
+    });
+  }
+  function tower(x, y) {
+    const t = s.add(sprite.tank({ at: [x, y], radius: 16, static: true, color: "#4de1ff", tags: ["tower"] }));
+    t.data.cd = 0;
+    t.on("tick", (dt) => {
+      t.data.cd -= dt;
+      const targets = s.within("creep", t.p, 150).sort((a, b) => (b.data.progress ?? 0) - (a.data.progress ?? 0));
+      const c = targets[0];
+      if (!c) return;
+      t.rot = Math.atan2(c.y - t.y, c.x - t.x);
+      if (t.data.cd > 0) return;
+      t.data.cd = 0.6;
+      s.beam(t, c, { color: "#bff", width: 3, life: 0.08 });
+      c.damage(1); sound.shoot();
+    });
+  }
+  s.on("tick", () => {
+    if (g.input.pressed("fire")) {
+      const { x, y } = g.input.pointer.world;
+      const free = !s.within("tower", [x, y], 34).length;
+      if (gold >= 50 && free && nearRoad(x, y)) {
+        const onRoad = ROAD.slice(1).some(([bx, by], i) => { const [ax, ay] = ROAD[i]; return x >= Math.min(ax, bx) - 22 && x <= Math.max(ax, bx) + 22 && y >= Math.min(ay, by) - 22 && y <= Math.max(ay, by) + 22; });
+        if (!onRoad) { tower(x, y); gold -= 50; say(); sound.power(); }
+      }
+    }
+    if (left <= 0 && !waiting && !s.count("creep")) {
+      if (wave >= 10) { sound.win(); g.over({ score: score.value + lives * 50, win: true, message: "The road held" }); return; }
+      waiting = true;
+      s.after(2, () => { waiting = false; sendWave(); });
+    }
+  });
+  // the road, drawn under everything
+  ROAD.slice(1).forEach(([bx, by], i) => {
+    const [ax, ay] = ROAD[i];
+    s.add(sprite.block({ at: [(ax + bx) / 2, (ay + by) / 2], box: [Math.abs(bx - ax) + 40, Math.abs(by - ay) + 40], color: "#8a7a5a", layer: -1, tags: ["road"] }));
+  });
+});
+g.start("play");
+</script>
+</body></html>

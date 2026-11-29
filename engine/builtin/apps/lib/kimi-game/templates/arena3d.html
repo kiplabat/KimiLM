@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>TANK ARENA</title><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}</style></head><body>
+<script type="module">
+// TEMPLATE: arena (3D, top-down) — a tank in a round arena: move with WASD, aim with the mouse, click
+// to fire. Enemy tanks hunt you and shoot back with lead; cover pillars block shots. Change it all.
+import { game, sprite, ai, sound } from "kimi/game";
+
+const g = game({ title: "TANK ARENA", mode: "3d", arena: 28, preset: "dusk", accent: "#ffd166",
+  howto: ["Move [W][A][S][D] · aim with the mouse · click to fire", "Destroy every enemy tank"] });
+
+g.scene("play", (s) => {
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    s.add(sprite.pillar({ at: [Math.cos(a) * 13, Math.sin(a) * 13], radius: 1.5, height: 2, static: true, solid: true, tags: ["wall"], color: "#3b4456" }));
+  }
+  const p = s.add(sprite.tank({ at: [0, 0], controls: "twin", speed: 9, hp: 6, tags: ["player"], color: "#4de1ff", solid: ["wall"] }));
+  s.camera.topdown(p, { height: 26, distance: 14 });
+  const score = s.ui.score({ at: "top-left" });
+  const hp = s.ui.bar({ at: "bottom-left", label: "Armour", max: 6, color: "#4de1ff" });
+  let wave = 0, cd = 0;
+  const shell = (from, dir, speed, tag, color) => {
+    const b = s.add(sprite.bullet({ at: [from.x + dir[0] * 1.6, from.z + dir[1] * 1.6], vel: [dir[0] * speed, dir[1] * speed], color, tags: [tag], dies: 2, height: 0.8 }));
+    b.on("hit", "wall", () => { b.die(); s.burst(b, { count: 6, color }); });
+    return b;
+  };
+  function spawn() {
+    wave++;
+    s.ui.banner("WAVE " + wave);
+    for (let i = 0; i < 2 + wave; i++) {
+      const a = g.rand(0, Math.PI * 2);
+      const e = s.add(sprite.tank({ at: [Math.cos(a) * 24, Math.sin(a) * 24], speed: 4 + wave * 0.4, hp: 3, tags: ["enemy"], color: "#ff4d8d", solid: ["wall", "enemy"],
+        ai: [ai.kite({ target: p, min: 8, max: 15 }), ai.shooter({ target: p, every: 1.6, range: 22, lead: 18, blockers: ["wall"], fire: (e, dir) => shell(e, dir, 18, "foeshot", "#ffb347") })] }));
+      e.on("hit", "shot", (b) => { b.die(); e.damage(1); s.burst(e, { count: 8, color: "#ff4d8d" }); sound.hit(); });
+      e.on("die", () => { score.add(50); s.burst(e, { count: 40, color: ["#ff4d8d", "#ffd166"], speed: 9 }); sound.explode(1); });
+    }
+  }
+  s.on("tick", (dt) => {
+    cd -= dt;
+    if (g.input.down("fire") && cd <= 0) { cd = 0.35; shell(p, p.aim, 26, "shot", "#bff"); sound.shoot(); }
+    hp.set(p.hp);
+    if (!s.count("enemy")) spawn();
+  });
+  p.on("hit", "foeshot", (b) => {
+    b.die(); if (p.invuln > 0) return;
+    p.damage(1); p.invuln = 0.6; s.shake(0.4); sound.hurt();
+    if (p.hp <= 0) g.over({ score: score.value, message: "wave " + wave });
+  });
+});
+g.start("play");
+</script>
+</body></html>

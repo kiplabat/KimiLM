@@ -65,13 +65,19 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
   useEffect(() => {       // a hidden (kept) screen tells its app, so a game can pause
     frame.current?.contentWindow?.postMessage({ kimi: 1, event: "visible", data: shown }, "*");
   }, [shown]);
+  // 2.41.0: game mode (Linux): the computer favours a game while it is in front, and goes back after
+  useEffect(() => {
+    if (app?.kind !== "game") return;
+    api.post("/gamemode", { app_id: appId, shown }).catch(() => {});
+    return () => { api.post("/gamemode", { app_id: appId, shown: false }).catch(() => {}); };
+  }, [shown, app?.kind, appId]);
 
   // ---------------------------------------------------------------- asking the person
   const ask = (text: string, choices: [string, string][]) => new Promise<string>((resolve) => {
     const id = ++seq.current;
     setAsks((list) => [...list, { id, text, choices, resolve: (c: string) => { setAsks((l) => l.filter((x) => x.id !== id)); resolve(c); } }]);
   });
-  const allow = async (perm: "control" | "ai", text: string) => {
+  const allow = async (perm: "control" | "ai" | "media", text: string) => {
     const a = appRef.current;
     if (a?.permissions?.[perm] || once.current[perm]) return;
     const c = await ask(text, [["always", "Allow for this app"], ["once", "Only now"], ["no", "No"]]);
@@ -108,6 +114,12 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
       case "ai.ask":
         await allow("ai", `${a.name} wants to ask your model questions (for example the computer's moves). It sees only what the app sends.`);
         return api.post(`/apps/${enc(a.id)}/ask`, { prompt: args?.prompt, schema: args?.schema, max_tokens: args?.max_tokens, once: !!once.current.ai });
+      case "media.image": case "media.music": {
+        const what = method === "media.image" ? "pictures" : "music";
+        await allow("media", `${a.name} wants your ${what === "pictures" ? "image" : "music"} model to make ${what} for it. They are made on this computer (or by the online model you chose) and kept with the app.`);
+        return api.post(`/apps/${enc(a.id)}/media`, { kind: method === "media.image" ? "image" : "music", prompt: args?.prompt,
+          opts: { width: args?.width, height: args?.height, seed: args?.seed, seconds: args?.seconds }, once: !!once.current.media });
+      }
       case "device.info":
         needDevice();
         return bench ? api.get(`/bench/device?id=${enc(bid)}`) : describe();

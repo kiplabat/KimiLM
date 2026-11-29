@@ -16,6 +16,10 @@
      kimi.device.install()                 -> put this version's device/ part on the device (asks)
      kimi.storage.get(key) / set(key, v)   -> the app's own store (kept across versions; v is any JSON)
      kimi.ai.ask(prompt, {schema})         -> {text} or {json}: a question to the person's model (asks once)
+     kimi.media.image(prompt, {width, height, seed}) -> {url}: a picture from the person's image model (2.41.0;
+                                              asks once; made in the background and kept, so the same prompt is
+                                              instant the next time)
+     kimi.media.music(prompt, {seconds})   -> {url}: a track from the person's music model (2.41.0; as above)
      kimi.notify(text)                     -> a short message in the window
      kimi.on(event, fn)                    -> "visible" (true/false: the app was shown or hidden; a hidden app
                                               gets no animation frames)
@@ -102,6 +106,10 @@
         text: text.slice(0, 300), text_length: text.trim().length,
         buttons: document.querySelectorAll("button").length, inputs: document.querySelectorAll("input, select, textarea").length,
         changed: text !== before.text || (before.pixels !== "" && sample() !== before.pixels),
+        // 2.41.0: a game made with kimi/game says what it knows (entities that moved, collisions, frame time)
+        engine: (() => { try { const k = window.__kimiGame; if (!k) return null; const r = k.report();
+          return { version: k.version, state: r.state, fps: r.fps, frameMs: r.frameMs, entities: r.entities, tags: r.tags,
+                   player: r.player, collisionsPerSec: r.collisionsPerSec, warnings: r.warnings, errors: r.errors }; } catch (e) { return null; } })(),
       } });
     }, 1800);
   }];
@@ -135,6 +143,10 @@
       get: (key) => call("storage.get", { key: String(key) }),
       set: (key, value) => call("storage.set", { key: String(key), value: value === undefined ? null : value }),
       all: () => call("storage.all"),
+    },
+    media: {
+      image: (prompt, opts) => call("media.image", { prompt: String(prompt), width: (opts && opts.width) || 768, height: (opts && opts.height) || 768, seed: opts && opts.seed }),
+      music: (prompt, opts) => call("media.music", { prompt: String(prompt), seconds: (opts && opts.seconds) || 60 }),
     },
     ai: { ask: (prompt, opts) => call("ai.ask", { prompt: String(prompt), schema: (opts && opts.schema) || null, max_tokens: (opts && opts.max_tokens) || 400 }) },
     notify: (text) => call("notify", { text: String(text) }),

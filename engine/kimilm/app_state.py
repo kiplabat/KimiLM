@@ -142,6 +142,10 @@ class App:
         self.devices = Devices(self)                 # what is plugged in (2.29.0)
         from .apps import Apps
         self.apps = Apps(self)                       # device panels and games a model builds (2.34.0)
+        from .devapi import DevAPI
+        self.devapi = DevAPI(self)                   # 2.41.0: MCP and REST for other programs (games first)
+        from .gamemode import GameMode
+        self.gamemode = GameMode(self)               # 2.41.0: the computer favours a game in front (Linux)
         self.images = Images(self)
         self.sound = Sound(self)
         self.voices = Voices(self)                   # your own voice: takes, checks, the reference (2.18.0)
@@ -242,6 +246,8 @@ class App:
         self._bg.append(asyncio.create_task(self.telemetry.watch(
             self.bus, lambda mid: (self.models.get_any(mid) or {}).get("name") or str(mid).split(":")[-1])))
         self._bg.append(asyncio.create_task(self.devices._watch()))     # 2.29.0: devices coming and going
+        await self.devapi.start()                                          # 2.41.0: developer endpoints
+        await self.gamemode.recover()                                      # undo a game mode left on
         try:
             await asyncio.to_thread(self.apps.seed)                     # 2.34.0: the example games, once
             if not os.environ.get("KIMILM_NO_APP_PREVIEW_ON_START"):     # 2.36.0: their pictures, a little later
@@ -473,6 +479,8 @@ class App:
         return mission["limits"]
 
     async def stop(self):
+        await self.devapi.stop()
+        await self.gamemode.stop()
         for t in self._bg:
             t.cancel()
         self.telemetry.stop()

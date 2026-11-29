@@ -1,0 +1,65 @@
+[
+ {
+  "kind": "arena3d",
+  "title": "TANK ARENA",
+  "dims": "3D",
+  "about": "a tank in a round arena: move with WASD, aim with the mouse, click to fire. Enemy tanks hunt you and shoot back with lead; cover pillars block shots. Change it all.",
+  "lines": 47
+ },
+ {
+  "kind": "board",
+  "title": "FOUR IN A ROW",
+  "dims": "2D",
+  "about": "Connect Four against the computer, which looks ahead with minimax (alpha-beta). Click a column (or press 1–7) to drop. Change the board size, the rules, the look.",
+  "lines": 71
+ },
+ {
+  "kind": "maze",
+  "title": "MAZE CHASE",
+  "dims": "2D",
+  "about": "collect every dot while the hunters chase you along the corridors (A*). Change the map text, the hunters' speed and the look.",
+  "lines": 55
+ },
+ {
+  "kind": "paddle",
+  "title": "PADDLE DUEL",
+  "dims": "2D",
+  "about": "two paddles and a ball; the computer predicts the bounce. Change the rules, the look, the score.",
+  "lines": 49
+ },
+ {
+  "kind": "platformer",
+  "title": "JUMP RUN",
+  "dims": "2D",
+  "about": "run and jump across platforms, collect coins, avoid the walkers, reach the flag. Change the level text, the hazards and the look.",
+  "lines": 43
+ },
+ {
+  "kind": "racer",
+  "title": "CIRCUIT",
+  "dims": "3D",
+  "about": "a car on a looping track against computer cars that follow the racing line. Arrows or WASD drive (up: throttle, down: brake/reverse, left/right: steer). Three laps. Change the track points, the cars, the laps and the look.",
+  "lines": 76
+ },
+ {
+  "kind": "shooter",
+  "title": "WAVE SHOOTER",
+  "dims": "2D",
+  "about": "move with WASD, aim with the mouse, hold click to fire. Waves of chasers and gunners; the computer leads its shots. Change the enemies, weapons, waves and look.",
+  "lines": 48
+ },
+ {
+  "kind": "sports",
+  "title": "PITCH DUEL",
+  "dims": "2D",
+  "about": "you against the computer: push the ball into the right goal; the computer chases the ball and defends. First to 5. Change the sport, players and look.",
+  "lines": 56
+ },
+ {
+  "kind": "tower",
+  "title": "HOLD THE ROAD",
+  "dims": "2D",
+  "about": "creeps walk the road; click beside it to build a tower (costs gold), towers shoot the creep nearest the end. Survive 10 waves. Change the road, towers, creeps and look.",
+  "lines": 78
+ }
+]

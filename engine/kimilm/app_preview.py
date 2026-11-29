@@ -163,6 +163,24 @@ def summary(result, kind):
             problems.append("the panel never asked for the device (kimi.device.info or kimi.device.state)")
         if not canv and not rep.get("buttons") and not rep.get("inputs"):
             problems.append("the panel has no controls and no chart")
+    eng = rep.get("engine") if kind == "game" else None
+    if kind == "game":
+        if not eng:
+            notes.append("it does not use kimi/game (the engine gives the loop, input, collisions, AI, menus and this "
+                          "report for free; starting from a template is faster)")
+        else:
+            tags = eng.get("tags") or {}
+            notes.append(f"kimi/game {eng.get('version')}: {eng.get('entities', 0)} things, "
+                         + ", ".join(f"{t} {r.get('count')} ({r.get('moved')} moved)" for t, r in list(tags.items())[:6])
+                         + f"; {eng.get('collisionsPerSec', 0)} collisions/s; frame {eng.get('frameMs')} ms")
+            for e in (eng.get("errors") or [])[:3]:
+                problems.append(f"the engine caught an error: {str(e)[:300]}")
+            for w in eng.get("warnings") or []:
+                # the engine's own judgement: things that never move, a player that never touches anything, an empty
+                # scene; frame time in a headless preview says nothing about the person's machine
+                if w.startswith("frame time") or "error(s)" in w:
+                    continue
+                (problems if "none moved" in w else notes).append(f"the engine says: {w}")
     if rep.get("changed"):
         notes.append("it reacted to the keys and the click")
     elif kind == "game":

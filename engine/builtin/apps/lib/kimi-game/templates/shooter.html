@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>WAVE SHOOTER</title><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}</style></head><body>
+<script type="module">
+// TEMPLATE: shooter (2D, top-down) — move with WASD, aim with the mouse, hold click to fire. Waves of
+// chasers and gunners; the computer leads its shots. Change the enemies, weapons, waves and look.
+import { game, sprite, ai, sound } from "kimi/game";
+
+const W = 960, H = 600;
+const g = game({ title: "WAVE SHOOTER", size: [W, H], backdrop: "grid", accent: "#4de1ff",
+  howto: ["Move [W][A][S][D] · aim with the mouse · hold click to fire", "Clear every wave"] });
+
+g.scene("play", (s) => {
+  const p = s.add(sprite.ship({ at: [W / 2, H / 2], controls: "twin", speed: 300, hp: 5, tags: ["player"], color: "#4de1ff", glow: 1 }));
+  const score = s.ui.score({ at: "top-left" });
+  const hp = s.ui.bar({ at: "bottom-left", label: "Hull", max: 5, color: "#4de1ff" });
+  const waveText = s.ui.text({ at: "top", label: "Wave", text: "1" });
+  let wave = 0, cd = 0;
+
+  function bullet(from, dir, speed, tag, color) {
+    return s.add(sprite.bullet({ at: [from.x + dir[0] * 18, from.y + dir[1] * 18], vel: [dir[0] * speed, dir[1] * speed], color, tags: [tag], dies: 1.5 }));
+  }
+  s.on("tick", (dt) => {
+    cd -= dt;
+    if (g.input.down("fire") && cd <= 0) { cd = 0.12; bullet(p, p.aim, 700, "shot", "#bff"); sound.shoot(); }
+    hp.set(p.hp);
+    if (s.count("enemy") === 0) nextWave();
+  });
+  function nextWave() {
+    wave++;
+    waveText.set(String(wave));
+    s.ui.banner("WAVE " + wave);
+    for (let i = 0; i < 3 + wave * 2; i++) {
+      const edge = g.pick([[g.rand(0, W), -20], [g.rand(0, W), H + 20], [-20, g.rand(0, H)], [W + 20, g.rand(0, H)]]);
+      const gunner = i % 3 === 2;
+      const e = s.add(sprite.drone({ at: edge, speed: gunner ? 90 : 140 + wave * 8, hp: gunner ? 3 : 1, tags: ["enemy"], color: gunner ? "#ffb347" : "#ff4d8d",
+        ai: gunner ? [ai.kite({ target: p, min: 180, max: 300 }), ai.shooter({ target: p, every: 1.4, range: 420, lead: 320,
+          fire: (e, dir) => bullet(e, dir, 320, "foeshot", "#ffb347") })] : ai.chase({ target: p, separate: "enemy" }) }));
+      e.on("hit", "shot", (b) => { b.die(); e.damage(1); s.burst(e, { count: 8, color: e.opts.color }); sound.hit(); });
+      e.on("die", () => { score.add(gunner ? 30 : 10); sound.explode(0.5); });
+    }
+  }
+  function hurt() {
+    if (p.invuln > 0) return;
+    p.damage(1); p.invuln = 1; s.shake(0.4); sound.hurt();
+    if (p.hp <= 0) g.over({ score: score.value, message: "wave " + wave });
+  }
+  p.on("hit", "enemy", hurt);
+  p.on("hit", "foeshot", (b) => { b.die(); hurt(); });
+});
+g.start("play");
+</script>
+</body></html>

@@ -1,4 +1,4 @@
-/* kimi/game 0.3.0 — Apache-2.0 — https://github.com/kiplabat/kimi-game. Built on three.js (MIT). */
+/* kimi/game 0.4.0 — Apache-2.0 — https://github.com/kiplabat/kimi-game. Built on three.js (MIT). */
 
 // src/entity.ts
 var NEXT_ID = 1;
@@ -2192,6 +2192,43 @@ function startMusic(opts = {}) {
   current = m;
   return m;
 }
+function playTrack(url, opts = {}) {
+  const c = ac();
+  if (!c) return Promise.resolve(null);
+  return fetch(url).then((r) => r.arrayBuffer()).then((buf) => c.decodeAudioData(buf)).then((data) => {
+    current?.stop();
+    const src = c.createBufferSource();
+    src.buffer = data;
+    src.loop = opts.loop !== false;
+    const gain = c.createGain();
+    gain.gain.value = opts.volume ?? 0.8;
+    src.connect(gain).connect(musicBus);
+    src.start();
+    let playing = true;
+    src.onended = () => {
+      playing = false;
+    };
+    const t = {
+      stop() {
+        if (playing) {
+          playing = false;
+          try {
+            src.stop();
+          } catch {
+          }
+        }
+      },
+      volume(v) {
+        gain.gain.value = Math.max(0, v);
+        return t;
+      },
+      get playing() {
+        return playing;
+      }
+    };
+    return t;
+  }).catch(() => null);
+}
 var sound = {
   unlock() {
     const c = ac();
@@ -2217,6 +2254,8 @@ var sound = {
     musicFilter.frequency.setTargetAtTime(f, ctx.currentTime, 0.08);
   },
   music: startMusic,
+  /** Play a recorded track (URL), looping by default; resolves null if it cannot be played. */
+  track: playTrack,
   stopMusic() {
     current?.stop();
   },
@@ -4797,6 +4836,13 @@ var Render3D = class {
     this.quality = q === "low" ? 0 : q === "medium" ? 1 : q === "high" ? 3 : cores >= 8 ? 3 : 2;
     this.qualityMax = q === "auto" ? 3 : this.quality;
     this.makeLadder();
+    const nav = typeof navigator !== "undefined" ? navigator : null;
+    if (nav?.gpu?.requestAdapter) nav.gpu.requestAdapter().then((a) => {
+      this.webgpu = a ? "yes" : "no";
+    }, () => {
+      this.webgpu = "no";
+    });
+    else this.webgpu = "no";
     this.step = this.ladder.findIndex(([lq]) => lq <= this.quality);
     this.applyQuality();
     this.perfKey = "perf:" + (g.opts.title ?? "game");
@@ -4894,6 +4940,8 @@ var Render3D = class {
   timer = null;
   queries = [];
   lastDraw = 0;
+  /** Whether this browser could draw with WebGPU (checked once; the engine draws with WebGL 2 today). */
+  webgpu = "unknown";
   /** Entities with a mesh are hidden beyond this distance from the camera (0: never). Per entity: { cull: m }. */
   cullDistance = 0;
   modeCam = { kind: "topdown", e: null, height: 22, distance: 14, lerp: 5, lead: 0.35 };
@@ -5247,11 +5295,11 @@ var Render3D = class {
     if (sm.enabled) {
       sm.autoUpdate = false;
       const every = this.shadowN || (this.quality >= 2 ? 1 : 2);
-      if (++this.shadowFrame >= every) {
+      if (every !== Infinity && ++this.shadowFrame >= every) {
         this.shadowFrame = 0;
         sm.needsUpdate = true;
-        this.shadowCount++;
       }
+      if (sm.needsUpdate) this.shadowCount++;
       const now = performance.now();
       if (now - this.shadowAt > 1e3) {
         this.shadowRate = this.shadowCount;
@@ -5303,13 +5351,21 @@ var Render3D = class {
     this.inst.push(i);
     return i;
   }
+  /** A picture as a texture (sRGB, mipmapped): a file in the game's folder, or a URL from media.image(). */
+  texture(url) {
+    return new THREE2.TextureLoader().loadAsync(url).then((t) => {
+      t.colorSpace = THREE2.SRGBColorSpace;
+      t.anisotropy = 4;
+      return t;
+    });
+  }
   /** Merge static meshes under root into one mesh per material per ground cell. */
   bake(root, opts) {
     return bake(root, opts);
   }
   /** Redraw the sun's shadows every n frames (1 = always; 0 = by quality). Call refreshShadows() after a big change. */
   shadowEvery(n) {
-    this.shadowN = Math.max(0, Math.round(n));
+    this.shadowN = n === Infinity ? Infinity : Math.max(0, Math.round(n));
   }
   refreshShadows() {
     this.renderer.shadowMap.needsUpdate = true;
@@ -5392,6 +5448,7 @@ var Render3D = class {
       shadows: this.renderer.shadowMap.enabled,
       shadowsPerSec: this.shadowRate,
       submitMs: +this.submitMs.toFixed(1),
+      webgpu: this.webgpu,
       gpuMs: this.gpuMs < 0 ? null : +this.gpuMs.toFixed(1),
       culled: this.culledEntities,
       instances: this.inst.reduce((a, i) => a + i.visible, 0) + "/" + this.inst.reduce((a, i) => a + i.count, 0),
@@ -5405,7 +5462,7 @@ var Render3D = class {
 };
 
 // src/game.ts
-var VERSION = "0.3.0";
+var VERSION = "0.4.0";
 var STEP = 1 / 60;
 var Game = class {
   opts;
@@ -5691,6 +5748,8 @@ var Game = class {
       /** Redraw shadows every n frames (0: by quality); refreshShadows() after a big change. */
       shadowEvery: (n) => r.shadowEvery(n),
       refreshShadows: () => r.refreshShadows(),
+      /** Load a picture as a texture (a file, or a URL from media.image()). */
+      texture: (url) => r.texture(url),
       /** fn(scale 0.5..1) now and when the adaptive resolution changes (for your own pipeline). */
       onScale: (fn) => r.onScale(fn),
       get scale() {
@@ -5878,7 +5937,7 @@ function formatReport(r) {
     `${r.engine}  ${r.mode}  ${r.state}`,
     `scene ${r.scene}  t=${r.sceneTime}s  \xD7${r.timeScale}`,
     `fps ${r.fps}  frame ${r.frameMs}ms  step ${r.stepMs}ms` + (r.render.submitMs !== void 0 ? `
-draw (cpu) ${r.render.submitMs}ms  gpu ${r.render.gpuMs ?? "n/a"}${r.render.gpuMs !== null ? "ms" : ""}` : ""),
+draw (cpu) ${r.render.submitMs}ms  gpu ${r.render.gpuMs ?? "n/a"}${r.render.gpuMs !== null ? "ms" : ""}  webgpu ${r.render.webgpu}` : ""),
     rd.renderer + (rd.quality !== void 0 ? `  q${rd.quality} \xD7${rd.scale}${rd.bloom ? " bloom" : ""}${rd.shadows ? ` shadows ${rd.shadowsPerSec}/s` : ""}` : ""),
     rd.drawCalls !== void 0 ? `draw calls ${rd.drawCalls}  tris ${rd.triangles}` : "",
     rd.instances !== void 0 ? `instances ${rd.instances}  culled ${rd.culled}` : "",
@@ -5895,6 +5954,34 @@ draw (cpu) ${r.render.submitMs}ms  gpu ${r.render.gpuMs ?? "n/a"}${r.render.gpuM
 function game(opts = {}) {
   return new Game(opts);
 }
+
+// src/media.ts
+var media = {
+  /** True inside KimiLM 2.41+ (the kimi.media bridge is there). */
+  get available() {
+    return !!(typeof window !== "undefined" && window.kimi && window.kimi.media);
+  },
+  /** A picture from a description: resolves to a URL the game can load, or null. */
+  async image(prompt, opts = {}) {
+    if (!media.available) return null;
+    try {
+      const r = await window.kimi.media.image(prompt, opts);
+      return r && r.url || null;
+    } catch {
+      return null;
+    }
+  },
+  /** A music track from a description (style, instruments, mood, tempo): a URL, or null. */
+  async music(prompt, opts = {}) {
+    if (!media.available) return null;
+    try {
+      const r = await window.kimi.media.music(prompt, opts);
+      return r && r.url || null;
+    } catch {
+      return null;
+    }
+  }
+};
 
 // src/index.ts
 var SHAPES = [
@@ -5943,6 +6030,7 @@ export {
   highScores,
   lerp,
   load,
+  media,
   overlap,
   raycast,
   raycast3,
