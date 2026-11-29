@@ -1,0 +1,9 @@
+{
+  "name": "Apex Grand Prix",
+  "kind": "game",
+  "dims": "3D",
+  "about": "A grand prix racing game: 22 cars on the real layouts of the calendar's 24 circuits, with practice, qualifying, sprint weekends and races, pit stops, rain, team radio, a career with a team, nine cameras, and a mode to watch the computer race. Original teams and drivers. Keys or a gamepad.",
+  "icon": {"emoji": "🏁", "color": "#E0261C"},
+  "notes": "An example game that comes with KimiLM, made with kimi/game 0.5.0 (github.com/kiplabat/kimi-game). Circuit centre lines from bacinger/f1-circuits (MIT).",
+  "prompt": "A 3D grand prix racing game: open-wheel cars on real circuit layouts, computer drivers that race each other, practice, three-part qualifying and races with pit stops and tyre compounds, rain, a timing tower, team radio, several cameras, a career with invented teams."
+}

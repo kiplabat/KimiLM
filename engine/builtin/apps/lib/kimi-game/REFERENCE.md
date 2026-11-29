@@ -1,4 +1,4 @@
-# kimi/game reference (v0.4)
+# kimi/game reference (v0.5)
 
 A small game engine: one module script, the same calls in 2D (canvas) and 3D (three.js). Keys, mouse, touch, gamepads, title card, pause, game over, high scores, sound and the report are built in.
 
@@ -131,7 +131,7 @@ The engine keeps the loop, input, entities, collisions, AI, sound and report; yo
 - `g.three.setQuality(q)`; `adaptive: false` or `{ lowerAbove: 30 }` (frame ms).
 
 Mouse look and 3D hits:
-- `g.input.lockPointer()`, then `g.input.look()` (mouse plus right stick deltas) and `g.input.wheel()`.
+- `g.input.lockPointer()`, then `g.input.look()` (mouse plus right stick deltas) and `g.input.wheel()`. Call `lockPointer()` on a press (`mousedown`) while playing: a browser refuses a capture that does not follow a recent press, and the engine retries on the next one. Until the mouse is captured, `look()` falls back to free look and also turns while the cursor rests near an edge.
 - `g.input.bind(action, keys, { replace: true })`.
 - `s.ray3([x, y, z], [dx, dy, dz], max, tags, ignore)` returns `{ entity, dist, point, normal, part }`, where `part` is `"head"` on the top of a capsule.
 
