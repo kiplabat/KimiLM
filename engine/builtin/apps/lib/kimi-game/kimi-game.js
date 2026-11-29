@@ -1,4 +1,4 @@
-/* kimi/game 0.4.0 — Apache-2.0 — https://github.com/kiplabat/kimi-game. Built on three.js (MIT). */
+/* kimi/game 0.5.0 — Apache-2.0 — https://github.com/kiplabat/kimi-game. Built on three.js (MIT). */
 
 // src/entity.ts
 var NEXT_ID = 1;
@@ -1390,6 +1390,9 @@ var Input = class {
         this.lookAcc.x += e.movementX;
         this.lookAcc.y += e.movementY;
       }
+      const rc = this.root.getBoundingClientRect();
+      this.edge.x = rc.width ? (e.clientX - rc.left) / rc.width : 0.5;
+      this.edge.y = rc.height ? (e.clientY - rc.top) / rc.height : 0.5;
     });
     root.addEventListener("pointermove", (e) => {
       if (e.pointerType === "touch") return;
@@ -1446,6 +1449,10 @@ var Input = class {
   wantsAimStick = false;
   /** Mouse look without pointer lock (when a page or frame refuses the lock). */
   freeLook = false;
+  /** Where the cursor is over the game (0..1), for turning at the edges when the mouse could not be captured. */
+  edge = { x: 0.5, y: 0.5 };
+  wantLock = false;
+  lockPending = false;
   /** Called once for any key, click, tap or pad button (used for "press to start"). */
   onAny(fn) {
     this.anyHandlers.push(fn);
@@ -1461,12 +1468,38 @@ var Input = class {
   }
   /** Lock the mouse to the game (needs a click or key press first). */
   lockPointer() {
-    if (document.pointerLockElement || this.touch.on) return;
+    if (!this.wantLock) {
+      this.wantLock = true;
+      document.addEventListener("pointerlockerror", () => {
+        if (!document.pointerLockElement) this.freeLook = true;
+      });
+      document.addEventListener("pointerlockchange", () => {
+        if (document.pointerLockElement) this.freeLook = false;
+      });
+    }
+    if (document.pointerLockElement || this.touch.on || this.lockPending) return;
+    const el = this.root.querySelector("canvas") ?? this.root;
+    const done = () => {
+      this.lockPending = false;
+    };
+    const fail = () => {
+      this.lockPending = false;
+      if (!document.pointerLockElement) this.freeLook = true;
+    };
+    this.lockPending = true;
+    setTimeout(done, 1500);
     try {
-      const r = (this.root.querySelector("canvas") ?? this.root).requestPointerLock?.();
-      r?.catch?.(() => {
+      const r = el.requestPointerLock?.({ unadjustedMovement: true });
+      if (r?.then) r.then(done, () => {
+        try {
+          const r2 = el.requestPointerLock?.();
+          r2?.then ? r2.then(done, fail) : done();
+        } catch {
+          fail();
+        }
       });
     } catch {
+      fail();
     }
   }
   get locked() {
@@ -1487,6 +1520,13 @@ var Input = class {
     if (this.touch.aim.id >= 0) {
       x += (this.touch.aim.x - this.touch.aim.ox) / 50 * 700 * dt;
       y += (this.touch.aim.y - this.touch.aim.oy) / 50 * 500 * dt;
+    }
+    if (this.freeLook && !document.pointerLockElement && !this.touch.on) {
+      const M = 0.14, ex = this.edge.x, ey = this.edge.y;
+      const kx = ex < M ? -(M - ex) / M : ex > 1 - M ? (ex - (1 - M)) / M : 0;
+      const ky = ey < M ? -(M - ey) / M : ey > 1 - M ? (ey - (1 - M)) / M : 0;
+      x += Math.max(-1, Math.min(1, kx)) * 1100 * dt;
+      y += Math.max(-1, Math.min(1, ky)) * 500 * dt;
     }
     return { x, y };
   }
@@ -5462,7 +5502,7 @@ var Render3D = class {
 };
 
 // src/game.ts
-var VERSION = "0.4.0";
+var VERSION = "0.5.0";
 var STEP = 1 / 60;
 var Game = class {
   opts;
