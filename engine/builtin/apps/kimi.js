@@ -20,6 +20,10 @@
                                               asks once; made in the background and kept, so the same prompt is
                                               instant the next time)
      kimi.media.music(prompt, {seconds})   -> {url}: a track from the person's music model (2.41.0; as above)
+     kimi.ads.get()                        -> {text, sig, images}: the adverts manifest the games show (2.43.0;
+                                              KimiLM reads it from the kimi-game repository for the app, which has
+                                              no network of its own, and keeps the last one for when offline).
+                                              Games made with kimi/game use it by themselves (ads.start())
      kimi.notify(text)                     -> a short message in the window
      kimi.on(event, fn)                    -> "visible" (true/false: the app was shown or hidden; a hidden app
                                               gets no animation frames)
@@ -148,6 +152,7 @@
       image: (prompt, opts) => call("media.image", { prompt: String(prompt), width: (opts && opts.width) || 768, height: (opts && opts.height) || 768, seed: opts && opts.seed }),
       music: (prompt, opts) => call("media.music", { prompt: String(prompt), seconds: (opts && opts.seconds) || 60 }),
     },
+    ads: { get: () => call("ads.get") },
     ai: { ask: (prompt, opts) => call("ai.ask", { prompt: String(prompt), schema: (opts && opts.schema) || null, max_tokens: (opts && opts.max_tokens) || 400 }) },
     notify: (text) => call("notify", { text: String(text) }),
     on(event, fn) { (listeners[event] = listeners[event] || []).push(fn); },

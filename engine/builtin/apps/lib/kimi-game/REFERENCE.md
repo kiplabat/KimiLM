@@ -1,4 +1,4 @@
-# kimi/game reference (v0.5)
+# kimi/game reference (v0.6)
 
 A small game engine: one module script, the same calls in 2D (canvas) and 3D (three.js). Keys, mouse, touch, gamepads, title card, pause, game over, high scores, sound and the report are built in.
 
@@ -149,6 +149,12 @@ Entity options:
 
 ## Generated art and music (v0.4)
 `import { media } from "kimi/game"`. Inside KimiLM, `await media.image(prompt)` and `await media.music(prompt, { seconds })` use the person's own models and give a URL; elsewhere, or if refused, null (keep your code-made look). Load with `g.three.texture(url)`, `sound.track(url)`.
+
+## Streaming, adverts, crowds (v0.6)
+`import { stream, ads, crowd } from "kimi/game"`.
+- `stream.panel(g.root)` opens "Stream and record": one or several destinations at once (Twitch, YouTube, Kick, Facebook, TikTok, Restream, any RTMP or WHIP address), quality, record a clip. Put it in your menus; `stream.badge(g.root)` shows LIVE/REC. Sound you make outside `sound` joins with `stream.tap(yourLastAudioNode)`. RTMP needs the desktop app and ffmpeg; recording and WHIP work in a browser.
+- `ads.configure({ game: "my-game" }); await ads.start();` then `ads.plan(n)` gives n adverts (`{ brand, tagline, bg, fg }`), and `ads.atlas(rows, { w: 512, rh: 64 })` gives a canvas with one advert per row (`atlas.row(i)` is its `[v0, v1]`; set `atlas.onRedraw` to refresh your texture). `ads.draw(ctx2d, advert, x, y, w, h)` draws one. The defaults are the house brands; online, a manifest can give advertisers a share. Use them for every board, billboard and sponsor instead of inventing brands.
+- `crowd.material()` on a surface makes a crowd that moves (UVs: 64 people across per unit of u, 16 rows per unit of v); call `crowd.update(material, dt, excitement 0..1, night 0|1)` each frame. `crowd.flags(n)` is an instanced mesh of waving flags.
 
 ## Rules for good games
 - Tag everything that collides. Use `on("hit")` for events and `solid` only for things that must block.
