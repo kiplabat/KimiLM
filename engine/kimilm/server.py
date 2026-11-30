@@ -446,6 +446,12 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         await a.devapi.restart()
         return a.devapi.info()
 
+    @api.get("/api/app-ads")
+    async def app_ads():
+        """2.43.0: the adverts the games show (kimi-game's ads/manifest.json with its pictures), read for apps,
+        which have no network of their own."""
+        return await A().apps.ads()
+
     @api.post("/api/apps/{app_id}/media")
     async def apps_media(app_id: str, request: Request):
         """2.41.0: a picture or a track an app asks for, made by the person's models and kept with the app."""

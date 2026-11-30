@@ -120,6 +120,7 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
         return api.post(`/apps/${enc(a.id)}/media`, { kind: method === "media.image" ? "image" : "music", prompt: args?.prompt,
           opts: { width: args?.width, height: args?.height, seed: args?.seed, seconds: args?.seconds }, once: !!once.current.media });
       }
+      case "ads.get": return api.get("/app-ads"); // 2.43.0: the adverts manifest, read by KimiLM for the sealed frame
       case "device.info":
         needDevice();
         return bench ? api.get(`/bench/device?id=${enc(bid)}`) : describe();

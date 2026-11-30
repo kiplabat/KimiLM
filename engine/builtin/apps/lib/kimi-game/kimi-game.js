@@ -1,4 +1,4 @@
-/* kimi/game 0.5.0 — Apache-2.0 — https://github.com/kiplabat/kimi-game. Built on three.js (MIT). */
+/* kimi/game 0.6.0 — Apache-2.0 — https://github.com/kiplabat/kimi-game. Built on three.js (MIT). */
 
 // src/entity.ts
 var NEXT_ID = 1;
@@ -532,9 +532,9 @@ function arrive(e, to, speed = e.speed, slow = 4) {
   const k = Math.min(1, d / slow);
   return seek(e, to, speed * k);
 }
-function predict(from, target, projectileSpeed) {
-  const [tx, ty] = target.p;
-  const [vx, vy] = target.v;
+function predict(from, target2, projectileSpeed) {
+  const [tx, ty] = target2.p;
+  const [vx, vy] = target2.v;
   const dx = tx - from[0], dy = ty - from[1];
   const a = vx * vx + vy * vy - projectileSpeed * projectileSpeed;
   const b = 2 * (dx * vx + dy * vy);
@@ -552,11 +552,11 @@ function predict(from, target, projectileSpeed) {
   t = Math.max(0, Math.min(3, t));
   return [tx + vx * t, ty + vy * t];
 }
-function pursue(e, target, speed = e.speed) {
-  return seek(e, predict(e.p, target, Math.max(speed, 1)), speed);
+function pursue(e, target2, speed = e.speed) {
+  return seek(e, predict(e.p, target2, Math.max(speed, 1)), speed);
 }
-function evade(e, target, speed = e.speed) {
-  return flee(e, predict(e.p, target, Math.max(speed, 1)), speed);
+function evade(e, target2, speed = e.speed) {
+  return flee(e, predict(e.p, target2, Math.max(speed, 1)), speed);
 }
 function wander(e, speed = e.speed, turn = 2.5, dt = 1 / 60) {
   const r = e.scene.g.rand;
@@ -577,9 +577,9 @@ function separate(e, s, tag, radius, strength = 1) {
   }
   return [ax * e.speed * strength, ay * e.speed * strength];
 }
-function orbit(e, target, radius, speed = e.speed, dir = 1) {
+function orbit(e, target2, radius, speed = e.speed, dir = 1) {
   const [x, y] = e.p;
-  const dx = x - target[0], dy = y - target[1];
+  const dx = x - target2[0], dy = y - target2[1];
   const d = Math.hypot(dx, dy) || 1e-3;
   const tx = -dy / d * dir, ty = dx / d * dir;
   const radial = (radius - d) / Math.max(radius, 1);
@@ -686,10 +686,10 @@ function machine(o) {
       o.states[o.initial]?.enter?.(e, s);
     }
     e.data.stateT += dt;
-    const st = o.states[e.data.state];
-    const next = st?.tick?.(e, dt, s, e.data.stateT);
+    const st2 = o.states[e.data.state];
+    const next = st2?.tick?.(e, dt, s, e.data.stateT);
     if (next && next !== e.data.state && o.states[next]) {
-      st?.exit?.(e, s);
+      st2?.exit?.(e, s);
       e.data.state = next;
       e.data.stateT = 0;
       o.states[next].enter?.(e, s);
@@ -707,7 +707,7 @@ function astar(grid, start, goal, o = {}) {
   const key = (c, r) => r * Wd + c;
   const dirs = o.diagonal ? [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]] : [[1, 0], [-1, 0], [0, 1], [0, -1]];
   const h = (c, r) => o.diagonal ? Math.max(Math.abs(c - goal[0]), Math.abs(r - goal[1])) : Math.abs(c - goal[0]) + Math.abs(r - goal[1]);
-  const g = /* @__PURE__ */ new Map([[key(start[0], start[1]), 0]]);
+  const g2 = /* @__PURE__ */ new Map([[key(start[0], start[1]), 0]]);
   const from = /* @__PURE__ */ new Map();
   const open = [[h(start[0], start[1]), start[0], start[1]]];
   const closed = /* @__PURE__ */ new Set();
@@ -732,9 +732,9 @@ function astar(grid, start, goal, o = {}) {
       if (blocked(nc, nr)) continue;
       if (dc && dr && (blocked(c + dc, r) || blocked(c, r + dr))) continue;
       const nk = key(nc, nr);
-      const ng = g.get(k) + (dc && dr ? 1.414 : 1);
-      if (ng < (g.get(nk) ?? Infinity)) {
-        g.set(nk, ng);
+      const ng = g2.get(k) + (dc && dr ? 1.414 : 1);
+      if (ng < (g2.get(nk) ?? Infinity)) {
+        g2.set(nk, ng);
         from.set(nk, k);
         open.push([ng + h(nc, nr), nc, nr]);
       }
@@ -832,12 +832,12 @@ function withDefaults(o, mode) {
   return { ...o, radius: o.radius ?? (o.box ? void 0 : mode === "2d" ? d[0] : d[1]), color: o.color ?? d[2] };
 }
 var Scene = class {
-  constructor(g, name, params) {
-    this.g = g;
+  constructor(g2, name, params) {
+    this.g = g2;
     this.name = name;
     this.params = params;
-    this.hash = new SpatialHash(g.mode === "3d" ? 6 : 96);
-    this.staticHash = new SpatialHash(g.mode === "3d" ? 6 : 96);
+    this.hash = new SpatialHash(g2.mode === "3d" ? 6 : 96);
+    this.staticHash = new SpatialHash(g2.mode === "3d" ? 6 : 96);
   }
   g;
   name;
@@ -992,9 +992,9 @@ var Scene = class {
   }
   // ---------- the step ----------
   step(dt, dtReal) {
-    const g = this.g;
+    const g2 = this.g;
     this.time += dt;
-    const live = g.state !== "over";
+    const live = g2.state !== "over";
     for (const t of live ? this.timers : []) {
       if (t.dead) continue;
       t.t -= dt;
@@ -1002,7 +1002,7 @@ var Scene = class {
         try {
           t.fn();
         } catch (err) {
-          g._error(err);
+          g2._error(err);
         }
         if (t.every !== void 0 && (t.times === void 0 || --t.times > 0)) t.t += t.every;
         else t.dead = true;
@@ -1013,13 +1013,13 @@ var Scene = class {
       try {
         f(dt, this);
       } catch (err) {
-        g._error(err);
+        g2._error(err);
       }
     }
     this.ui.tick(dt);
     this.reindex();
     const n = this.entities.length;
-    const is3d = g.mode === "3d";
+    const is3d = g2.mode === "3d";
     for (let i = 0; i < n; i++) {
       const e = this.entities[i];
       if (!e.alive) continue;
@@ -1037,7 +1037,7 @@ var Scene = class {
         for (const f of e._ai) f(e, d, this);
         for (const f of e._tick) f(d, e);
       } catch (err) {
-        g._error(err);
+        g2._error(err);
       }
       if (!e.alive) continue;
       this.integrate(e, d, is3d);
@@ -1091,7 +1091,7 @@ var Scene = class {
             if (a.alive && b.alive) f(b, a);
           }
         } catch (err) {
-          g._error(err);
+          g2._error(err);
         }
         if (!a.alive) break;
       }
@@ -1104,7 +1104,7 @@ var Scene = class {
         if (!e.opts.static) e._checkMoved(eps);
         this.entities[w++] = e;
       } else {
-        g.renderer.detach(e);
+        g2.renderer.detach(e);
         if (e.opts.static) this.staticDirty = true;
       }
     }
@@ -1131,22 +1131,22 @@ var Scene = class {
   }
   /** Player controls by scheme. */
   control(e, dt) {
-    const g = this.g, inp = g.input;
+    const g2 = this.g, inp = g2.input;
     const scheme = e.opts.controls;
     const pl = e.opts.player ?? 0;
-    const sp = e.speed || (g.mode === "3d" ? 10 : 300);
+    const sp = e.speed || (g2.mode === "3d" ? 10 : 300);
     let mv = inp.move(scheme === "arrows" || scheme === "wasd" ? scheme : "keys", pl);
-    if (g.mode === "3d") {
-      const yaw = g.renderer.camera.yaw;
+    if (g2.mode === "3d") {
+      const yaw = g2.renderer.camera.yaw;
       const c = Math.cos(yaw), s = Math.sin(yaw);
       mv = { x: mv.x * c - mv.y * s, y: mv.x * s + mv.y * c };
     }
     const axis = e.opts.axis;
     if (scheme === "platformer") {
       const [vx] = e.v;
-      const target = mv.x * sp;
+      const target2 = mv.x * sp;
       const acc = (e.opts.accel ?? sp * 8) * dt * (e.onGround ? 1 : 0.6);
-      e.vx = vx + Math.max(-acc, Math.min(acc, target - vx));
+      e.vx = vx + Math.max(-acc, Math.min(acc, target2 - vx));
       if ((inp.pressed("jump") || inp.pressed("up") && !inp.used.has("jump")) && e.onGround) {
         e.vy = -(e.opts.jump ?? 520);
         e.onGround = false;
@@ -1161,7 +1161,7 @@ var Scene = class {
       let to = [w.x, w.y];
       if (axis === "x") to = [w.x, e.p[1]];
       if (axis === "y") to = [e.p[0], w.y];
-      steerToward(e, arrive(e, to, sp, g.mode === "3d" ? 2 : 60), dt, e.opts.accel ?? sp * 12);
+      steerToward(e, arrive(e, to, sp, g2.mode === "3d" ? 2 : 60), dt, e.opts.accel ?? sp * 12);
     } else {
       let x = mv.x, y = mv.y;
       if (axis === "x") y = 0;
@@ -1173,8 +1173,8 @@ var Scene = class {
       if (rs) {
         const l = Math.hypot(rs.x, rs.y);
         let ax = rs.x / l, ay = rs.y / l;
-        if (g.mode === "3d") {
-          const yaw = g.renderer.camera.yaw, c = Math.cos(yaw), s = Math.sin(yaw);
+        if (g2.mode === "3d") {
+          const yaw = g2.renderer.camera.yaw, c = Math.cos(yaw), s = Math.sin(yaw);
           [ax, ay] = [ax * c - ay * s, ax * s + ay * c];
         }
         e.aim = [ax, ay];
@@ -1701,15 +1701,15 @@ var Input = class {
     const r = this.root.getBoundingClientRect();
     for (const t of Array.from(e.changedTouches)) {
       const x = t.clientX - r.left, y = t.clientY - r.top;
-      const target = t.target?.closest?.("[data-kg-btn]");
+      const target2 = t.target?.closest?.("[data-kg-btn]");
       if (kind === "start") {
         this.fireAny();
-        if (target) {
-          const name = target.dataset.kgBtn;
+        if (target2) {
+          const name = target2.dataset.kgBtn;
           this.touch.buttons.add(name);
           this.edgeDown.add("touch:" + name);
-          target.dataset.id = String(t.identifier);
-          target.classList.add("on");
+          target2.dataset.id = String(t.identifier);
+          target2.classList.add("on");
           continue;
         }
         const left = x < r.width / 2;
@@ -2122,14 +2122,14 @@ function tone(f0, f1, dur, type = "square", vol = 0.2, when = 0, bus) {
   if (!c) return;
   const t = c.currentTime + when;
   const o = c.createOscillator();
-  const g = c.createGain();
+  const g2 = c.createGain();
   o.type = type;
   o.frequency.setValueAtTime(f0, t);
   o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
-  g.gain.setValueAtTime(1e-4, t);
-  g.gain.exponentialRampToValueAtTime(vol, t + 8e-3);
-  g.gain.exponentialRampToValueAtTime(1e-4, t + dur);
-  o.connect(g).connect(bus ?? sfxBus);
+  g2.gain.setValueAtTime(1e-4, t);
+  g2.gain.exponentialRampToValueAtTime(vol, t + 8e-3);
+  g2.gain.exponentialRampToValueAtTime(1e-4, t + dur);
+  o.connect(g2).connect(bus ?? sfxBus);
   o.start(t);
   o.stop(t + dur + 0.02);
 }
@@ -2144,10 +2144,10 @@ function noise(dur, f0, f1, vol = 0.3, type = "lowpass", when = 0, bus) {
   f.type = type;
   f.frequency.setValueAtTime(f0, t);
   f.frequency.exponentialRampToValueAtTime(Math.max(30, f1), t + dur);
-  const g = c.createGain();
-  g.gain.setValueAtTime(vol, t);
-  g.gain.exponentialRampToValueAtTime(1e-4, t + dur);
-  s.connect(f).connect(g).connect(bus ?? sfxBus);
+  const g2 = c.createGain();
+  g2.gain.setValueAtTime(vol, t);
+  g2.gain.exponentialRampToValueAtTime(1e-4, t + dur);
+  s.connect(f).connect(g2).connect(bus ?? sfxBus);
   s.start(t, Math.random() * 0.5);
   s.stop(t + dur + 0.02);
 }
@@ -2237,15 +2237,15 @@ function playTrack(url, opts = {}) {
   if (!c) return Promise.resolve(null);
   return fetch(url).then((r) => r.arrayBuffer()).then((buf) => c.decodeAudioData(buf)).then((data) => {
     current?.stop();
-    const src = c.createBufferSource();
-    src.buffer = data;
-    src.loop = opts.loop !== false;
+    const src2 = c.createBufferSource();
+    src2.buffer = data;
+    src2.loop = opts.loop !== false;
     const gain = c.createGain();
     gain.gain.value = opts.volume ?? 0.8;
-    src.connect(gain).connect(musicBus);
-    src.start();
+    src2.connect(gain).connect(musicBus);
+    src2.start();
     let playing = true;
-    src.onended = () => {
+    src2.onended = () => {
       playing = false;
     };
     const t = {
@@ -2253,7 +2253,7 @@ function playTrack(url, opts = {}) {
         if (playing) {
           playing = false;
           try {
-            src.stop();
+            src2.stop();
           } catch {
           }
         }
@@ -2277,6 +2277,10 @@ var sound = {
   },
   get muted() {
     return muted;
+  },
+  /** The node all of the engine's sound passes through (for recording and streaming), once sound has started. */
+  output() {
+    return ac() ? master : null;
   },
   mute(v = !muted) {
     muted = v;
@@ -2396,9 +2400,9 @@ var SHAPES_2D = {
   rock(c, e, r, col, col2) {
     let pts = polyCache.get(e.id);
     if (!pts) {
-      const g = rng(e.id * 7919);
+      const g2 = rng(e.id * 7919);
       pts = [];
-      for (let i = 0; i < 9; i++) pts.push(0.75 + g.next() * 0.35);
+      for (let i = 0; i < 9; i++) pts.push(0.75 + g2.next() * 0.35);
       polyCache.set(e.id, pts);
       if (polyCache.size > 2e3) polyCache.delete(polyCache.keys().next().value);
     }
@@ -2598,13 +2602,13 @@ SHAPES_2D.player = SHAPES_2D.ship;
 SHAPES_2D.snake = SHAPES_2D.block;
 SHAPES_2D.food = SHAPES_2D.coin;
 var Render2D = class {
-  constructor(g) {
-    this.g = g;
-    this.W = g.size[0];
-    this.H = g.size[1];
+  constructor(g2) {
+    this.g = g2;
+    this.W = g2.size[0];
+    this.H = g2.size[1];
     this.canvas = document.createElement("canvas");
     this.canvas.tabIndex = 0;
-    g.root.prepend(this.canvas);
+    g2.root.prepend(this.canvas);
     this.ctx = this.canvas.getContext("2d");
     this.cam.x = this.cam.tx = this.W / 2;
     this.cam.y = this.cam.ty = this.H / 2;
@@ -2720,8 +2724,8 @@ var Render2D = class {
     this.rings.push({ at, color: o.color ?? "#fff", r: o.radius ?? 60, life: o.life ?? 0.4, max: o.life ?? 0.4, width: o.width ?? 3 });
   }
   render(alpha, dt) {
-    const c = this.ctx, g = this.g, cam = this.cam;
-    const s = g.current;
+    const c = this.ctx, g2 = this.g, cam = this.cam;
+    const s = g2.current;
     if (cam.target && cam.target.alive) {
       const t = cam.target;
       cam.tx = lerp(t.ox, t.x, alpha) + t.vx * cam.lead;
@@ -2730,7 +2734,7 @@ var Render2D = class {
     const k = 1 - Math.exp(-cam.lerp * dt);
     cam.x += (cam.tx - cam.x) * (cam.target ? k : 1);
     cam.y += (cam.ty - cam.y) * (cam.target ? k : 1);
-    const b = g.bounds;
+    const b = g2.bounds;
     if (b.kind === "rect") {
       const hw = this.W / 2 / this.camera.zoom, hh = this.H / 2 / this.camera.zoom;
       cam.x = b.x1 - b.x0 > hw * 2 ? Math.max(b.x0 + hw, Math.min(b.x1 - hw, cam.x)) : (b.x0 + b.x1) / 2;
@@ -2741,21 +2745,21 @@ var Render2D = class {
     cam.sx = (Math.random() * 2 - 1) * sh;
     cam.sy = (Math.random() * 2 - 1) * sh;
     c.setTransform(this.dpr * this.scale, 0, 0, this.dpr * this.scale, 0, 0);
-    c.fillStyle = g.opts.background ?? "#0b1020";
+    c.fillStyle = g2.opts.background ?? "#0b1020";
     c.fillRect(0, 0, this.W, this.H);
-    if (g.opts.backdrop === "stars") {
-      for (const st of this.stars) {
-        const x = ((st.x * this.W - cam.x * st.z * 0.3) % this.W + this.W) % this.W;
-        const y = ((st.y * this.H - cam.y * st.z * 0.3 + g.time * 20 * st.z) % this.H + this.H) % this.H;
-        c.fillStyle = `rgba(200,220,255,${0.25 + st.z * 0.6})`;
-        c.fillRect(x, y, st.z * 2, st.z * 2);
+    if (g2.opts.backdrop === "stars") {
+      for (const st2 of this.stars) {
+        const x = ((st2.x * this.W - cam.x * st2.z * 0.3) % this.W + this.W) % this.W;
+        const y = ((st2.y * this.H - cam.y * st2.z * 0.3 + g2.time * 20 * st2.z) % this.H + this.H) % this.H;
+        c.fillStyle = `rgba(200,220,255,${0.25 + st2.z * 0.6})`;
+        c.fillRect(x, y, st2.z * 2, st2.z * 2);
       }
     }
     const z = this.camera.zoom;
     c.translate(this.W / 2 + cam.sx, this.H / 2 + cam.sy);
     c.scale(z, z);
     c.translate(-cam.x, -cam.y);
-    if (g.opts.backdrop === "grid") {
+    if (g2.opts.backdrop === "grid") {
       c.strokeStyle = "rgba(120,160,255,.08)";
       c.lineWidth = 1;
       const v = this.view();
@@ -2795,7 +2799,7 @@ var Render2D = class {
         if (o.draw) o.draw(c, e);
         else (SHAPES_2D[o.shape ?? (e.box ? "block" : "circle")] ?? SHAPES_2D.circle)(c, e, e.radius * (o.size ?? 1), col, col2);
       } catch (err) {
-        g._error(err);
+        g2._error(err);
       }
       c.restore();
     }
@@ -2804,7 +2808,7 @@ var Render2D = class {
       try {
         f(c, s);
       } catch (err) {
-        g._error(err);
+        g2._error(err);
       }
       c.restore();
     }
@@ -3115,11 +3119,11 @@ var MaskPass = class extends Pass {
    */
   render(renderer, writeBuffer, readBuffer) {
     const context = renderer.getContext();
-    const state = renderer.state;
-    state.buffers.color.setMask(false);
-    state.buffers.depth.setMask(false);
-    state.buffers.color.setLocked(true);
-    state.buffers.depth.setLocked(true);
+    const state2 = renderer.state;
+    state2.buffers.color.setMask(false);
+    state2.buffers.depth.setMask(false);
+    state2.buffers.color.setLocked(true);
+    state2.buffers.depth.setLocked(true);
     let writeValue, clearValue;
     if (this.inverse) {
       writeValue = 0;
@@ -3128,25 +3132,25 @@ var MaskPass = class extends Pass {
       writeValue = 1;
       clearValue = 0;
     }
-    state.buffers.stencil.setTest(true);
-    state.buffers.stencil.setOp(context.REPLACE, context.REPLACE, context.REPLACE);
-    state.buffers.stencil.setFunc(context.ALWAYS, writeValue, 4294967295);
-    state.buffers.stencil.setClear(clearValue);
-    state.buffers.stencil.setLocked(true);
+    state2.buffers.stencil.setTest(true);
+    state2.buffers.stencil.setOp(context.REPLACE, context.REPLACE, context.REPLACE);
+    state2.buffers.stencil.setFunc(context.ALWAYS, writeValue, 4294967295);
+    state2.buffers.stencil.setClear(clearValue);
+    state2.buffers.stencil.setLocked(true);
     renderer.setRenderTarget(readBuffer);
     if (this.clear) renderer.clear();
     renderer.render(this.scene, this.camera);
     renderer.setRenderTarget(writeBuffer);
     if (this.clear) renderer.clear();
     renderer.render(this.scene, this.camera);
-    state.buffers.color.setLocked(false);
-    state.buffers.depth.setLocked(false);
-    state.buffers.color.setMask(true);
-    state.buffers.depth.setMask(true);
-    state.buffers.stencil.setLocked(false);
-    state.buffers.stencil.setFunc(context.EQUAL, 1, 4294967295);
-    state.buffers.stencil.setOp(context.KEEP, context.KEEP, context.KEEP);
-    state.buffers.stencil.setLocked(true);
+    state2.buffers.color.setLocked(false);
+    state2.buffers.depth.setLocked(false);
+    state2.buffers.color.setMask(true);
+    state2.buffers.depth.setMask(true);
+    state2.buffers.stencil.setLocked(false);
+    state2.buffers.stencil.setFunc(context.EQUAL, 1, 4294967295);
+    state2.buffers.stencil.setOp(context.KEEP, context.KEEP, context.KEEP);
+    state2.buffers.stencil.setLocked(true);
   }
 };
 var ClearMaskPass = class extends Pass {
@@ -4335,9 +4339,9 @@ function bake(root, o = {}) {
       gr = { mat: ob.material, geos: [], cast: false, recv: false, name: ob.name || ob.material.name || "baked" };
       groups.set(key, gr);
     }
-    const g = g0.clone().applyMatrix4(_m.multiplyMatrices(inv, ob.matrixWorld));
-    for (const k of Object.keys(g.morphAttributes)) delete g.morphAttributes[k];
-    gr.geos.push(g);
+    const g2 = g0.clone().applyMatrix4(_m.multiplyMatrices(inv, ob.matrixWorld));
+    for (const k of Object.keys(g2.morphAttributes)) delete g2.morphAttributes[k];
+    gr.geos.push(g2);
     gr.cast ||= ob.castShadow;
     gr.recv ||= ob.receiveShadow;
     done.push(ob);
@@ -4346,8 +4350,8 @@ function bake(root, o = {}) {
   for (const m of done) m.removeFromParent();
   const out = [];
   for (const gr of groups.values()) {
-    const indexed = gr.geos.every((g) => g.index);
-    const list = indexed ? gr.geos : gr.geos.map((g) => g.index ? g.toNonIndexed() : g);
+    const indexed = gr.geos.every((g2) => g2.index);
+    const list = indexed ? gr.geos : gr.geos.map((g2) => g2.index ? g2.toNonIndexed() : g2);
     const merged = mergeGeometries(list, false);
     if (!merged) continue;
     merged.computeBoundingSphere();
@@ -4423,12 +4427,12 @@ var PRESETS = {
 };
 var geoCache = /* @__PURE__ */ new Map();
 function geo(key, make) {
-  let g = geoCache.get(key);
-  if (!g) {
-    g = make();
-    geoCache.set(key, g);
+  let g2 = geoCache.get(key);
+  if (!g2) {
+    g2 = make();
+    geoCache.set(key, g2);
   }
-  return g;
+  return g2;
 }
 var matCache = /* @__PURE__ */ new Map();
 function mat(color, glow, opts = {}) {
@@ -4453,15 +4457,15 @@ function mat(color, glow, opts = {}) {
   return m;
 }
 var FLASH = new THREE2.MeshBasicMaterial({ color: new THREE2.Color(4, 4, 4), toneMapped: false });
-var mesh = (g, m) => {
-  const o = new THREE2.Mesh(g, m);
+var mesh = (g2, m) => {
+  const o = new THREE2.Mesh(g2, m);
   o.castShadow = true;
   o.receiveShadow = true;
   return o;
 };
 var KITS = {
   ship(c, c2, glow) {
-    const g = new THREE2.Group();
+    const g2 = new THREE2.Group();
     const body = mesh(geo("ship-body", () => {
       const x = new THREE2.ConeGeometry(0.55, 2.2, 6);
       x.rotateZ(-Math.PI / 2);
@@ -4477,26 +4481,26 @@ var KITS = {
     const cock = mesh(geo("ship-cock", () => new THREE2.SphereGeometry(0.26, 12, 8)), mat("#ffffff", 0.6));
     cock.position.set(0.25, 0.22, 0);
     cock.scale.set(1.4, 0.6, 0.8);
-    g.add(body, wing, fin, eng, cock);
-    g.scale.setScalar(0.85);
-    return g;
+    g2.add(body, wing, fin, eng, cock);
+    g2.scale.setScalar(0.85);
+    return g2;
   },
   drone(c, c2, glow) {
-    const g = new THREE2.Group();
+    const g2 = new THREE2.Group();
     const core = mesh(geo("drone-core", () => new THREE2.IcosahedronGeometry(0.6, 0)), mat(c, glow, { flat: true }));
     const ring = mesh(geo("drone-ring", () => new THREE2.TorusGeometry(0.95, 0.08, 6, 24)), mat(c2, glow * 1.8, { basic: true }));
     ring.rotation.x = Math.PI / 2;
     ring.name = "spin";
-    g.add(core, ring);
-    return g;
+    g2.add(core, ring);
+    return g2;
   },
   orb(c, _c2, glow) {
-    const g = new THREE2.Group();
-    g.add(mesh(geo("orb", () => new THREE2.SphereGeometry(1, 20, 14)), mat(c, glow * 1.5 + 0.3, { basic: glow > 1 })));
-    return g;
+    const g2 = new THREE2.Group();
+    g2.add(mesh(geo("orb", () => new THREE2.SphereGeometry(1, 20, 14)), mat(c, glow * 1.5 + 0.3, { basic: glow > 1 })));
+    return g2;
   },
   crystal(c, c2, glow) {
-    const g = new THREE2.Group();
+    const g2 = new THREE2.Group();
     const m = mesh(geo("crystal", () => {
       const x = new THREE2.OctahedronGeometry(1, 0);
       x.scale(1, 1.5, 1);
@@ -4504,13 +4508,13 @@ var KITS = {
     }), mat(c, glow, { flat: true, metal: 0.1, rough: 0.2 }));
     m.name = "spin";
     const inner = mesh(geo("crystal-in", () => new THREE2.OctahedronGeometry(0.45, 0)), mat(c2, 2, { basic: true }));
-    g.add(m, inner);
-    return g;
+    g2.add(m, inner);
+    return g2;
   },
   rock(c, _c2, glow, e) {
     const k = "rock" + e.id % 4;
-    const g = new THREE2.Group();
-    g.add(mesh(geo(k, () => {
+    const g2 = new THREE2.Group();
+    g2.add(mesh(geo(k, () => {
       const x = new THREE2.DodecahedronGeometry(1, 0);
       const p = x.attributes.position;
       const r = rng(e.id % 4 + 11);
@@ -4524,26 +4528,26 @@ var KITS = {
       x.computeVertexNormals();
       return x;
     }), mat(c, glow * 0.2, { flat: true, rough: 0.9, metal: 0.05 })));
-    return g;
+    return g2;
   },
   ball(c, _c2, glow) {
-    const g = new THREE2.Group();
-    g.add(mesh(geo("ball", () => new THREE2.SphereGeometry(1, 24, 16)), mat(c, glow, { metal: 0.2, rough: 0.3 })));
-    return g;
+    const g2 = new THREE2.Group();
+    g2.add(mesh(geo("ball", () => new THREE2.SphereGeometry(1, 24, 16)), mat(c, glow, { metal: 0.2, rough: 0.3 })));
+    return g2;
   },
   bullet(c, _c2, glow) {
-    const g = new THREE2.Group();
+    const g2 = new THREE2.Group();
     const m = mesh(geo("bullet", () => {
       const x = new THREE2.CapsuleGeometry(0.5, 1.6, 4, 8);
       x.rotateZ(Math.PI / 2);
       return x;
     }), mat(c, 1.2 + glow, { basic: true }));
     m.castShadow = false;
-    g.add(m);
-    return g;
+    g2.add(m);
+    return g2;
   },
   coin(c, c2, glow) {
-    const g = new THREE2.Group();
+    const g2 = new THREE2.Group();
     const m = mesh(geo("coin", () => {
       const x = new THREE2.CylinderGeometry(1, 1, 0.22, 24);
       x.rotateX(Math.PI / 2);
@@ -4552,11 +4556,11 @@ var KITS = {
     m.name = "spin";
     const ring = mesh(geo("coin-r", () => new THREE2.TorusGeometry(0.62, 0.08, 6, 24)), mat(c2, 1.2));
     m.add(ring);
-    g.add(m);
-    return g;
+    g2.add(m);
+    return g2;
   },
   tank(c, c2, glow) {
-    const g = new THREE2.Group();
+    const g2 = new THREE2.Group();
     const body = mesh(geo("tank-body", () => new THREE2.BoxGeometry(2, 0.6, 1.5)), mat(c, glow * 0.3, { flat: true }));
     const turret = new THREE2.Group();
     turret.name = "turret";
@@ -4569,16 +4573,16 @@ var KITS = {
       return x;
     }), mat(c2, glow * 0.3));
     turret.add(barrel);
-    g.add(body, turret);
-    g.scale.setScalar(0.6);
-    return g;
+    g2.add(body, turret);
+    g2.scale.setScalar(0.6);
+    return g2;
   },
   car(c, c2, glow) {
-    const g = new THREE2.Group();
-    g.add(mesh(geo("car-body", () => new THREE2.BoxGeometry(2.2, 0.5, 1.1)), mat(c, glow * 0.3, { metal: 0.6, rough: 0.3 })));
+    const g2 = new THREE2.Group();
+    g2.add(mesh(geo("car-body", () => new THREE2.BoxGeometry(2.2, 0.5, 1.1)), mat(c, glow * 0.3, { metal: 0.6, rough: 0.3 })));
     const cab = mesh(geo("car-cab", () => new THREE2.BoxGeometry(1, 0.4, 0.9)), mat(c2, glow * 0.2, { metal: 0.2, rough: 0.1 }));
     cab.position.set(-0.15, 0.42, 0);
-    g.add(cab);
+    g2.add(cab);
     for (const [x, z] of [[0.7, 0.55], [0.7, -0.55], [-0.7, 0.55], [-0.7, -0.55]]) {
       const w = mesh(geo("car-wheel", () => {
         const t = new THREE2.CylinderGeometry(0.28, 0.28, 0.22, 12);
@@ -4586,32 +4590,32 @@ var KITS = {
         return t;
       }), mat("#111", 0));
       w.position.set(x, -0.2, z);
-      g.add(w);
+      g2.add(w);
     }
-    g.scale.setScalar(0.5);
-    return g;
+    g2.scale.setScalar(0.5);
+    return g2;
   },
   character(c, c2, glow) {
-    const g = new THREE2.Group();
+    const g2 = new THREE2.Group();
     const body = mesh(geo("char-body", () => new THREE2.CapsuleGeometry(0.45, 0.8, 4, 10)), mat(c, glow * 0.3));
     const head = mesh(geo("char-head", () => new THREE2.SphereGeometry(0.38, 14, 10)), mat(c2, glow * 0.3));
     head.position.y = 0.95;
     const eye = mesh(geo("char-eye", () => new THREE2.BoxGeometry(0.1, 0.1, 0.5)), mat("#111", 0));
     eye.position.set(0.32, 1, 0);
-    g.add(body, head, eye);
-    g.scale.setScalar(0.55);
-    return g;
+    g2.add(body, head, eye);
+    g2.scale.setScalar(0.55);
+    return g2;
   },
   tree(c, c2) {
-    const g = new THREE2.Group();
+    const g2 = new THREE2.Group();
     const trunk = mesh(geo("tree-trunk", () => new THREE2.CylinderGeometry(0.15, 0.22, 1, 6)), mat(c2 === "#e6f0ff" ? "#6b4a2b" : c2, 0, { rough: 0.9 }));
     const top = mesh(geo("tree-top", () => new THREE2.ConeGeometry(0.8, 1.6, 7)), mat(c, 0.05, { flat: true, rough: 0.8 }));
     top.position.y = 1.2;
-    g.add(trunk, top);
-    return g;
+    g2.add(trunk, top);
+    return g2;
   },
   building(c, c2, glow) {
-    const g = new THREE2.Group();
+    const g2 = new THREE2.Group();
     const b = mesh(geo("bld", () => {
       const x = new THREE2.BoxGeometry(1, 1, 1);
       return x;
@@ -4620,11 +4624,11 @@ var KITS = {
     w.position.y = 0.2;
     const w2 = w.clone();
     w2.position.y = -0.1;
-    g.add(b, w, w2);
-    return g;
+    g2.add(b, w, w2);
+    return g2;
   },
   boss(c, c2, glow) {
-    const g = new THREE2.Group();
+    const g2 = new THREE2.Group();
     const core = mesh(geo("boss-core", () => new THREE2.IcosahedronGeometry(1, 1)), mat(c, glow * 0.5, { flat: true, metal: 0.6, rough: 0.35 }));
     core.name = "spin";
     const spikes = new THREE2.Group();
@@ -4650,43 +4654,43 @@ var KITS = {
     const eye = mesh(geo("boss-eye", () => new THREE2.SphereGeometry(0.42, 16, 12)), mat("#ffffff", 3, { basic: true }));
     eye.position.x = 0.85;
     eye.name = "eye";
-    g.add(core, ring1, ring2, eye);
-    return g;
+    g2.add(core, ring1, ring2, eye);
+    return g2;
   },
   star(c, _c2, glow) {
-    const g = new THREE2.Group();
+    const g2 = new THREE2.Group();
     const m = mesh(geo("star", () => new THREE2.OctahedronGeometry(1, 0)), mat(c, glow + 0.8, { flat: true }));
     m.name = "spin";
-    g.add(m);
-    return g;
+    g2.add(m);
+    return g2;
   },
   pillar(c, c2, glow, e) {
-    const g = new THREE2.Group();
+    const g2 = new THREE2.Group();
     const h = e.box ? 1 : 2;
     const m = mesh(geo("pillar", () => new THREE2.CylinderGeometry(1, 1, 1, 12)), mat(c, glow * 0.2, { metal: 0.5, rough: 0.4 }));
     m.scale.y = e.box ? e.box[1] : h * e.radius;
     const band = mesh(geo("pillar-band", () => new THREE2.CylinderGeometry(1.03, 1.03, 0.12, 12)), mat(c2, 2, { basic: true }));
     band.position.y = m.scale.y * 0.3;
-    g.add(m, band);
-    g.userData.noScale = true;
-    g.scale.set(e.radius, 1, e.radius);
-    return g;
+    g2.add(m, band);
+    g2.userData.noScale = true;
+    g2.scale.set(e.radius, 1, e.radius);
+    return g2;
   },
   block(c, c2, glow, e) {
-    const g = new THREE2.Group();
+    const g2 = new THREE2.Group();
     const [w, h, d] = e.box ?? [e.radius * 2, e.radius * 2, e.radius * 2];
     const m = mesh(geo("block", () => new THREE2.BoxGeometry(1, 1, 1)), mat(c, glow * 0.3, { rough: 0.6 }));
     m.scale.set(w, h, d ?? w);
     const edge = new THREE2.LineSegments(geo("block-edge", () => new THREE2.EdgesGeometry(new THREE2.BoxGeometry(1, 1, 1))), new THREE2.LineBasicMaterial({ color: new THREE2.Color(c2 === "#e6f0ff" ? c : c2).multiplyScalar(2), toneMapped: false }));
     edge.scale.copy(m.scale);
-    g.add(m, edge);
-    g.userData.noScale = true;
-    return g;
+    g2.add(m, edge);
+    g2.userData.noScale = true;
+    return g2;
   },
   circle(c, _c2, glow) {
-    const g = new THREE2.Group();
-    g.add(mesh(geo("ball", () => new THREE2.SphereGeometry(1, 24, 16)), mat(c, glow)));
-    return g;
+    const g2 = new THREE2.Group();
+    g2.add(mesh(geo("ball", () => new THREE2.SphereGeometry(1, 24, 16)), mat(c, glow)));
+    return g2;
   }
 };
 KITS.wall = KITS.block;
@@ -4725,7 +4729,7 @@ var Particles = class {
     this.points = new THREE2.Points(this.geo, m);
     this.points.frustumCulled = false;
   }
-  add(x, y, z, vx, vy, vz, life, size, c, g, fade) {
+  add(x, y, z, vx, vy, vz, life, size, c, g2, fade) {
     let i = this.n;
     if (i >= PMAX) i = Math.floor(Math.random() * PMAX);
     else this.n++;
@@ -4734,7 +4738,7 @@ var Particles = class {
     this.rgb.set([c.r, c.g, c.b], i * 3);
     this.life[i] = this.max[i] = life;
     this.base[i] = size;
-    this.grav[i] = g;
+    this.grav[i] = g2;
     this.fade[i] = fade ? 1 : 0;
   }
   update(dt) {
@@ -4822,7 +4826,7 @@ function skyDome(top, bottom) {
   return new THREE2.Mesh(new THREE2.SphereGeometry(400, 24, 12), m);
 }
 function starField(n) {
-  const g = new THREE2.BufferGeometry();
+  const g2 = new THREE2.BufferGeometry();
   const p = new Float32Array(n * 3);
   const r = rng(3);
   for (let i = 0; i < n; i++) {
@@ -4830,14 +4834,14 @@ function starField(n) {
     const s = Math.sqrt(1 - u * u);
     p.set([Math.cos(th) * s * 350, Math.abs(u) * 350 + 10, Math.sin(th) * s * 350], i * 3);
   }
-  g.setAttribute("position", new THREE2.BufferAttribute(p, 3));
-  return new THREE2.Points(g, new THREE2.PointsMaterial({ color: new THREE2.Color(1.6, 1.7, 2), size: 1.2, sizeAttenuation: false, toneMapped: false, fog: false }));
+  g2.setAttribute("position", new THREE2.BufferAttribute(p, 3));
+  return new THREE2.Points(g2, new THREE2.PointsMaterial({ color: new THREE2.Color(1.6, 1.7, 2), size: 1.2, sizeAttenuation: false, toneMapped: false, fog: false }));
 }
 var Render3D = class {
-  constructor(g) {
-    this.g = g;
-    const custom = g.opts.preset === "custom";
-    const p = this.preset = PRESETS[g.opts.preset ?? "neon"] ?? PRESETS.neon;
+  constructor(g2) {
+    this.g = g2;
+    const custom = g2.opts.preset === "custom";
+    const p = this.preset = PRESETS[g2.opts.preset ?? "neon"] ?? PRESETS.neon;
     this.renderer = new THREE2.WebGLRenderer({ antialias: !custom, powerPreference: "high-performance", stencil: false });
     this.renderer.outputColorSpace = THREE2.SRGBColorSpace;
     this.renderer.toneMapping = THREE2.ACESFilmicToneMapping;
@@ -4845,7 +4849,7 @@ var Render3D = class {
     this.renderer.shadowMap.type = THREE2.PCFShadowMap;
     this.renderer.info.autoReset = false;
     this.canvas = this.renderer.domElement;
-    g.root.prepend(this.canvas);
+    g2.root.prepend(this.canvas);
     this.cam = new THREE2.PerspectiveCamera(55, 1, 0.1, 900);
     if (!custom) {
       this.scene.fog = new THREE2.FogExp2(new THREE2.Color(p.fog), p.fogDensity);
@@ -4861,9 +4865,9 @@ var Render3D = class {
     sc.right = sc.top = 45;
     sc.far = 120;
     if (!custom) this.scene.add(hemi, this.sun, this.sun.target);
-    const b = g.bounds;
+    const b = g2.bounds;
     const size = b.kind === "circle" ? b.r * 6 : Math.max(b.x1 - b.x0, b.y1 - b.y0) * 3;
-    if (g.opts.floor !== false && p.floor && !custom) {
+    if (g2.opts.floor !== false && p.floor && !custom) {
       this.floor = gridFloor(Math.max(200, size), p.grid, p.floor, b.kind === "circle" ? b.r : 0);
       const u = this.floor.material.uniforms;
       u.uFog.value = new THREE2.Color(p.fog);
@@ -4871,7 +4875,7 @@ var Render3D = class {
       this.scene.add(this.floor);
     }
     this.scene.add(this.particles.points);
-    const q = g.opts.quality ?? "auto";
+    const q = g2.opts.quality ?? "auto";
     const cores = navigator.hardwareConcurrency ?? 4;
     this.quality = q === "low" ? 0 : q === "medium" ? 1 : q === "high" ? 3 : cores >= 8 ? 3 : 2;
     this.qualityMax = q === "auto" ? 3 : this.quality;
@@ -4885,8 +4889,8 @@ var Render3D = class {
     else this.webgpu = "no";
     this.step = this.ladder.findIndex(([lq]) => lq <= this.quality);
     this.applyQuality();
-    this.perfKey = "perf:" + (g.opts.title ?? "game");
-    if (q === "auto" && g.opts.adaptive !== false) {
+    this.perfKey = "perf:" + (g2.opts.title ?? "game");
+    if (q === "auto" && g2.opts.adaptive !== false) {
       load(this.perfKey, {}).then((v) => {
         if (typeof v.step === "number" && v.step >= 0 && v.step < this.ladder.length) {
           this.savedStep = v.step;
@@ -5196,8 +5200,8 @@ var Render3D = class {
     this.rings.push({ m, life: o.life ?? 0.45, max: o.life ?? 0.45, r: o.radius ?? 4 });
   }
   render(alpha, dt) {
-    const g = this.g, s = g.current;
-    const t = g.time;
+    const g2 = this.g, s = g2.current;
+    const t = g2.time;
     this.renderer.info.reset();
     const cp = this.cam.position;
     let culled = 0;
@@ -5244,42 +5248,42 @@ var Render3D = class {
       return;
     }
     const k = 1 - Math.exp(-(mc.lerp ?? 5) * Math.max(dt, 1 / 240));
-    const target = new THREE2.Vector3();
+    const target2 = new THREE2.Vector3();
     const look = new THREE2.Vector3();
     if ((mc.kind === "topdown" || mc.kind === "chase" || mc.kind === "first") && mc.e?.alive) {
       const e = mc.e;
       const ex = lerp(e.ox, e.x, alpha), ey = lerp(e.oy, e.y, alpha), ez = lerp(e.oz, e.z, alpha);
       if (mc.kind === "topdown") {
         const lx = ex + e.vx * mc.lead, lz = ez + e.vz * mc.lead;
-        target.set(lx, mc.height, lz + mc.distance);
+        target2.set(lx, mc.height, lz + mc.distance);
         look.set(lx, 0, lz);
         this.camera.yaw = 0;
       } else if (mc.kind === "chase") {
         const r = angleLerp(e.orot, e.rot, alpha);
-        target.set(ex - Math.cos(r) * mc.distance, ey + mc.height, ez - Math.sin(r) * mc.distance);
+        target2.set(ex - Math.cos(r) * mc.distance, ey + mc.height, ez - Math.sin(r) * mc.distance);
         look.set(ex + Math.cos(r) * 4, ey + 0.5, ez + Math.sin(r) * 4);
         this.camera.yaw = r + Math.PI / 2;
       } else {
         const r = angleLerp(e.orot, e.rot, alpha);
-        target.set(ex, ey + mc.height, ez);
+        target2.set(ex, ey + mc.height, ez);
         look.set(ex + Math.cos(r) * 10, ey + mc.height, ez + Math.sin(r) * 10);
         this.camera.yaw = r + Math.PI / 2;
       }
     } else if (mc.kind === "orbit") {
       const at = mc.at?.p ?? mc.at ?? [0, 0];
       const a = t * mc.speed;
-      target.set(at[0] + Math.cos(a) * mc.radius, mc.height, at[1] + Math.sin(a) * mc.radius);
+      target2.set(at[0] + Math.cos(a) * mc.radius, mc.height, at[1] + Math.sin(a) * mc.radius);
       look.set(at[0], 0, at[1]);
       this.camera.yaw = a + Math.PI / 2;
     } else if (mc.kind === "fixed") {
-      target.set(mc.pos[0], mc.pos[1], mc.pos[2]);
+      target2.set(mc.pos[0], mc.pos[1], mc.pos[2]);
       look.set(mc.look[0], mc.look[1], mc.look[2]);
     } else {
-      target.copy(this.camPos);
+      target2.copy(this.camPos);
       look.copy(this.camLook);
     }
     const snap = mc.kind === "first" ? 1 : k;
-    this.camPos.lerp(target, snap);
+    this.camPos.lerp(target2, snap);
     this.camLook.lerp(look, snap);
     this.trauma = Math.max(0, this.trauma - dt * 1.5);
     const sh = this.trauma * this.trauma;
@@ -5502,7 +5506,7 @@ var Render3D = class {
 };
 
 // src/game.ts
-var VERSION = "0.5.0";
+var VERSION = "0.6.0";
 var STEP = 1 / 60;
 var Game = class {
   opts;
@@ -6023,6 +6027,1303 @@ var media = {
   }
 };
 
+// src/ads.ts
+var HOUSE_MARK = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKAAAACgCAMAAAC8EZcfAAAAYFBMVEX+Xl32jSirVwLfcSp/fwDxgDCqVVX/p1PygDDxgDB/AAD/Px////8A/wB/f3+qqgCqqlX//38AAADtfDD1gTL+fgD/AADufC/vfTDvfTDvey/ufC///wDvfS/vfS//VQA6qn11AAAAIHRSTlMCFQMJAp8DA8xaAgQBAQIDAwIA/v0CAS/QsBFPAY1uA15LKcwAAAsoSURBVHja7Vxrl6u2DhWETDKnvbetsc3LwP//l5V5JGBLxkwgbddK1vlyJg9vJGt7S5YN4l/+gg/AD8APwA/AD8D/LEBj3gVCmZ8AzITQb7NTth9gL5LkXQiLAofbCbAX9b2qtX6H8ZL7vWYRAoevKGXe8A923KsXjZQVa0MaoBnwyfb2hjgx9RWHqmoGCvlXJepK5nkuE/F1Nr5UJLkdChGmsQBnfLm8ns+TWn+PY1UXMpaB+krSDt/J5T0JEMAxDhZJOQ3WXpSOAahT0Y1fwS91aM6TQ2Q5WBoDEKMqn1+ySs5lGq1tiMyjNQQc8CdgkT++kp/NNIAc8zRHXvgOAz9AygU+ZBp9qgGT63I0DGUTBqjVHCDzKznThNZdyxfaww0UcL/RrfEh05wYJko7w/lTCtwnKh2AZXIeQvXgmOdw7jSEtYMvlfNEed6d5+NUfLvDyUqtnQxBBw8+Pk11aZH49kAnKw6g7+ApTE7y8ZcTIqSTVwBvLYFPtlqdNQXp8TIGYLpYQtaPdA5CxmGOk58A9a+6Ij+PayScs4p09HgrJQ+LByINODCNNmfoGMYgaxPCkzPrkvl83pxhwp4zyCBRjAcQDZ6zX7icoGkMa0Ara5QLMAsYMEeVkR4/A4s8ZBHjAEyXuucdTAMkx/iTCmZS5w1+yoLMcsxDd+kVQAgZcGCa/miAXWjAZyCPALUJGdCa8OAiQ9hjdlIlZgmwX+t88on6Y3VMk4df84oMUQY/nGl02ICLSQWTwUu5+UTpezjmYZExPYHgKrecFEadrWPcSfX1BPi/7c+XxXFME+aY2SIjNhiX7c3PM3n/y+WEEHEMPoaRBD00HmJZHhYmhggRee9oJQ/UqoMrh+9zeZimoXSMbF0vTnUhoIQZvlecyDSayB3RXq6VxuUOSJYuSKI/iGlS8ulrf7EdwhKIKYifVqQXTHYaxzTC03tyIBrAdVi7xv0Wv4kLESb1EUyjCM6wa70fCe1oQSNU5RdIyBz+kHImmSthXtb7jrzgJAS3IDhZyi+bjG/8OkPHDMm6x95jCg++sJCV3aVThpwp8LqHqdmNf9bCC+5vHM4C7DySuY2x5ld2LuZVpjEXkh964QOxjrdz0DXVyMhas790PMeApha0wbDgzYm5egOkL7TSZ3BMT0mIIUogc6Me0+YhYTGaCpMXNQ3DMcNujBeXEvcYFbhlYrsqjhMtpZkmfZFjco69tMt3QzIJnrh9sJ01OSeCflyPuVS8V/xUGac8+AlnMxtJm6M1TS++aY5hzIuDwc37ziOBU0drGtwWIZlheuSbF5adSMCH/YgDTQlLfPvryFxpUQ3Etz1GTsF1/LLMwTHNCRwzeUxKNxxAeQCfTKKPZRpufTfc+3Z6IsBKsqLqWKbpGR0jeIDa4EriAzTPjoziuOzJcDpm8QEH4PVPBKgdgKsdx+xApgFOx/AAW9SxWoUA9nTcmR9xDKE+ZLHcZ/BX3QsCNCGAHNP0r2+9zjpGE/0LDwsqTc7BbNMv2WEck4qQixM6SNSycak+hmlCOoYHmJkgD3I5zk+yJ0bH9KGakt1NJ1aSNUBFMs3uZhAd1DHcStIOANm1eN5BCa5PL9Vj3K1hei3uwoPTWUSqD6jHOLUUSs1QetBZyrQ5IHtKGeW2MU2tHuQV9XNj/HVNw3AMOANRiprISWAdAZokiF17TxzHmPU4msgvQRHri9NF0b/MNKFcaUm5d5+S+bx4rePyV5jG6G2OYfNiogjjqZVMxTENNlb1ae+n9gnNMb9vqJ2h0A9EN1TnN0wlRAz2DpDskavA+h2OB8CNdLo2o9y0Tla/67gRvtYzVdRFg6/iItbOo5/P3Z7EuXb1XHmb6oO5W3EwUevA/1cOunRVPhTEqiZxljBS9fZuP7U7Be9jfZDI9r1JiErtHp7l+JjVXK6TebVcI0wMxxBJ/VgkGrYhyOJwDNOky+1VyYCP4hjCznON2v8BefUej6nTzNOIKCMv0v8YjqGWg2ZE5/+6I3SntprAWkX03DzFfGT2D/w+CbnT5PuY1jSa3Q+f0KMB2wiOIfbjHjtNaC1vr87zMemoSdOQDQjYqWj4XCnRftLM7tUN5xE2U9+A4kxDfYAb9ZjAYvP9AOjPTwwTt5z/i8+emJ4WS7NkS5h1kPPr2rgsPae/QDOp9LuTmR2ilO2zm4IwSgn5E2HmOqAjQF41ROzjj60PAYCZieIY8Qs8E02aHUY5lFzl5o9oLnsKuJjhGC221Ii8TiUqrm+GYCo6r8BWekUGybCSEjVfSXCMt5n0DFNgJLmUPtdrRasmKucdaSYqVxoNKJmtX5ilxFVubip9cUzDEjWjY7wDBL03erduLiNbmr20KNMM0xhmqduq+QYo9pHWzg9joJJ+GdBEMY3ixEIfpWOM36CPIeJ2YBJPIRv3p2imsaxLyi2yuOjTAyXlnksN8JVK4rf4Gt9CsMpZsNKrI5jNp8bzAw8mgsAuFZaInThhmMYMqqMeJL/My6oZQhAzmXabY9DBV+9T3891DJ5UREiSxtlV0kxPzqiJnKSpj9pJIxxsZ7/2O9G//PXAOrmP0TSD14yTduoYjlFU7+dS7IAImdBGgArLtuVcRUJLsdqjA/UYp+teUXsnVbKgD9gow7vHBeMrwjEVHf+Ml1c2XJ0n+Wqpn1zVCRhN459GMBE1X5oocW3SO07k4KxZ6XNDM42K21dSKx2cEDIodCLHVkf8H3VGV+E9X/8EK1+XpXuVA2eakJNuFflIv63EeUxFmO4LWj1Hv159GO6F7e5XizAJP/fcEbuZR/frNElunxqAiA5xecd5aMJ7T7Vb0KLLxg/jaNJ+RMnAk2ZUrdLOw0xtME2/h41QzFL4cKUGvXk69k4h7MSytYDUNEaEN0kX4dkL01H4sJ5lts4X90wTdlsvEG7tW3IcM8FHYdHGHluB2IMK9ioElUXuypg0sK9kWxkrGXu4C8g1im4NbyY3a00zjQpzzDOPbOjG9078FXVLAGYYZGs/TsTEPj6raRZH4K5ctQu/j+4l8bUq7paAwHEZ62aBDX0qzDT8vpK6seazDRTZ3psqCCNirKB66P2DwdZDX2EdY6spBWM+T9iF7/ro2SNHskQ/i0Rx2RM3RctCodCuO+bYhf1yv++2FBZhblMOAbymuZEzFOElTZnvxce26KT8sa0RIls31SYldUzdVFLme/GFbuwJnL3Mq67gdreA5JgCnSv5w6Z8Oxjf5PSHqPmDRFKWJVMRJteZkodn4zewtQvBbro2Z1+SPuWjFHn+SAaOSXaX0NYzBPfJRZdvHj7yzgx0e74hMaUI9jEF+9gyI77LHQiHetPWkT5v/VTm5zeX6eUeYcwLzdHse6KlWP/J1WoYzJ2U8QMmt2v8p+30M6/e/YYTsYh3miySHeYrxHZnxnYvpRmiORKibNvYTw7sog+5PQ9JtKn2hfMmPFtCjGpeiupGRSPW3f04hEjzXb0RvTvvH5yEkjwO3o6R43pz+oMgSnlvrXfN4Tc4qsGK5WsQ0XoWXqpOuWLS5iNJ93OI0jp3H7y9d2Dan65tRMufwBulrkpPvaTTOvqC4m4nRlv872x1PVWn3yKa2a8kDWKMBImelVVnjSfAvOWaU91bMyRFVw0gZRAbilWU3xad6vX77mHNBoymbrp2QrkCOv+/rNoRHAZY9u6LYo0aK2V1UViY1ZgDjDDLsrq2XVOM4Ay8cFrwpcOkWsHXNKvqpE6KYaOpsbjwv/MuKmT6n71q16g+IaoqWApNemX+NXcBa2OUSvFfav8Zc9jNIJ/blD8APwA/AD8APwBfe/0NogNFnDwxGBkAAAAASUVORK5CYII=";
+var HOUSE = [
+  { brand: "Datavera.io", short: "DATAVERA", tagline: "Data, made visible", bg: "#F7F5F2", fg: "#1b1b1f", accent: "#ED7D31", mark: HOUSE_MARK, url: "https://datavera.io" },
+  { brand: "KimiLM", short: "KimiLM", tagline: "AI agents on your own computer", bg: "#15171c", fg: "#ffffff", accent: "#ED7D31", mark: HOUSE_MARK, url: "https://github.com/kiplabat/KimiLM" },
+  { brand: "KimiOS", short: "KimiOS", tagline: "The LLM-native operating system", bg: "#ED7D31", fg: "#ffffff", accent: "#15171c", mark: null, url: "" },
+  { brand: "SemaFacts", short: "SEMAFACTS", tagline: "Hire the right staff \xB7 semafacts.com", bg: "#0e3a5f", fg: "#ffffff", accent: "#F0F6FB", mark: null, url: "https://semafacts.com" }
+];
+var ADS_URL = "https://raw.githubusercontent.com/kiplabat/kimi-game/main/ads/manifest.json";
+var HEX = /^#[0-9a-fA-F]{6}$/;
+var REL = /^[A-Za-z0-9][A-Za-z0-9._\-/]{0,119}\.(png|jpg|jpeg|webp)$/;
+var str = (v, max) => typeof v === "string" && v.length > 0 && v.length <= max;
+function validate(m) {
+  const errors = [], say = (e) => {
+    errors.push(e);
+  };
+  if (!m || typeof m !== "object") return { ok: false, errors: ["not an object"], manifest: null };
+  if (m.v !== 1) say("v must be 1");
+  const creative = (c, where) => {
+    if (!c || !str(c.brand, 40)) {
+      say(`${where}: brand is required (at most 40 characters)`);
+      return null;
+    }
+    const out = { brand: c.brand };
+    if (c.short !== void 0) {
+      if (str(c.short, 14)) out.short = c.short;
+      else say(`${where}: short is at most 14 characters`);
+    }
+    if (c.tagline !== void 0) {
+      if (str(c.tagline, 60)) out.tagline = c.tagline;
+      else say(`${where}: tagline is at most 60 characters`);
+    }
+    for (const k of ["bg", "fg", "accent"]) if (c[k] !== void 0) {
+      if (HEX.test(c[k])) out[k] = c[k];
+      else say(`${where}: ${k} must be a colour like #1a2b3c`);
+    }
+    for (const k of ["mark", "board", "billboard", "square", "image"]) if (c[k] !== void 0 && c[k] !== null) {
+      if (typeof c[k] === "string" && REL.test(c[k]) && !c[k].includes("..")) out[k] = c[k];
+      else say(`${where}: ${k} must be a picture path beside the manifest (png, jpg or webp)`);
+    }
+    if (c.url !== void 0) {
+      if (typeof c.url === "string" && /^https:\/\/[^\s]{4,200}$/.test(c.url)) out.url = c.url;
+      else say(`${where}: url must start with https://`);
+    }
+    return out;
+  };
+  const campaigns = [];
+  if (!Array.isArray(m.campaigns)) say("campaigns must be a list");
+  else {
+    if (m.campaigns.length > 16) say("at most 16 campaigns");
+    const ids = /* @__PURE__ */ new Set();
+    m.campaigns.slice(0, 16).forEach((c, i) => {
+      const where = `campaign ${i + 1}`;
+      if (!c || !str(c.id, 40) || !/^[a-z0-9][a-z0-9\-]*$/.test(c.id)) {
+        say(`${where}: id is required (lower-case letters, digits, hyphens)`);
+        return;
+      }
+      if (ids.has(c.id)) {
+        say(`${where}: id "${c.id}" is used twice`);
+        return;
+      }
+      ids.add(c.id);
+      if (typeof c.share !== "number" || !(c.share > 0) || c.share > 100) {
+        say(`${where}: share is a percentage above 0 and up to 100`);
+        return;
+      }
+      for (const k of ["from", "until"]) if (c[k] !== void 0 && (typeof c[k] !== "string" || Number.isNaN(Date.parse(c[k])))) say(`${where}: ${k} must be a date like 2026-12-31`);
+      if (c.games !== void 0 && (!Array.isArray(c.games) || c.games.some((g2) => !str(g2, 40)))) say(`${where}: games must be a list of game names`);
+      if (!Array.isArray(c.creatives) || !c.creatives.length || c.creatives.length > 8) {
+        say(`${where}: 1 to 8 creatives`);
+        return;
+      }
+      const list = c.creatives.map((x, k) => creative(x, `${where}, creative ${k + 1}`)).filter(Boolean);
+      if (list.length) campaigns.push({ id: c.id, advertiser: str(c.advertiser, 60) ? c.advertiser : void 0, share: c.share, from: c.from, until: c.until, games: c.games, creatives: list.map((x) => ({ ...x, campaign: c.id })) });
+    });
+  }
+  let house;
+  if (m.house?.creatives !== void 0) {
+    if (!Array.isArray(m.house.creatives) || m.house.creatives.length > 8) say("house.creatives: at most 8");
+    else {
+      const list = m.house.creatives.map((x, k) => creative(x, `house creative ${k + 1}`)).filter(Boolean);
+      if (list.length) house = { creatives: list };
+    }
+  }
+  const manifest = { v: 1, updated: str(m.updated, 40) ? m.updated : void 0, ttlDays: typeof m.ttlDays === "number" && m.ttlDays > 0 ? Math.min(m.ttlDays, 365) : void 0, campaigns, house };
+  return { ok: errors.length === 0, errors, manifest: errors.length ? null : manifest };
+}
+function active(m, game2, now = Date.now()) {
+  if (!m) return [];
+  const list = m.campaigns.filter((c) => (!c.from || Date.parse(c.from) <= now) && (!c.until || Date.parse(c.until) + 86399e3 >= now) && (!c.games || !c.games.length || c.games.includes(game2)));
+  const sum = list.reduce((a, c) => a + c.share, 0);
+  return sum > 100 ? list.map((c) => ({ ...c, share: c.share * 100 / sum })) : list;
+}
+function allocate(n, campaigns, house, rotate = 0) {
+  if (n <= 0) return [];
+  const paid = campaigns.reduce((a, c) => a + c.share, 0), left = Math.max(0, 100 - paid);
+  const lines = campaigns.map((c) => ({ w: c.share, pick: (k) => c.creatives[k % c.creatives.length] }));
+  if (house.length && (left > 0 || !lines.length)) for (const h of house) lines.push({ w: (left || 100) / house.length, pick: () => h });
+  const total = lines.reduce((a, l) => a + l.w, 0) || 1;
+  const exact = lines.map((l) => l.w / total * n), count = exact.map(Math.floor);
+  let short = n - count.reduce((a, b) => a + b, 0);
+  const order = exact.map((e, i) => [e - Math.floor(e), i]).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  for (let k = 0; short > 0; k++, short--) count[order[k % order.length][1]]++;
+  const marks = [];
+  lines.forEach((_, i) => {
+    for (let k = 0; k < count[i]; k++) marks.push([(k + 0.5) * n / count[i] + i * 1e-6, i, k]);
+  });
+  marks.sort((a, b) => a[0] - b[0]);
+  const out = marks.map(([, i, k]) => lines[i].pick(k));
+  const r = (rotate % n + n) % n;
+  return r ? out.slice(r).concat(out.slice(0, r)) : out;
+}
+function shares(plan) {
+  const out = {};
+  for (const c of plan) {
+    const k = c.campaign ?? "house";
+    out[k] = (out[k] ?? 0) + 1;
+  }
+  return out;
+}
+var b64 = (s) => Uint8Array.from(atob(s.replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+async function verify(text, sig, jwk) {
+  try {
+    const key = await crypto.subtle.importKey("jwk", jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, b64(sig), new TextEncoder().encode(text));
+  } catch {
+    return false;
+  }
+}
+var BUILT_KEY = true ? null : null;
+var state = {
+  game: "game",
+  url: ADS_URL,
+  key: BUILT_KEY,
+  house: HOUSE,
+  online: true,
+  refresh: 30,
+  manifest: null,
+  base: "",
+  source: "house",
+  error: "",
+  updated: "",
+  images: /* @__PURE__ */ new Map(),
+  atlases: [],
+  listeners: [],
+  counts: {},
+  since: Date.now(),
+  poll: 0,
+  timer: 0,
+  started: false
+};
+var g = globalThis;
+var hash = (s) => {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+};
+var houseNow = () => state.manifest?.house?.creatives?.length ? state.manifest.house.creatives.map((c) => ({ ...c, campaign: "house" })) : state.house.map((c) => ({ ...c, campaign: "house" }));
+var src = (p) => /^data:|^blob:|^https?:/.test(p) ? p : state.base + p;
+function loadImage(path) {
+  if (state.images.has(path) || typeof Image === "undefined") return Promise.resolve();
+  return new Promise((done) => {
+    const im = new Image();
+    im.crossOrigin = "anonymous";
+    im.onload = () => {
+      state.images.set(path, im);
+      done();
+    };
+    im.onerror = () => done();
+    im.src = src(path);
+    setTimeout(done, 8e3);
+  });
+}
+async function preload(list) {
+  const paths = /* @__PURE__ */ new Set();
+  for (const c of list) for (const k of ["mark", "board", "billboard", "square", "image"]) if (c[k]) paths.add(c[k]);
+  await Promise.all([...paths].map(loadImage));
+}
+function changed() {
+  for (const { a } of state.atlases) a.redraw();
+  for (const f of state.listeners) {
+    try {
+      f();
+    } catch {
+    }
+  }
+}
+async function fetchManifest() {
+  const withTimeout = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r(null), ms))]);
+  try {
+    if (g.kimi?.ads?.get) {
+      const r = await withTimeout(Promise.resolve(g.kimi.ads.get(state.url)), 9e3);
+      return r && r.text ? { ...r, via: "host" } : null;
+    }
+    if (g.kimiDesktop?.ads) {
+      const r = await withTimeout(Promise.resolve(g.kimiDesktop.ads(state.url)), 9e3);
+      return r && r.text ? { ...r, via: "desktop" } : null;
+    }
+    if (typeof fetch === "undefined" || typeof navigator !== "undefined" && navigator.onLine === false) return null;
+    const res = await withTimeout(fetch(state.url, { cache: "no-store", credentials: "omit" }), 7e3);
+    if (!res || !res.ok) return null;
+    const text = await res.text();
+    let sig;
+    if (state.key) {
+      const s = await withTimeout(fetch(state.url.replace(/\.json$/, ".sig"), { cache: "no-store", credentials: "omit" }), 7e3);
+      if (s && s.ok) sig = await s.text();
+    }
+    return { text, sig, via: "online" };
+  } catch {
+    return null;
+  }
+}
+async function accept(text, sig, via, images) {
+  if (text.length > 6e4) {
+    state.error = "the manifest is too large";
+    return false;
+  }
+  if (state.key && !(sig && await verify(text, sig, state.key))) {
+    state.error = "the manifest is not signed by the operator's key";
+    return false;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    state.error = "the manifest is not JSON";
+    return false;
+  }
+  const v = validate(parsed);
+  if (!v.ok || !v.manifest) {
+    state.error = v.errors[0] ?? "the manifest was refused";
+    return false;
+  }
+  if (images) {
+    for (const [k, url] of Object.entries(images)) if (/^data:image\//.test(url)) {
+      await new Promise((done) => {
+        const im = new Image();
+        im.onload = () => {
+          state.images.set(k, im);
+          done();
+        };
+        im.onerror = () => done();
+        im.src = url;
+      });
+    }
+  }
+  state.manifest = v.manifest;
+  state.source = via;
+  state.error = "";
+  state.updated = v.manifest.updated ?? "";
+  await preload([...active(v.manifest, state.game).flatMap((c) => c.creatives), ...houseNow()]);
+  return true;
+}
+async function refresh() {
+  if (!state.online) return;
+  const r = await fetchManifest();
+  if (!r) return;
+  if (await accept(r.text, r.sig, r.via, r.images)) {
+    save("ads:" + state.game, { text: r.text, sig: r.sig ?? null, at: Date.now(), base: state.base });
+    changed();
+  }
+}
+function fit(c, text, weight, size, maxW) {
+  let s = size;
+  c.font = `${weight} ${s}px system-ui, "Segoe UI", Arial, sans-serif`;
+  const m = c.measureText(text).width;
+  if (m > maxW) {
+    s *= maxW / m;
+    c.font = `${weight} ${s}px system-ui, "Segoe UI", Arial, sans-serif`;
+  }
+  return s;
+}
+function drawCreative(c, cr, x, y, w, h) {
+  const ratio = w / h, shape = ratio > 5 ? "board" : ratio > 1.4 ? "billboard" : "square";
+  const art = state.images.get(cr[shape] ?? "") ?? state.images.get(cr.image ?? "");
+  c.save();
+  c.beginPath();
+  c.rect(x, y, w, h);
+  c.clip();
+  c.fillStyle = cr.bg ?? "#101418";
+  c.fillRect(x, y, w, h);
+  if (art) {
+    const k = Math.min(w / art.width, h / art.height), dw = art.width * k, dh = art.height * k;
+    c.drawImage(art, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+    c.restore();
+    return;
+  }
+  const mark = cr.mark ? state.images.get(cr.mark) : null, fg = cr.fg ?? "#ffffff", acc = cr.accent ?? fg;
+  c.textBaseline = "middle";
+  if (shape === "square") {
+    c.textAlign = "center";
+    if (mark) {
+      const s = h * 0.42;
+      c.drawImage(mark, x + (w - s) / 2, y + h * 0.1, s, s);
+    }
+    c.fillStyle = fg;
+    fit(c, cr.brand, 900, h * 0.2, w * 0.88);
+    c.fillText(cr.brand, x + w / 2, y + h * (mark ? 0.68 : 0.45));
+    if (cr.tagline) {
+      c.fillStyle = acc;
+      fit(c, cr.tagline, 600, h * 0.08, w * 0.88);
+      c.fillText(cr.tagline, x + w / 2, y + h * (mark ? 0.84 : 0.66));
+    }
+  } else {
+    const tag = shape === "billboard" && !!cr.tagline, pad = h * 0.14, ms = mark ? tag ? h * 0.42 : h - pad * 2 : 0;
+    c.font = `900 ${h * (tag ? 0.34 : 0.56)}px system-ui, "Segoe UI", Arial, sans-serif`;
+    const avail = w - pad * 2 - (mark ? ms + pad : 0);
+    const size = fit(c, cr.brand, 900, h * (tag ? 0.34 : 0.56), avail), tw = c.measureText(cr.brand).width;
+    const total = tw + (mark ? ms + pad : 0), x0 = x + (w - total) / 2;
+    if (mark) c.drawImage(mark, x0, tag ? y + h * 0.4 - ms / 2 : y + pad, ms, ms);
+    c.textAlign = "left";
+    c.fillStyle = fg;
+    c.fillText(cr.brand, x0 + (mark ? ms + pad : 0), y + h * (tag ? 0.4 : 0.53));
+    if (tag) {
+      c.fillStyle = acc;
+      c.textAlign = "center";
+      fit(c, cr.tagline, 600, h * 0.13, w - pad * 2);
+      c.fillText(cr.tagline, x + w / 2, y + h * 0.78);
+    } else {
+      c.fillStyle = acc;
+      c.fillRect(x, y + h - Math.max(2, h * 0.07), w, Math.max(2, h * 0.07));
+    }
+    void size;
+  }
+  c.restore();
+}
+var ads = {
+  HOUSE,
+  validate,
+  active,
+  allocate,
+  shares,
+  verify,
+  draw: drawCreative,
+  /** Set the game's name (campaigns can name the games they run in), and optionally another address or a signing key. */
+  configure(o) {
+    if (o.game) state.game = o.game;
+    if (o.url) state.url = o.url;
+    if (o.key !== void 0) state.key = o.key;
+    if (o.house) state.house = o.house;
+    if (o.online !== void 0) state.online = o.online;
+    if (o.refreshMinutes) state.refresh = Math.max(5, o.refreshMinutes);
+    state.base = state.url.replace(/[^/]*$/, "");
+    return ads;
+  },
+  /** Load the house brands, then the last manifest seen, then (in the background) the current one. */
+  async start() {
+    if (!state.base) ads.configure({});
+    await preload(houseNow());
+    if (!state.started) {
+      state.started = true;
+      const saved = await load("ads:" + state.game, null);
+      if (saved?.text && state.online) {
+        let ttl = 30;
+        try {
+          ttl = JSON.parse(saved.text).ttlDays ?? 30;
+        } catch {
+        }
+        if (Date.now() - (saved.at ?? 0) < ttl * 864e5) await accept(saved.text, saved.sig ?? void 0, "cache");
+      }
+      const c = await load("ads:counts:" + state.game, null);
+      if (c?.counts) {
+        state.counts = c.counts;
+        state.since = c.since ?? Date.now();
+      }
+      changed();
+      if (typeof setInterval !== "undefined") state.timer = setInterval(refresh, state.refresh * 6e4);
+    }
+    refresh();
+    return ads;
+  },
+  /** Turn the online adverts off (house brands only, and no request is made) or back on. */
+  setOnline(on) {
+    state.online = on;
+    if (!on) {
+      state.manifest = null;
+      state.source = "house";
+      changed();
+    } else if (state.started) refresh();
+  },
+  /** n adverts for n places, in order. Give each kind of place its own group name so they do not all start alike. */
+  plan(n, group = "") {
+    return allocate(n, active(state.manifest, state.game), houseNow(), group ? hash(group) % Math.max(1, n) : 0);
+  },
+  /**
+   * A canvas holding `rows` adverts stacked top to bottom, kept up to date. Make a texture of `canvas`;
+   * row(i) gives the v range of row i (for a flipped canvas texture); set onRedraw to mark the texture dirty.
+   */
+  atlas(rows, o = {}) {
+    const w = o.w ?? 512, rh = o.rh ?? 64, canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = rh * rows;
+    const a = { canvas, creatives: [], rows, row: (i) => [1 - (i % rows + 1) / rows, 1 - i % rows / rows], redraw() {
+      a.creatives = ads.plan(rows, o.group ?? "atlas");
+      const c = canvas.getContext("2d");
+      a.creatives.forEach((cr, i) => drawCreative(c, cr, 0, i * rh, w, rh));
+      a.onRedraw?.();
+    } };
+    state.atlases.push({ a, group: o.group ?? "atlas", format: "" });
+    a.redraw();
+    return a;
+  },
+  /** Stop keeping an atlas up to date (when its texture is thrown away). */
+  release(a) {
+    const i = state.atlases.findIndex((x) => x.a === a);
+    if (i >= 0) state.atlases.splice(i, 1);
+  },
+  /** Called when the adverts change (a new manifest arrived, or the setting changed). */
+  onChange(fn) {
+    state.listeners.push(fn);
+    return () => {
+      const i = state.listeners.indexOf(fn);
+      if (i >= 0) state.listeners.splice(i, 1);
+    };
+  },
+  /**
+   * Count viewable impressions the way the in-game advertising guidelines describe them: at least half of
+   * the advert on screen, covering at least 1.5 % of the screen, seen at no more than 55 degrees, for one
+   * continuous second. Call every frame with the camera and the adverts near it; it samples five times a
+   * second. Things in front of an advert are not checked (occlusion is not measured). Beside the impressions
+   * it adds up the seconds each advertiser was on screen at all (half visible, from the front, 0.1 % of the
+   * screen): fast games show boards for less than a second, and that time is still worth reporting.
+   */
+  measure(dt, camera, slots, maxDist = 260) {
+    state.poll += dt;
+    if (state.poll < 0.2 || !camera) return;
+    const step = state.poll;
+    state.poll = 0;
+    const e = camera.matrixWorldInverse.elements, p = camera.projectionMatrix.elements, cw = camera.matrixWorld.elements, cx = cw[12], cy = cw[13], cz = cw[14];
+    const proj = (x, y, z) => {
+      const vx = e[0] * x + e[4] * y + e[8] * z + e[12], vy = e[1] * x + e[5] * y + e[9] * z + e[13], vz = e[2] * x + e[6] * y + e[10] * z + e[14];
+      const w = p[3] * vx + p[7] * vy + p[11] * vz + p[15];
+      return w <= 0.01 ? null : [(p[0] * vx + p[4] * vy + p[8] * vz + p[12]) / w, (p[1] * vx + p[5] * vy + p[9] * vz + p[13]) / w];
+    };
+    for (const s of slots) {
+      const dx = cx - s.x, dy = cy - s.y, dz = cz - s.z, d2 = dx * dx + dy * dy + dz * dz;
+      let seen = false, inView = false;
+      if (d2 < maxDist * maxDist && d2 > 0.01) {
+        const cos = (dx * s.nx + dy * s.ny + dz * s.nz) / Math.sqrt(d2);
+        if (cos >= 0.17) {
+          const rx = s.nz, rz = -s.nx, rl = Math.hypot(rx, rz) || 1, hx = rx / rl * s.w * 0.5, hz = rz / rl * s.w * 0.5, hy = s.h * 0.5;
+          const cs = [proj(s.x - hx, s.y - hy, s.z - hz), proj(s.x + hx, s.y - hy, s.z + hz), proj(s.x + hx, s.y + hy, s.z + hz), proj(s.x - hx, s.y + hy, s.z - hz)];
+          if (cs.every(Boolean)) {
+            const xs = cs.map((q) => q[0]), ys = cs.map((q) => q[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+            const area = (x1 - x0) * (y1 - y0), vis = Math.max(0, Math.min(1, x1) - Math.max(-1, x0)) * Math.max(0, Math.min(1, y1) - Math.max(-1, y0));
+            inView = area > 0 && vis / area >= 0.5 && vis / 4 >= 1e-3;
+            seen = inView && cos >= 0.5736 && vis / 4 >= 0.015;
+          }
+        }
+      }
+      if (!seen) {
+        s.t = 0;
+        s.counted = false;
+      }
+      if (!inView) continue;
+      const k = s.creative.campaign ?? "house", key = k === "house" ? "house:" + s.creative.brand : k;
+      const row = state.counts[key] ??= { brand: s.creative.brand, impressions: 0, seconds: 0 };
+      row.seconds += step;
+      if (!seen) continue;
+      s.t = (s.t ?? 0) + step;
+      if (s.t >= 1 && !s.counted) {
+        s.counted = true;
+        row.impressions++;
+      }
+    }
+  },
+  /** What has been seen on this device: viewable impressions and seconds per campaign (house brands each on their own line). */
+  report() {
+    save("ads:counts:" + state.game, { counts: state.counts, since: state.since });
+    return { game: state.game, since: new Date(state.since).toISOString(), counts: JSON.parse(JSON.stringify(state.counts)) };
+  },
+  /** Where the adverts came from and who is in them now. */
+  status() {
+    const list = active(state.manifest, state.game);
+    return {
+      source: state.source,
+      online: state.online,
+      updated: state.updated,
+      error: state.error,
+      signed: !!state.key,
+      campaigns: list.map((c) => ({ id: c.id, advertiser: c.advertiser ?? c.creatives[0].brand, share: Math.round(c.share * 10) / 10, until: c.until ?? null })),
+      houseShare: Math.max(0, Math.round((100 - list.reduce((a, c) => a + c.share, 0)) * 10) / 10)
+    };
+  },
+  /** For tests and tools: use this manifest now. */
+  async use(manifest, base = "") {
+    const v = validate(manifest);
+    if (!v.ok || !v.manifest) return v;
+    state.manifest = v.manifest;
+    if (base) state.base = base;
+    state.source = "given";
+    await preload(active(v.manifest, state.game).flatMap((c) => c.creatives));
+    changed();
+    return v;
+  }
+};
+
+// src/stream.ts
+var PLATFORMS = [
+  { id: "twitch", name: "Twitch", kind: "rtmp", url: "rtmps://ingest.global-contribute.live-video.net:443/app/{key}", ask: "key", kbps: 6e3, maxH: 1080, note: "Stream key: Creator Dashboard \u2192 Settings \u2192 Stream. Takes up to 6 Mbps at 1080p." },
+  { id: "youtube", name: "YouTube Live", kind: "rtmp", url: "rtmps://a.rtmps.youtube.com:443/live2/{key}", ask: "key", kbps: 4e4, maxH: 2160, note: "Stream key: YouTube Studio \u2192 Go live \u2192 Stream. Takes the highest qualities here. A new channel waits up to 24 hours before its first stream." },
+  { id: "kick", name: "Kick", kind: "rtmp", url: "", ask: "url+key", kbps: 8e3, maxH: 1080, note: "Stream URL and key: Dashboard \u2192 Settings \u2192 Stream URL & Key. Takes up to 8 Mbps at 1080p." },
+  { id: "facebook", name: "Facebook Live", kind: "rtmp", url: "rtmps://live-api-s.facebook.com:443/rtmp/{key}", ask: "key", kbps: 9e3, maxH: 1080, note: "Stream key: Live Producer \u2192 Streaming software. Takes up to 9 Mbps at 1080p." },
+  { id: "tiktok", name: "TikTok LIVE", kind: "rtmp", url: "", ask: "url+key", kbps: 6e3, maxH: 1080, note: "Server URL and key: TikTok LIVE Producer (for accounts that have been given a stream key)." },
+  { id: "restream", name: "Restream (relays to many)", kind: "rtmp", url: "rtmp://live.restream.io/live/{key}", ask: "key", kbps: 15e3, maxH: 2160, note: "One upload, passed on to Twitch, YouTube, Kick and others from your Restream account: the choice when the internet connection cannot carry several streams." },
+  { id: "rtmp", name: "Another service (RTMP)", kind: "rtmp", url: "", ask: "url+key", kbps: 51e3, maxH: 2160, note: "Any service that gives a server address (rtmp:// or rtmps://) and a stream key: Trovo, Rumble, DLive, your own server." },
+  { id: "whip", name: "WHIP address (WebRTC)", kind: "whip", url: "", ask: "url+key", kbps: 8e3, maxH: 2160, note: "Cloudflare Stream, Mux, Amazon IVS, Restream's WHIP input, MediaMTX. The key is the bearer token, if the address needs one." }
+];
+var QUALITIES = [
+  { id: "720p30", name: "720p \xB7 30 fps \xB7 3 Mbps (slow connections)", w: 1280, h: 720, fps: 30, kbps: 3e3 },
+  { id: "720p60", name: "720p \xB7 60 fps \xB7 4.5 Mbps", w: 1280, h: 720, fps: 60, kbps: 4500 },
+  { id: "1080p30", name: "1080p \xB7 30 fps \xB7 4.5 Mbps", w: 1920, h: 1080, fps: 30, kbps: 4500 },
+  { id: "1080p60", name: "1080p \xB7 60 fps \xB7 6 Mbps (accepted everywhere)", w: 1920, h: 1080, fps: 60, kbps: 6e3 },
+  { id: "1080p60hq", name: "1080p \xB7 60 fps \xB7 9 Mbps (high)", w: 1920, h: 1080, fps: 60, kbps: 9e3 },
+  { id: "1080p60max", name: "1080p \xB7 60 fps \xB7 12 Mbps (very high)", w: 1920, h: 1080, fps: 60, kbps: 12e3 },
+  { id: "1440p60", name: "1440p \xB7 60 fps \xB7 18 Mbps", w: 2560, h: 1440, fps: 60, kbps: 18e3 },
+  { id: "1440p60max", name: "1440p \xB7 60 fps \xB7 24 Mbps (the most)", w: 2560, h: 1440, fps: 60, kbps: 24e3 }
+];
+var DEFAULT_QUALITY = "1080p60";
+var G = globalThis;
+var desk = () => G.kimiDesktop ?? null;
+var taps = /* @__PURE__ */ new Set();
+var listeners = /* @__PURE__ */ new Set();
+var st = {
+  status: { live: false, recording: false, starting: false, platform: "", seconds: 0, kbps: 0, error: "", note: "", outputs: [] },
+  media: null,
+  cleanup: [],
+  rec: null,
+  chunks: [],
+  liveRec: null,
+  whips: /* @__PURE__ */ new Map(),
+  sent: /* @__PURE__ */ new Map(),
+  hooked: false,
+  t0: 0,
+  tick: 0,
+  canvas: null
+};
+function emit(patch = {}) {
+  Object.assign(st.status, patch);
+  const s = snapshot();
+  for (const f of listeners) {
+    try {
+      f(s);
+    } catch {
+    }
+  }
+}
+var snapshot = () => ({ ...st.status, outputs: st.status.outputs.map((o) => ({ ...o })) });
+function output(id, patch) {
+  const o = st.status.outputs.find((x) => x.id === id);
+  if (o) Object.assign(o, patch);
+  emit();
+}
+var liveCount = () => st.status.outputs.filter((o) => o.state === "live").length;
+var pickMime = (list) => list.find((m) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(m)) ?? "";
+async function capture(o = {}) {
+  if (st.media) return st.media;
+  const fps = o.fps ?? 30, out = new MediaStream(), md = navigator.mediaDevices;
+  let video = null;
+  if (o.hud !== false && md?.getDisplayMedia && (desk() || G.isSecureContext)) {
+    try {
+      const ds = await md.getDisplayMedia({ video: { frameRate: fps, width: { max: o.w ?? 1920 }, height: { max: o.h ?? 1080 } }, audio: false, preferCurrentTab: true, selfBrowserSurface: "include" });
+      video = ds.getVideoTracks()[0] ?? null;
+      try {
+        if (video) video.contentHint = "motion";
+      } catch {
+      }
+    } catch {
+      video = null;
+    }
+  }
+  if (!video) {
+    const canvas = st.canvas ?? [...document.querySelectorAll("canvas")].sort((a, b) => b.width * b.height - a.width * a.height)[0];
+    if (!canvas?.captureStream) throw new Error("This browser cannot capture the game's picture.");
+    video = canvas.captureStream(fps).getVideoTracks()[0];
+    if (o.hud !== false) emit({ note: "Showing the game's picture without its on-screen panels (the window could not be captured)." });
+  }
+  out.addTrack(video);
+  st.cleanup.push(() => video.stop());
+  const AC = G.AudioContext || G.webkitAudioContext;
+  if (AC) {
+    const mix = new AC(), dest = mix.createMediaStreamDestination();
+    const quiet = mix.createGain();
+    quiet.gain.value = 0;
+    const osc = mix.createOscillator();
+    osc.connect(quiet).connect(dest);
+    osc.start();
+    const nodes = new Set(taps);
+    const own = sound.output();
+    if (own) nodes.add(own);
+    for (const node of nodes) {
+      try {
+        const ctx2 = node.context, d = ctx2.createMediaStreamDestination();
+        node.connect(d);
+        mix.createMediaStreamSource(d.stream).connect(dest);
+        st.cleanup.push(() => {
+          try {
+            node.disconnect(d);
+          } catch {
+          }
+        });
+      } catch {
+      }
+    }
+    if (o.mic && md?.getUserMedia) {
+      try {
+        const mic = await md.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        mix.createMediaStreamSource(mic).connect(dest);
+        st.cleanup.push(() => mic.getTracks().forEach((t) => t.stop()));
+      } catch {
+        emit({ note: "The microphone could not be opened; streaming the game's sound only." });
+      }
+    }
+    out.addTrack(dest.stream.getAudioTracks()[0]);
+    st.cleanup.push(() => {
+      mix.close().catch(() => {
+      });
+    });
+  }
+  st.media = out;
+  return out;
+}
+function release() {
+  if (st.status.live || st.status.recording || st.status.starting) return;
+  for (const f of st.cleanup.splice(0)) {
+    try {
+      f();
+    } catch {
+    }
+  }
+  st.media = null;
+  clearInterval(st.tick);
+}
+function clock() {
+  clearInterval(st.tick);
+  st.tick = setInterval(async () => {
+    if (!st.status.live && !st.status.recording) return;
+    const now = /* @__PURE__ */ new Map();
+    for (const [id, w] of st.whips) {
+      try {
+        const stats = await w.pc.getStats();
+        let b = 0;
+        stats.forEach((r) => {
+          if (r.type === "outbound-rtp") b += r.bytesSent ?? 0;
+        });
+        now.set(id, b);
+      } catch {
+      }
+    }
+    if (st.liveRec) {
+      try {
+        const outs = (await desk()?.stream.state())?.outputs ?? {};
+        for (const id of Object.keys(outs)) now.set(id, outs[id].sent ?? 0);
+      } catch {
+      }
+    }
+    let total = 0;
+    for (const o of st.status.outputs) {
+      if (o.state !== "live" || !now.has(o.id)) {
+        if (o.state !== "live") o.kbps = 0;
+        continue;
+      }
+      const b = now.get(o.id), was = st.sent.get(o.id) ?? b;
+      st.sent.set(o.id, b);
+      o.kbps = Math.max(0, Math.round((b - was) * 8 / 2e3));
+      total += o.kbps;
+    }
+    emit({ seconds: Math.round((performance.now() - st.t0) / 1e3), kbps: st.status.live ? total : 0 });
+  }, 2e3);
+}
+function target(p, key = "", url = "") {
+  if (p.kind === "whip") return url.trim();
+  const k = key.trim();
+  if (p.url) return p.url.replace("{key}", k);
+  const u = url.trim().replace(/\/+$/, "");
+  return k ? `${u}/${k}` : u;
+}
+var stream = {
+  PLATFORMS,
+  QUALITIES,
+  target,
+  advise,
+  /** Include a sound source of your own (the last node before the speakers) in recordings and streams. */
+  tap(node) {
+    taps.add(node);
+    return node;
+  },
+  /** Use this canvas when the window cannot be captured (default: the largest canvas on the page). */
+  set canvas(c) {
+    st.canvas = c;
+  },
+  get status() {
+    return snapshot();
+  },
+  onStatus(fn) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  },
+  /** What this build can do: record, send to a WHIP address, send over RTMP (desktop app with ffmpeg). */
+  async can() {
+    const d = desk();
+    let ffmpeg = null;
+    try {
+      ffmpeg = d?.stream ? await d.stream.probe() : null;
+    } catch {
+    }
+    const sealed = !!G.kimi && !d?.stream;
+    return { record: typeof MediaRecorder !== "undefined", whip: typeof RTCPeerConnection !== "undefined" && !sealed, desktop: !!d?.stream, rtmp: !!ffmpeg, ffmpeg, download: !sealed, sealed };
+  },
+  /** Start recording to a file (WebM or MP4, whichever the browser writes). */
+  async record(o = {}) {
+    if (st.status.recording) return;
+    const q = QUALITIES.find((x) => x.id === o.quality) ?? QUALITIES.find((x) => x.id === DEFAULT_QUALITY);
+    try {
+      const media2 = await capture({ hud: o.hud, mic: o.mic, fps: q.fps, w: q.w, h: q.h });
+      const mime = pickMime(["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/webm;codecs=h264,opus", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]);
+      st.chunks = [];
+      st.rec = new MediaRecorder(media2, { mimeType: mime || void 0, videoBitsPerSecond: q.kbps * 2e3, audioBitsPerSecond: 16e4 });
+      st.rec.ondataavailable = (e) => {
+        if (e.data.size) st.chunks.push(e.data);
+      };
+      st.rec.start(1e3);
+      if (!st.status.live) {
+        st.t0 = performance.now();
+        clock();
+      }
+      emit({ recording: true, error: "" });
+    } catch (e) {
+      emit({ error: e?.message ?? "Recording could not start." });
+      release();
+    }
+  },
+  /** Stop recording; the file is saved (or returned when save is false). */
+  stopRecording(save2 = true) {
+    return new Promise((done) => {
+      const rec = st.rec;
+      if (!rec) return done(null);
+      rec.onstop = () => {
+        const blob = new Blob(st.chunks, { type: rec.mimeType || "video/webm" });
+        st.rec = null;
+        st.chunks = [];
+        emit({ recording: false });
+        release();
+        if (save2) {
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = `${(document.title || "game").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").toLowerCase()}-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replace(/[:T]/g, "-")}.${blob.type.includes("mp4") ? "mp4" : "webm"}`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(a.href), 6e4);
+        }
+        done(blob);
+      };
+      rec.stop();
+    });
+  },
+  /**
+   * Go live, to one destination ({ platform, key, url }) or to several at once ({ destinations: [...] }).
+   * The stream is live when at least one destination has accepted it; the others are listed in status.outputs
+   * with what went wrong.
+   */
+  async goLive(o) {
+    if (st.status.live || st.status.starting) return;
+    const q = QUALITIES.find((x) => x.id === o.quality) ?? QUALITIES.find((x) => x.id === DEFAULT_QUALITY);
+    const wanted = o.destinations?.length ? o.destinations : o.platform ? [{ platform: o.platform, key: o.key, url: o.url }] : [];
+    if (!wanted.length) return emit({ error: "Choose at least one destination." });
+    const plan = [], many = wanted.length > 1;
+    for (const d of wanted) {
+      const p = PLATFORMS.find((x) => x.id === d.platform), say = (m) => emit({ error: many && p ? `${p.name}: ${m}` : m });
+      if (!p) return emit({ error: "Unknown destination." });
+      if (plan.some((x) => x.id === p.id)) return say("chosen twice.");
+      const to = target(p, d.key, d.url);
+      if (!to || p.ask !== "url" && p.kind === "rtmp" && !d.key?.trim()) return say(p.ask === "key" ? "Paste your stream key first." : "Paste the server address and the stream key first.");
+      if (p.kind === "rtmp" && !/^rtmps?:\/\//.test(to)) return say("The server address should start with rtmp:// or rtmps://");
+      if (p.kind === "whip" && !/^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)[:/])/.test(to)) return say("A WHIP address starts with https://");
+      plan.push({ id: p.id, p, to, token: d.key?.trim() ?? "", kbps: Math.min(q.kbps, p.kbps), scaleH: 0 });
+    }
+    const capH = Math.min(q.h, Math.max(...plan.map((x) => x.p.maxH))), capW = Math.round(q.w * capH / q.h), topR = Math.max(0, ...plan.filter((x) => x.p.kind === "rtmp").map((x) => x.kbps));
+    for (const x of plan) x.scaleH = x.p.kind === "rtmp" && capH > x.p.maxH ? x.p.maxH : 0;
+    st.sent.clear();
+    emit({
+      starting: true,
+      error: "",
+      note: "",
+      platform: plan.map((x) => x.p.name).join(" + "),
+      kbps: 0,
+      outputs: plan.map((x) => ({ id: x.id, name: x.p.name, state: "connecting", kbps: 0, error: "", reencoded: x.p.kind === "rtmp" && (x.kbps < topR || !!x.scaleH) }))
+    });
+    try {
+      const media2 = await capture({ hud: o.hud, mic: o.mic, fps: q.fps, w: capW, h: capH });
+      const rt = plan.filter((x) => x.p.kind === "rtmp"), wh = plan.filter((x) => x.p.kind === "whip");
+      await Promise.all([
+        rt.length ? rtmp(media2, rt, q).catch((e) => {
+          for (const x of rt) if (st.status.outputs.find((y) => y.id === x.id)?.state === "connecting") output(x.id, { state: "failed", error: e?.message ?? "The stream could not start." });
+        }) : null,
+        ...wh.map((x) => whip(media2, x).then(() => output(x.id, { state: "live" }), (e) => {
+          dropWhip(x.id);
+          output(x.id, { state: "failed", error: e?.message ?? "The stream could not start." });
+        }))
+      ]);
+      if (!liveCount()) throw new Error(many ? "None of the destinations accepted the stream. " + st.status.outputs.map((x) => `${x.name}: ${x.error}`).join(" ") : st.status.outputs[0]?.error || "The stream could not start.");
+      const failed = st.status.outputs.filter((x) => x.state === "failed");
+      st.t0 = performance.now();
+      clock();
+      emit({ live: true, starting: false, seconds: 0, platform: st.status.outputs.filter((x) => x.state === "live").map((x) => x.name).join(" + "), note: failed.map((x) => `${x.name}: ${x.error}`).join(" ") });
+    } catch (e) {
+      const outs = st.status.outputs;
+      await stream.stop(true);
+      emit({ starting: false, live: false, error: e?.message ?? "The stream could not start.", outputs: outs });
+    }
+  },
+  /** End the live stream (every destination). */
+  async stop(quiet = false) {
+    if (st.liveRec) {
+      try {
+        st.liveRec.stop();
+      } catch {
+      }
+      st.liveRec = null;
+      try {
+        await desk()?.stream.stop();
+      } catch {
+      }
+    }
+    for (const id of [...st.whips.keys()]) await dropWhip(id, true);
+    for (const o of st.status.outputs) if (o.state === "live" || o.state === "connecting") {
+      o.state = "ended";
+      o.kbps = 0;
+    }
+    emit(quiet ? { live: false, starting: false } : { live: false, starting: false, kbps: 0, outputs: [] });
+    release();
+  },
+  panel,
+  badge
+};
+function lost(id, error) {
+  const o = st.status.outputs.find((x) => x.id === id);
+  if (!o || o.state !== "live") return;
+  output(id, { state: "failed", error: error || "The stream to this service ended.", kbps: 0 });
+  if (!st.status.live) return;
+  if (!liveCount()) {
+    const outs = st.status.outputs;
+    stream.stop(true).then(() => emit({ error: outs.length > 1 ? "Every destination has ended." : o.error, outputs: outs }));
+  } else emit({ platform: st.status.outputs.filter((x) => x.state === "live").map((x) => x.name).join(" + "), note: `${o.name} ended: ${o.error}` });
+}
+async function rtmp(media2, plan, q) {
+  const d = desk();
+  if (!d?.stream) throw new Error("Streaming to this service needs the desktop app (or use OBS with this window). A WHIP address works from here.");
+  const ff = await d.stream.probe();
+  if (!ff) throw new Error("ffmpeg was not found on this computer. Install it (Windows: winget install ffmpeg \xB7 Fedora: sudo dnf install ffmpeg-free \xB7 Ubuntu: sudo apt install ffmpeg), then try again.");
+  const mime = pickMime(["video/webm;codecs=h264,opus", "video/x-matroska;codecs=avc1,opus", "video/webm;codecs=vp8,opus"]);
+  if (!mime) throw new Error("This build cannot encode video for streaming.");
+  const h264 = /h264|avc1/.test(mime), top = Math.max(...plan.map((x) => x.kbps));
+  const res = await d.stream.start({ fps: q.fps, outputs: plan.map((x) => ({ id: x.id, url: x.to, kbps: x.kbps, scaleH: x.scaleH, copy: h264 && x.kbps >= top && !x.scaleH })) });
+  for (const [id, error] of Object.entries(res?.errors ?? {})) output(id, { state: "failed", error: String(error) });
+  if (!res?.ok) throw new Error(res?.error || "The stream could not start.");
+  const rec = new MediaRecorder(media2, { mimeType: mime, videoBitsPerSecond: top * 1e3, audioBitsPerSecond: 16e4, videoKeyFrameIntervalDuration: 2e3, videoBitrateMode: "constant" });
+  rec.ondataavailable = async (e) => {
+    if (!e.data.size) return;
+    try {
+      d.stream.write(await e.data.arrayBuffer());
+    } catch {
+    }
+  };
+  if (!st.hooked) {
+    st.hooked = true;
+    d.stream.onStatus((s) => {
+      for (const id of Object.keys(s?.outputs ?? {})) if (s.outputs[id].ended) lost(id, s.outputs[id].error);
+    });
+  }
+  rec.start(250);
+  st.liveRec = rec;
+  const waiting = new Set(plan.map((x) => x.id).filter((id) => st.status.outputs.find((o) => o.id === id)?.state === "connecting"));
+  for (let k = 0; k < 40 && waiting.size; k++) {
+    await new Promise((r) => setTimeout(r, 500));
+    const outs = (await d.stream.state())?.outputs ?? {};
+    for (const id of [...waiting]) {
+      const o = outs[id];
+      if (o?.ended) {
+        waiting.delete(id);
+        output(id, { state: "failed", error: o.error || "The service refused the stream. Check the address and the stream key." });
+      } else if (o?.sent > 0) {
+        waiting.delete(id);
+        st.sent.set(id, o.sent);
+        output(id, { state: "live" });
+      }
+    }
+  }
+  for (const id of waiting) output(id, { state: "failed", error: "The service did not accept the stream in time." });
+  if (!plan.some((x) => st.status.outputs.find((o) => o.id === x.id)?.state === "live")) {
+    try {
+      rec.stop();
+    } catch {
+    }
+    st.liveRec = null;
+    try {
+      await d.stream.stop();
+    } catch {
+    }
+  }
+}
+async function dropWhip(id, tell = false) {
+  const w = st.whips.get(id);
+  if (!w) return;
+  st.whips.delete(id);
+  if (tell && w.url) {
+    try {
+      await fetch(w.url, { method: "DELETE", headers: w.auth ? { Authorization: w.auth } : {} });
+    } catch {
+    }
+  }
+  try {
+    w.pc.close();
+  } catch {
+  }
+}
+async function whip(media2, plan) {
+  const d = desk(), url = plan.to, id = plan.id;
+  if (d?.net) await d.net.allow(new URL(url).origin);
+  const pc = new RTCPeerConnection({ bundlePolicy: "max-bundle" }), w = { pc, url: "", auth: plan.token ? "Bearer " + plan.token : "", bytes: 0 };
+  st.whips.set(id, w);
+  for (const track of media2.getTracks()) {
+    const tr = pc.addTransceiver(track, { direction: "sendonly", streams: [media2] });
+    if (track.kind === "video") {
+      try {
+        const caps = RTCRtpSender.getCapabilities("video")?.codecs ?? [];
+        const h264 = caps.filter((c) => /h264/i.test(c.mimeType)), rest = caps.filter((c) => !/h264/i.test(c.mimeType));
+        if (h264.length) tr.setCodecPreferences([...h264, ...rest]);
+      } catch {
+      }
+    }
+  }
+  await pc.setLocalDescription(await pc.createOffer());
+  await new Promise((done) => {
+    if (pc.iceGatheringState === "complete") return done();
+    const t = setTimeout(done, 2500);
+    pc.addEventListener("icegatheringstatechange", () => {
+      if (pc.iceGatheringState === "complete") {
+        clearTimeout(t);
+        done();
+      }
+    });
+  });
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/sdp", ...w.auth ? { Authorization: w.auth } : {} }, body: pc.localDescription.sdp });
+  if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? "The address refused the token." : `The address answered ${res.status}.`);
+  const loc = res.headers.get("Location");
+  w.url = loc ? new URL(loc, url).href : "";
+  await pc.setRemoteDescription({ type: "answer", sdp: await res.text() });
+  for (const s of pc.getSenders()) if (s.track?.kind === "video") {
+    try {
+      const prm = s.getParameters();
+      if (!prm.encodings?.length) prm.encodings = [{}];
+      prm.encodings[0].maxBitrate = plan.kbps * 1e3;
+      prm.degradationPreference = "maintain-framerate";
+      await s.setParameters(prm);
+    } catch {
+    }
+  }
+  await new Promise((done, fail) => {
+    const t = setTimeout(() => fail(new Error("No connection to the address (a firewall may be blocking WebRTC).")), 12e3);
+    const check = () => {
+      if (pc.connectionState === "connected") {
+        clearTimeout(t);
+        done();
+      } else if (pc.connectionState === "failed") {
+        clearTimeout(t);
+        fail(new Error("The connection failed."));
+      }
+    };
+    pc.addEventListener("connectionstatechange", check);
+    check();
+  });
+  pc.addEventListener("connectionstatechange", () => {
+    if ((pc.connectionState === "failed" || pc.connectionState === "closed") && st.whips.get(id) === w) {
+      dropWhip(id);
+      lost(id, "The connection to the address was lost.");
+    }
+  });
+}
+var CSS2 = `
+.ks{position:absolute;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:rgba(5,7,12,.6);font:500 14px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;color:#eef1f6;user-select:none}
+.ks-box{box-sizing:border-box;width:min(620px,94%);max-height:94%;overflow:auto;background:rgba(12,14,22,.97);border-radius:10px;padding:22px 24px;display:flex;flex-direction:column;gap:10px}
+.ks h2{margin:0;font:800 20px/1.2 inherit}.ks p{margin:0;opacity:.72;font-size:12.5px}
+.ks label{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.05);border-radius:6px;padding:6px 8px 6px 12px}
+.ks label span{flex:1;opacity:.85}.ks select,.ks input[type=text],.ks input[type=password]{font:600 14px/1 inherit;color:#fff;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.2);border-radius:5px;padding:8px 9px;width:270px;max-width:60%}
+.ks select option{color:#111}.ks .row{display:flex;gap:8px}.ks button{flex:1;font:700 14px/1 inherit;color:#eef1f6;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.16);border-radius:6px;padding:11px 12px;cursor:pointer}
+.ks button:hover{background:rgba(255,255,255,.2)}.ks button.live{background:#e0261c;border-color:#ff5a4f}.ks button:disabled{opacity:.45;cursor:default}
+.ks .err{color:#ff8a80;font-size:13px;min-height:18px}.ks .ok{color:#7ee2a0}.ks .warn{color:#ffd27a}
+.ks *{box-sizing:border-box}.ks-dests{display:grid;grid-template-columns:1fr 1fr;gap:6px}.ks-d{background:rgba(255,255,255,.05);border-radius:6px;padding:2px 4px}.ks-d.on{grid-column:1/-1;background:rgba(255,255,255,.09)}
+.ks label.ks-pick{background:none;padding:6px 8px;cursor:pointer}.ks-pick input{width:16px;height:16px;accent-color:#e0261c}.ks-pick b{font-weight:700}.ks-pick em{flex:1;text-align:right;font-style:normal;font-size:12px;opacity:.8}.ks-pick em.good{color:#7ee2a0}.ks-pick em.bad{color:#ff8a80}
+.ks-f{display:none;flex-wrap:wrap;gap:6px;padding:0 8px 8px}.ks-d.on .ks-f{display:flex}.ks-f input[type=text],.ks-f input[type=password]{flex:1 1 200px;width:auto;max-width:none}.ks-f small{flex:1 1 100%;opacity:.65;font-size:12px}
+.ks-badge{position:absolute;right:12px;top:12px;z-index:55;padding:4px 10px;border-radius:5px;background:rgba(10,12,18,.8);color:#fff;font:700 12px/1.4 "Segoe UI",system-ui,sans-serif;display:none;cursor:pointer}
+.ks-badge i{display:inline-block;width:8px;height:8px;border-radius:50%;background:#ff3b30;margin-right:6px;animation:ksb 1.2s infinite}@keyframes ksb{50%{opacity:.25}}
+`;
+function css() {
+  if (!document.getElementById("ks-css")) {
+    const s = document.createElement("style");
+    s.id = "ks-css";
+    s.textContent = CSS2;
+    document.head.appendChild(s);
+  }
+}
+var mmss = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+function badge(root) {
+  css();
+  const b = document.createElement("div");
+  b.className = "ks-badge";
+  root.appendChild(b);
+  b.title = "Stream and record";
+  b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!root.querySelector(".ks")) panel(root);
+  });
+  stream.onStatus((s) => {
+    b.style.display = s.live || s.recording ? "block" : "none";
+    b.innerHTML = `<i></i>${[s.live ? `LIVE ${mmss(s.seconds)} \xB7 ${s.platform}${s.kbps ? ` \xB7 ${(s.kbps / 1e3).toFixed(1)} Mbps` : ""}` : "", s.recording ? "REC" : ""].filter(Boolean).join(" \xB7 ")}`;
+  });
+  return b;
+}
+function advise(ids, quality) {
+  const q = QUALITIES.find((x) => x.id === quality) ?? QUALITIES.find((x) => x.id === DEFAULT_QUALITY);
+  const ps = ids.map((id) => PLATFORMS.find((p) => p.id === id)).filter(Boolean), notes = [];
+  const upload = ps.reduce((a, p) => a + Math.min(q.kbps, p.kbps) + 160, 0);
+  const capH = Math.min(q.h, Math.max(0, ...ps.map((p) => p.maxH))), top = Math.max(0, ...ps.filter((p) => p.kind === "rtmp").map((p) => Math.min(q.kbps, p.kbps)));
+  const less = ps.filter((p) => p.kind === "rtmp" && (Math.min(q.kbps, p.kbps) < top || capH > p.maxH));
+  if (less.length) notes.push(`${less.map((p) => p.name).join(" and ")} ${less.length > 1 ? "take" : "takes"} less than this quality: ${less.length > 1 ? "their copies are" : "its copy is"} re-encoded on this computer (more work for the processor), the others get the full quality.`);
+  if (ps.length > 1 && ps.some((p) => p.id === "twitch") && less.some((p) => p.id === "twitch")) notes.push("Twitch asks that its stream is not of lower quality than the same stream elsewhere: 1080p \xB7 60 fps \xB7 6 Mbps sends one picture to all.");
+  if (ps.length > 1) notes.push(`Each destination is its own upload: about ${(upload / 1e3).toFixed(1)} Mbps in all. On a slower connection, pick a lower quality or send one stream through Restream.`);
+  return { upload, notes };
+}
+function panel(root, o = {}) {
+  css();
+  const el = document.createElement("div");
+  el.className = "ks";
+  const saved = (() => {
+    try {
+      return JSON.parse(localStorage.getItem("kimi-game:stream") ?? "{}");
+    } catch {
+      return {};
+    }
+  })();
+  const on = new Set(Array.isArray(saved.on) ? saved.on : saved.platform ? [saved.platform] : []);
+  const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  el.innerHTML = `<div class="ks-box"><h2>Stream and record</h2>
+    <p>Go live from here, on one service or several at once, or record a clip to upload. With OBS or Streamlabs instead: add this game as a Window Capture; nothing else is needed. All of the game's music and sound is original, so there is nothing to mute for copyright.</p>
+    <div class="ks-dests">${PLATFORMS.map((p) => `<div class="ks-d" data-d="${p.id}"><label class="ks-pick"><input type="checkbox" data-on="${p.id}"><b>${esc(p.name)}</b><em data-state="${p.id}"></em></label>
+      <div class="ks-f">${p.ask === "key" ? "" : `<input type="text" data-url="${p.id}" spellcheck="false" autocomplete="off" placeholder="${p.kind === "whip" ? "Address (https://\u2026)" : "Server address (rtmp:// or rtmps://\u2026)"}">`}<input type="password" data-key="${p.id}" spellcheck="false" autocomplete="off" placeholder="${p.kind === "whip" ? "Token (if the address needs one)" : "Stream key"}"><small>${esc(p.note)}</small></div></div>`).join("")}</div>
+    <label><span>Quality</span><select data-k="quality">${QUALITIES.map((q) => `<option value="${q.id}">${esc(q.name)}</option>`).join("")}</select></label>
+    <label><span>Show the game's on-screen panels</span><select data-k="hud"><option value="1">Yes</option><option value="0">No, the picture only</option></select></label>
+    <label><span>Microphone</span><select data-k="mic"><option value="0">Off</option><option value="1">On</option></select></label>
+    <p data-k="note"></p><div class="err" data-k="msg"></div>
+    <div class="row"><button class="live" data-k="live">Go live</button><button data-k="rec">Record</button><button data-k="close">Close</button></div></div>`;
+  const $ = (k) => el.querySelector(`[data-k="${k}"]`), at = (attr, id) => el.querySelector(`[data-${attr}="${id}"]`);
+  for (const ev of ["keydown", "keyup", "keypress", "mousedown", "click", "pointerdown", "wheel"]) el.addEventListener(ev, (e) => e.stopPropagation());
+  $("quality").value = QUALITIES.some((q) => q.id === saved.quality) ? saved.quality : DEFAULT_QUALITY;
+  $("hud").value = saved.hud ?? "1";
+  $("mic").value = saved.mic ?? "0";
+  let caps = { record: true, whip: true, rtmp: false, desktop: false, download: true, sealed: false };
+  const chosen = () => PLATFORMS.filter((p) => at("on", p.id).checked);
+  const paint = (s = stream.status) => {
+    const busy = s.live || s.starting, ps = chosen();
+    for (const p of PLATFORMS) {
+      const box = at("on", p.id), row = at("d", p.id), out = s.outputs.find((x) => x.id === p.id), em = at("state", p.id);
+      box.disabled = busy;
+      row.classList.toggle("on", box.checked);
+      em.textContent = !out ? "" : out.state === "live" ? `live${out.kbps ? ` \xB7 ${(out.kbps / 1e3).toFixed(1)} Mbps` : ""}` : out.state === "connecting" ? "connecting\u2026" : out.state === "failed" ? out.error : "ended";
+      em.className = out?.state === "failed" ? "bad" : out?.state === "live" ? "good" : "";
+    }
+    const notes = advise(ps.map((p) => p.id), $("quality").value).notes, rt = ps.filter((p) => p.kind === "rtmp");
+    if (caps.sealed) {
+      notes.length = 0;
+      notes.push("Inside KimiLM a game runs in a sealed frame, so it cannot send or save video itself. To stream it, add the KimiLM window to OBS as a Window Capture, or use this game's desktop app, which goes live by itself.");
+    } else if (rt.length && !caps.desktop) notes.unshift(`${rt.map((p) => p.name).join(", ")}: sending straight to ${rt.length > 1 ? "these services" : "this service"} needs the desktop app, or OBS; a WHIP address works from a browser.`);
+    else if (rt.length && !caps.rtmp) notes.unshift("ffmpeg was not found on this computer: install it first (Windows: winget install ffmpeg \xB7 Fedora: sudo dnf install ffmpeg-free \xB7 Ubuntu: sudo apt install ffmpeg).");
+    $("note").textContent = notes.join(" ");
+    $("live").textContent = s.live ? `Stop (live ${mmss(s.seconds)})` : s.starting ? "Connecting\u2026" : ps.length > 1 ? `Go live on ${ps.length}` : "Go live";
+    $("live").disabled = s.starting || !s.live && (!ps.length || caps.sealed);
+    $("rec").textContent = s.recording ? "Stop and save" : "Record";
+    $("rec").disabled = !caps.record || !caps.download;
+    const m = $("msg");
+    m.textContent = s.error || s.note || (s.live ? `Live on ${s.platform}${s.kbps ? ` \xB7 ${(s.kbps / 1e3).toFixed(1)} Mbps in all` : ""}` : "");
+    m.className = s.error ? "err" : s.note ? "err warn" : "err ok";
+  };
+  let was = stream.status.live || stream.status.recording, close = () => {
+  };
+  const off = stream.onStatus((s) => {
+    paint(s);
+    const now = s.live || s.recording;
+    if (now && !was && !s.note) close();
+    was = now;
+  });
+  stream.can().then((c) => {
+    caps = c;
+    paint();
+  });
+  const keyFor = async (id) => {
+    try {
+      const k = await desk()?.keys?.get(id);
+      if (k && !at("key", id).value) at("key", id).value = k;
+    } catch {
+    }
+  };
+  for (const p of PLATFORMS) {
+    at("on", p.id).checked = on.has(p.id);
+    if (at("url", p.id) && p.kind !== "whip") at("url", p.id).value = saved.urls?.[p.id] ?? "";
+    at("on", p.id).addEventListener("change", () => {
+      if (at("on", p.id).checked) keyFor(p.id);
+      paint();
+    });
+    if (on.has(p.id)) keyFor(p.id);
+  }
+  $("quality").addEventListener("change", () => paint());
+  const remember = () => {
+    const urls = {};
+    for (const p of PLATFORMS) if (at("url", p.id) && p.kind !== "whip") urls[p.id] = at("url", p.id).value;
+    try {
+      localStorage.setItem("kimi-game:stream", JSON.stringify({ on: chosen().map((p) => p.id), quality: $("quality").value, hud: $("hud").value, mic: $("mic").value, urls }));
+    } catch {
+    }
+  };
+  $("live").addEventListener("click", async () => {
+    if (stream.status.live) return stream.stop();
+    remember();
+    const destinations = chosen().map((p) => ({ platform: p.id, key: at("key", p.id).value, url: at("url", p.id)?.value ?? "" }));
+    for (const d of destinations) {
+      try {
+        await desk()?.keys?.set(d.platform, d.key.trim());
+      } catch {
+      }
+    }
+    stream.goLive({ destinations, quality: $("quality").value, hud: $("hud").value === "1", mic: $("mic").value === "1" });
+  });
+  $("rec").addEventListener("click", () => {
+    remember();
+    if (stream.status.recording) stream.stopRecording();
+    else stream.record({ quality: $("quality").value, hud: $("hud").value === "1", mic: $("mic").value === "1" });
+  });
+  close = () => {
+    off();
+    el.remove();
+    o.onClose?.();
+  };
+  $("close").addEventListener("click", close);
+  root.appendChild(el);
+  paint();
+  return close;
+}
+
+// src/crowd.ts
+import * as THREE3 from "three";
+var COLS = 64;
+var ROWS = 16;
+var shared = null;
+function rnd(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = a + 1831565813 >>> 0;
+    let t = a;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+var crowd = {
+  /**
+   * People per texture tile: 64 across, 16 rows. Scale a surface's UVs so that one person is about 0.5 m wide,
+   * and start each surface at its own whole-person offset (k / 64, m / 16) so that no two stands are alike.
+   */
+  COLS,
+  ROWS,
+  /** The picture of a crowd: a grid of small figures in mixed colours (made once, shared). */
+  texture() {
+    if (shared) return shared;
+    const c = document.createElement("canvas");
+    c.width = 1024;
+    c.height = 512;
+    const g2 = c.getContext("2d"), r = rnd(Math.random() * 4294967295 >>> 0), cw = c.width / COLS, ch = c.height / ROWS;
+    const shirts = ["#d84a3a", "#2f6fd0", "#f0d04a", "#f2f2f2", "#2c9a5a", "#e8842c", "#7a4bc0", "#222831", "#d8d0c0", "#c2185b", "#ED7D31", "#1fb5a8"];
+    const skins = ["#e8c4a0", "#c89878", "#8a5a3c", "#f0d8c0", "#5a3a28", "#a8744c"];
+    g2.fillStyle = "#2c3038";
+    g2.fillRect(0, 0, c.width, c.height);
+    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+      const px = x * cw, py = y * ch;
+      g2.fillStyle = "#3a3f47";
+      g2.fillRect(px, py + ch * 0.86, cw, ch * 0.14);
+      if (r() < 0.08) continue;
+      const shirt = shirts[Math.floor(r() * shirts.length)], skin = skins[Math.floor(r() * skins.length)];
+      g2.fillStyle = shirt;
+      g2.beginPath();
+      g2.roundRect(px + cw * 0.14, py + ch * 0.42, cw * 0.72, ch * 0.5, cw * 0.18);
+      g2.fill();
+      g2.fillStyle = skin;
+      g2.beginPath();
+      g2.arc(px + cw / 2, py + ch * 0.27, cw * 0.24, 0, Math.PI * 2);
+      g2.fill();
+      if (r() < 0.3) {
+        g2.fillStyle = shirts[Math.floor(r() * shirts.length)];
+        g2.fillRect(px + cw * 0.24, py + ch * 0.1, cw * 0.52, ch * 0.1);
+      }
+    }
+    shared = new THREE3.CanvasTexture(c);
+    shared.colorSpace = THREE3.SRGBColorSpace;
+    shared.wrapS = shared.wrapT = THREE3.RepeatWrapping;
+    shared.anisotropy = 8;
+    return shared;
+  },
+  /** A material for crowd surfaces. o.map: your own grid of figures (give cols and rows to match). */
+  material(o = {}) {
+    const m = new THREE3.MeshStandardMaterial({ map: o.map ?? crowd.texture(), roughness: 1, metalness: 0, side: o.side ?? THREE3.DoubleSide });
+    const u = { uCrowdTime: { value: 0 }, uCrowdExcite: { value: 0.2 }, uCrowdFlash: { value: 0 }, uCrowdCells: { value: new THREE3.Vector2(o.cols ?? COLS, o.rows ?? ROWS) } };
+    m.userData.crowd = u;
+    m.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, u);
+      sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>
+uniform float uCrowdTime, uCrowdExcite, uCrowdFlash; uniform vec2 uCrowdCells;
+float crowdHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`).replace("#include <map_fragment>", `#ifdef USE_MAP
+  vec2 cq = vMapUv * uCrowdCells, cc = floor(cq), cf = fract(cq);
+  float ch = crowdHash(cc), ch2 = crowdHash(cc + 19.7);
+  // a wave along the stand: one sweep every half minute or so, when the crowd is up for it
+  float sweep = fract(uCrowdTime * 0.035) * 3.0 - 1.0;
+  float wave = smoothstep(0.05, 0.0, abs(fract(cc.x / 160.0) - sweep)) * step(0.45, uCrowdExcite);
+  float up = step(1.0 - (0.16 + 0.72 * uCrowdExcite), ch2);                 // who is on their feet
+  float bob = up * (0.5 + 0.5 * sin(uCrowdTime * (4.0 + 5.0 * ch) + ch * 50.0)) * (0.10 + 0.17 * uCrowdExcite) + wave * 0.3
+            + 0.025 * sin(uCrowdTime * (0.8 + ch) + ch2 * 40.0);            // and everyone shifts a little
+  float sway = up * sin(uCrowdTime * (1.5 + 2.0 * ch2) + ch * 30.0) * 0.07;
+  vec2 cuv = (cc + vec2(clamp(cf.x + sway, 0.03, 0.97), clamp(cf.y - bob, 0.03, 0.97))) / uCrowdCells;
+  vec4 sampledDiffuseColor = textureGrad(map, cuv, dFdx(vMapUv), dFdy(vMapUv));
+  // seen from far away the figures blur together: let the stand shimmer in patches instead
+  vec2 blk = floor(cq / vec2(5.0, 2.0));
+  float tick = floor(uCrowdTime * (1.5 + 2.5 * uCrowdExcite) + crowdHash(blk) * 7.0);
+  sampledDiffuseColor.rgb *= 0.86 + (0.2 + 0.2 * uCrowdExcite) * crowdHash(blk + tick * 0.37);
+  // cameras flashing after dark
+  sampledDiffuseColor.rgb += step(0.9993, crowdHash(cc + floor(uCrowdTime * 9.0))) * uCrowdFlash * 7.0;
+  diffuseColor *= sampledDiffuseColor;
+#endif`);
+    };
+    m.customProgramCacheKey = () => "kimi-crowd";
+    return m;
+  },
+  /** Advance a crowd material. excite: 0 calm .. 1 on their feet; flash: 0..1 (camera flashes, for night). */
+  update(m, dt, excite = 0.2, flash = 0) {
+    const u = m.userData.crowd;
+    if (!u) return;
+    u.uCrowdTime.value += dt;
+    u.uCrowdExcite.value += (Math.max(0, Math.min(1, excite)) - u.uCrowdExcite.value) * Math.min(1, dt * 1.5);
+    u.uCrowdFlash.value = flash;
+  },
+  /**
+   * Waving flags: an InstancedMesh of `count` flags on short poles. Place each with setMatrixAt (the pole's
+   * foot at the origin, the flag flying along +x) and colour it with setColorAt; call crowd.update on its material.
+   */
+  flags(count, o = {}) {
+    const w = o.width ?? 1.5, h = o.height ?? 0.95, pole = o.pole ?? 2.6;
+    const cloth = new THREE3.PlaneGeometry(w, h, 8, 2);
+    cloth.translate(w / 2, pole - h / 2, 0);
+    const stick = new THREE3.PlaneGeometry(0.05, pole);
+    stick.translate(0, pole / 2, 0);
+    const g2 = new THREE3.BufferGeometry(), n0 = cloth.attributes.position.count;
+    for (const k of ["position", "normal", "uv"]) {
+      const a = cloth.attributes[k].array, b = stick.attributes[k].array, all = new Float32Array(a.length + b.length);
+      all.set(a);
+      all.set(b, a.length);
+      g2.setAttribute(k, new THREE3.BufferAttribute(all, cloth.attributes[k].itemSize));
+    }
+    g2.setIndex([...Array.from(cloth.index.array), ...Array.from(stick.index.array).map((i) => i + n0)]);
+    cloth.dispose();
+    stick.dispose();
+    const m = new THREE3.MeshStandardMaterial({ roughness: 0.9, side: THREE3.DoubleSide });
+    const u = { uCrowdTime: { value: 0 }, uCrowdExcite: { value: 0.2 }, uCrowdFlash: { value: 0 } };
+    m.userData.crowd = u;
+    m.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, u);
+      sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nuniform float uCrowdTime, uCrowdExcite;").replace("#include <begin_vertex>", `#include <begin_vertex>
+  #ifdef USE_INSTANCING
+    float ph = instanceMatrix[3].x * 0.37 + instanceMatrix[3].z * 0.61;
+  #else
+    float ph = 0.0;
+  #endif
+  float amp = (0.5 + uCrowdExcite) * position.x;
+  transformed.z += sin(position.x * 4.2 - uCrowdTime * (6.0 + 3.0 * uCrowdExcite) + ph) * 0.14 * amp;
+  transformed.y += sin(position.x * 3.1 - uCrowdTime * 5.0 + ph * 1.7) * 0.05 * amp;
+  // the whole flag is swung from side to side by whoever holds it
+  transformed.x += sin(uCrowdTime * (1.6 + uCrowdExcite) + ph) * 0.25 * (position.y / ${pole.toFixed(2)});`);
+    };
+    m.customProgramCacheKey = () => "kimi-flags";
+    const mesh2 = new THREE3.InstancedMesh(g2, m, count);
+    mesh2.frustumCulled = false;
+    mesh2.castShadow = false;
+    mesh2.receiveShadow = false;
+    return mesh2;
+  }
+};
+
 // src/index.ts
 var SHAPES = [
   "ship",
@@ -6049,12 +7350,19 @@ var SHAPES = [
 var sprite = Object.fromEntries(
   SHAPES.map((n) => [n, (o = {}) => ({ ...o, shape: n })])
 );
+try {
+  globalThis.kimiGame = { stream, ads, version: VERSION };
+} catch {
+}
 export {
+  ADS_URL,
   Entity,
   Game,
+  HOUSE,
   Input,
   Instances,
   KITS,
+  PLATFORMS,
   PRESETS,
   SHAPES_2D,
   Scene,
@@ -6062,10 +7370,12 @@ export {
   UI,
   VERSION,
   addHighScore,
+  ads,
   ai,
   angleDiff,
   bake,
   clamp,
+  crowd,
   game,
   highScores,
   lerp,
@@ -6077,5 +7387,6 @@ export {
   rng,
   save,
   sound,
-  sprite
+  sprite,
+  stream
 };

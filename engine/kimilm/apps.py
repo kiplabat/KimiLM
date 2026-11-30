@@ -41,6 +41,8 @@ from .paths import BUILTIN
 
 KINDS = ("device", "game")
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
+ADS_URL = "https://raw.githubusercontent.com/kiplabat/kimi-game/main/ads"   # 2.43.0: where the games' adverts are
+ADS_TTL = 30 * 60                         # seconds an answer is reused
 MAX_APP_BYTES = 8 * 1024 * 1024          # one version's files (three.js is not counted: KimiLM serves it)
 MAX_FILES = 300
 MAX_STORAGE = 1024 * 1024
@@ -218,6 +220,7 @@ class Apps:
         self.secret = secrets.token_bytes(24)       # frame addresses change at each start
         self.asking = {}                            # app id -> lock: one question to a model at a time
         self.media_jobs = {}                        # 2.41.0: media key -> the task making it (asked twice, made once)
+        self._ads = None                            # 2.43.0: (time, answer) of the last adverts read
         self.preview_data = {}                      # frame key -> what the preview page answers with (2.35.0)
         self.preview_results = {}                   # frame key -> what the preview page sent back (2.36.0)
         self.previewing = asyncio.Lock()            # one preview at a time: a headless browser is not small
@@ -1094,6 +1097,90 @@ class Apps:
                 return {"text": (out.get("content") or "").strip(), "model": why}
 
     # ---------------------------------------------------------------- pictures and music for apps (2.41.0)
+    # ---------------------------------------------------------------- adverts for the games (2.43.0)
+    async def ads(self):
+        """The adverts manifest of kimi-game (ads/manifest.json), its signature if there is one, and the pictures
+        it names as data URLs: {"text", "sig", "images", "cached"}. Apps cannot reach the network, so KimiLM reads
+        it for them; the game checks the signature itself. The last good answer is kept in the data folder and
+        given when there is no network. Nothing about the person or the app is sent: these are plain GETs of
+        public files."""
+        if self._ads and time.time() - self._ads[0] < ADS_TTL:
+            return self._ads[1]
+        keep = self.root.parent / "ads-cache.json"
+        try:
+            out = await self._read_ads()
+            try:
+                keep.write_text(json.dumps(out), encoding="utf-8")
+            except OSError:
+                pass
+        except AppError:
+            if not keep.is_file():
+                self._ads = (time.time() - ADS_TTL + 300, None)      # ask again in five minutes, not on every start
+                raise
+            try:
+                out = {**json.loads(keep.read_text(encoding="utf-8")), "cached": True}
+            except (OSError, ValueError):
+                raise AppError("The adverts could not be read") from None
+        self._ads = (time.time(), out)
+        return out
+
+    async def _read_ads(self):
+        base = os.environ.get("KIMILM_ADS_URL", ADS_URL).rstrip("/")
+
+        async def get(rel, limit, optional=False):
+            if not base.startswith(("https://", "http://")):          # a folder: an offline copy, the tests
+                p = Path(base) / rel
+                if not p.is_file():
+                    if optional:
+                        return None
+                    raise AppError(f"{rel} is not in the adverts folder")
+                data = p.read_bytes()
+            else:
+                try:
+                    r = await client.get(f"{base}/{rel}")
+                except httpx.HTTPError as exc:
+                    raise AppError(f"The adverts could not be reached ({exc})") from None
+                if r.status_code == 404 and optional:
+                    return None
+                if r.status_code != 200:
+                    raise AppError(f"The adverts address answered {r.status_code} for {rel}")
+                data = r.content
+            if len(data) > limit:
+                if optional:
+                    return None
+                raise AppError(f"{rel} is too large")
+            return data
+
+        import httpx
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": "KimiLM"}) as client:
+            text = (await get("manifest.json", 60_000)).decode("utf-8", "replace")
+            sig = await get("manifest.sig", 400, optional=True)
+            try:
+                doc = json.loads(text)
+            except ValueError:
+                raise AppError("The adverts manifest is not JSON") from None
+            wanted, images, total = [], {}, 0
+            groups = list(doc.get("campaigns") or []) if isinstance(doc, dict) else []
+            if isinstance(doc, dict) and isinstance(doc.get("house"), dict):
+                groups.append(doc["house"])
+            for c in groups:
+                for cr in (c.get("creatives") or []) if isinstance(c, dict) else []:
+                    for k in ("mark", "board", "billboard", "square", "image"):
+                        v = cr.get(k) if isinstance(cr, dict) else None
+                        if (isinstance(v, str) and re.fullmatch(r"[\w\-./]{1,120}\.(png|jpe?g|webp)", v, re.I)
+                                and ".." not in v and not v.startswith("/") and v not in wanted):
+                            wanted.append(v)
+            for rel in wanted[:32]:                                     # pictures beside the manifest only
+                data = await get(rel, 1_500_000, optional=True)
+                if not data or total + len(data) > 12_000_000:
+                    continue
+                total += len(data)
+                ext = rel.rsplit(".", 1)[-1].lower()
+                mime = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}[ext]
+                import base64
+                images[rel] = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
+        return {"text": text, "sig": sig.decode("ascii", "replace").strip() if sig else "", "images": images, "cached": False}
+
     async def media(self, app_id, kind, prompt, opts=None, once=False):
         """A picture (kind "image") or a track ("music") an app asks for, made by the person's own models and kept
         in the app's folder (media/<hash>), so the same request is instant the next time and works offline.

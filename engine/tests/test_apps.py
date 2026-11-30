@@ -40,7 +40,12 @@ def engine():
         wrapper.chmod(0o755)
     port, token, dev_port = free_port(), "test-token", free_port()
     (tmp / "registry").mkdir()
-    env = {**os.environ, "KIMIOS_REGISTRY_URL": str(tmp / "registry"), "KIMILM_NO_APP_PREVIEW_ON_START": "1", "KIMILM_DEV_API_PORT": str(dev_port), "KIMILM_TEST_CPU": "6x12", "KIMILM_TOKEN": token, "KIMILM_LLAMA_SERVER": str(wrapper),
+    (tmp / "ads" / "creatives").mkdir(parents=True)                # 2.43.0: the games' adverts, read from a folder here
+    (tmp / "ads" / "manifest.json").write_text(json.dumps({"v": 1, "campaigns": [{"id": "acme", "share": 25, "creatives": [
+        {"brand": "ACME", "board": "creatives/acme-board.png", "billboard": "../outside.png", "image": "https://elsewhere.example/a.png"}]}]}))
+    (tmp / "ads" / "creatives" / "acme-board.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+    (tmp / "outside.png").write_bytes(b"\x89PNG\r\n\x1a\nsecret")
+    env = {**os.environ, "KIMILM_ADS_URL": str(tmp / "ads"), "KIMIOS_REGISTRY_URL": str(tmp / "registry"), "KIMILM_NO_APP_PREVIEW_ON_START": "1", "KIMILM_DEV_API_PORT": str(dev_port), "KIMILM_TEST_CPU": "6x12", "KIMILM_TOKEN": token, "KIMILM_LLAMA_SERVER": str(wrapper),
            "KIMILM_SECRETS": "file", "PYTHONPATH": str(ENGINE), "KIMILM_SYSTEM_PLUGINS": str(tmp / "system-plugins"),
            "HF_HOME": str(tmp / "hf"), "OLLAMA_MODELS": str(tmp / "ollama")}
     for k in [k for k in env if k.lower() in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")]:
@@ -383,6 +388,22 @@ def test_apps_ask_before_making_pictures_and_music(engine):
     assert r.status_code == 400 and "may not make pictures" in r.json()["error"]
     r = c.post(f"/api/apps/{app_id}/media", json={"kind": "image", "prompt": "a red bus", "once": True})
     assert r.status_code == 400 and "No image model" in r.json()["error"]
+
+
+def test_the_games_adverts_are_read_for_them(engine):
+    """2.43.0: apps have no network, so KimiLM reads kimi-game's adverts manifest for them: the manifest as it is
+    (the game checks its signature itself), and only the pictures that sit beside it."""
+    c = engine["client"]
+    r = c.get("/api/app-ads")
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert json.loads(out["text"])["campaigns"][0]["id"] == "acme" and out["sig"] == "" and out["cached"] is False
+    assert list(out["images"]) == ["creatives/acme-board.png"]            # not ../outside.png, not another site's
+    assert out["images"]["creatives/acme-board.png"].startswith("data:image/png;base64,")
+    # the SDK has the call, the preview answers it without fetching, and the frame still has no network of its own
+    assert 'ads: { get: () => call("ads.get") }' in (apps_mod.EXAMPLES / "kimi.js").read_text(encoding="utf-8")
+    assert '"ads.get"' in (apps_mod.EXAMPLES / "preview.js").read_text(encoding="utf-8")
+    assert "connect-src 'self'" in apps_mod.Apps.frame_policy("") and "githubusercontent" not in apps_mod.Apps.frame_policy("")
 
 
 def test_developer_endpoints_offer_the_engine_over_rest_and_mcp(engine):
