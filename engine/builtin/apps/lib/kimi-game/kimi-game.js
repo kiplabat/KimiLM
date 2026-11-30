@@ -1,4 +1,4 @@
-/* kimi/game 0.6.0 — Apache-2.0 — https://github.com/kiplabat/kimi-game. Built on three.js (MIT). */
+/* kimi/game 0.7.0 — Apache-2.0 — https://github.com/kiplabat/kimi-game. Built on three.js (MIT). */
 
 // src/entity.ts
 var NEXT_ID = 1;
@@ -1478,7 +1478,7 @@ var Input = class {
       });
     }
     if (document.pointerLockElement || this.touch.on || this.lockPending) return;
-    const el = this.root.querySelector("canvas") ?? this.root;
+    const el2 = this.root.querySelector("canvas") ?? this.root;
     const done = () => {
       this.lockPending = false;
     };
@@ -1489,10 +1489,10 @@ var Input = class {
     this.lockPending = true;
     setTimeout(done, 1500);
     try {
-      const r = el.requestPointerLock?.({ unadjustedMovement: true });
+      const r = el2.requestPointerLock?.({ unadjustedMovement: true });
       if (r?.then) r.then(done, () => {
         try {
-          const r2 = el.requestPointerLock?.();
+          const r2 = el2.requestPointerLock?.();
           r2?.then ? r2.then(done, fail) : done();
         } catch {
           fail();
@@ -1739,10 +1739,10 @@ var Input = class {
     this.drawSticks();
   }
   buildTouchUi() {
-    const el = document.createElement("div");
-    el.className = "kg-touch";
-    this.root.appendChild(el);
-    this.touchEl = el;
+    const el2 = document.createElement("div");
+    el2.className = "kg-touch";
+    this.root.appendChild(el2);
+    this.touchEl = el2;
     this.refreshTouchButtons();
   }
   /** Show buttons only for actions the game uses. */
@@ -1760,13 +1760,13 @@ var Input = class {
     if (!this.touchEl) return;
     const sticks = [["l", this.touch.move], ["r", this.touch.aim]];
     for (const [c, s] of sticks) {
-      const el = this.touchEl.querySelector(".kg-stick." + c);
-      if (!el) continue;
-      el.style.display = s.id >= 0 ? "block" : "none";
-      el.style.left = s.ox - 50 + "px";
-      el.style.top = s.oy - 50 + "px";
+      const el2 = this.touchEl.querySelector(".kg-stick." + c);
+      if (!el2) continue;
+      el2.style.display = s.id >= 0 ? "block" : "none";
+      el2.style.left = s.ox - 50 + "px";
+      el2.style.top = s.oy - 50 + "px";
       const dx = Math.max(-40, Math.min(40, s.x - s.ox)), dy = Math.max(-40, Math.min(40, s.y - s.oy));
-      el.firstElementChild.style.transform = `translate(${dx}px,${dy}px)`;
+      el2.firstElementChild.style.transform = `translate(${dx}px,${dy}px)`;
     }
   }
 };
@@ -1873,11 +1873,11 @@ var UI = class {
     return this.slots[at];
   }
   item(at, cls, html) {
-    const el = document.createElement("div");
-    el.className = "kg-item " + cls;
-    el.innerHTML = html;
-    this.slot(at).appendChild(el);
-    return el;
+    const el2 = document.createElement("div");
+    el2.className = "kg-item " + cls;
+    el2.innerHTML = html;
+    this.slot(at).appendChild(el2);
+    return el2;
   }
   /** Remove everything the current scene made. */
   clear() {
@@ -1889,12 +1889,12 @@ var UI = class {
     this.vignette(0);
   }
   score(o = {}) {
-    const el = this.item(o.at ?? "top-left", "kg-score", `<span class="kg-lbl">${o.label ?? "Score"}</span><b>0</b>`);
-    const b = el.querySelector("b");
+    const el2 = this.item(o.at ?? "top-left", "kg-score", `<span class="kg-lbl">${o.label ?? "Score"}</span><b>0</b>`);
+    const b = el2.querySelector("b");
     let shown = -1;
     const h = {
       value: o.value ?? 0,
-      el,
+      el: el2,
       add(n) {
         h.set(h.value + n);
       },
@@ -1910,54 +1910,54 @@ var UI = class {
       }
     };
     h.set(h.value);
-    this.items.push({ kind: "score", label: o.label ?? "Score", get: () => h.value, el });
+    this.items.push({ kind: "score", label: o.label ?? "Score", get: () => h.value, el: el2 });
     return h;
   }
   text(o = {}) {
     const opt = typeof o === "string" ? { text: o } : o;
-    const el = this.item(opt.at ?? "top", "kg-text", (opt.label ? `<span class="kg-lbl">${opt.label}</span>` : "") + `<span></span>`);
-    const span = el.lastElementChild;
-    if (opt.color) el.style.color = opt.color;
-    const h = { el, set(t) {
+    const el2 = this.item(opt.at ?? "top", "kg-text", (opt.label ? `<span class="kg-lbl">${opt.label}</span>` : "") + `<span></span>`);
+    const span = el2.lastElementChild;
+    if (opt.color) el2.style.color = opt.color;
+    const h = { el: el2, set(t) {
       span.textContent = t;
     } };
     h.set(opt.text ?? "");
-    this.items.push({ kind: "text", label: opt.label, get: () => span.textContent, el });
+    this.items.push({ kind: "text", label: opt.label, get: () => span.textContent, el: el2 });
     return h;
   }
   bar(o = {}) {
-    const el = this.item(o.at ?? "top-left", "kg-bar", `<span class="kg-lbl">${o.label ?? ""}</span><div class="t"><div class="f"></div></div>`);
-    if (o.color) el.style.setProperty("--c", o.color);
-    if (o.width) el.style.setProperty("--w", o.width);
-    if (!o.label) el.firstElementChild.style.display = "none";
-    const f = el.querySelector(".f");
+    const el2 = this.item(o.at ?? "top-left", "kg-bar", `<span class="kg-lbl">${o.label ?? ""}</span><div class="t"><div class="f"></div></div>`);
+    if (o.color) el2.style.setProperty("--c", o.color);
+    if (o.width) el2.style.setProperty("--w", o.width);
+    if (!o.label) el2.firstElementChild.style.display = "none";
+    const f = el2.querySelector(".f");
     const h = {
       value: o.value ?? o.max ?? 1,
       max: o.max ?? 1,
-      el,
+      el: el2,
       set(v, max) {
         if (max !== void 0) h.max = max;
         h.value = Math.max(0, Math.min(h.max, v));
         f.style.transform = `scaleX(${h.max ? h.value / h.max : 0})`;
       },
       show(v) {
-        el.style.display = v ? "" : "none";
+        el2.style.display = v ? "" : "none";
       }
     };
     h.set(h.value);
-    this.items.push({ kind: "bar", label: o.label, get: () => `${Math.round(h.value)}/${h.max}`, el });
+    this.items.push({ kind: "bar", label: o.label, get: () => `${Math.round(h.value)}/${h.max}`, el: el2 });
     return h;
   }
   lives(n = 3, o = {}) {
-    const el = this.item(o.at ?? "top-right", "kg-lives", "");
-    if (o.color) el.style.setProperty("--c", o.color);
+    const el2 = this.item(o.at ?? "top-right", "kg-lives", "");
+    if (o.color) el2.style.setProperty("--c", o.color);
     const icon = o.icon ?? "\u2665";
     const h = {
       value: n,
-      el,
+      el: el2,
       set(v) {
         h.value = Math.max(0, v);
-        el.innerHTML = (o.label ? `<span class="kg-lbl">${o.label}</span>` : "") + icon.repeat(h.value) + `<span style="opacity:.2">${icon.repeat(Math.max(0, n - h.value))}</span>`;
+        el2.innerHTML = (o.label ? `<span class="kg-lbl">${o.label}</span>` : "") + icon.repeat(h.value) + `<span style="opacity:.2">${icon.repeat(Math.max(0, n - h.value))}</span>`;
       },
       lose(k = 1) {
         h.set(h.value - k);
@@ -1965,25 +1965,25 @@ var UI = class {
       }
     };
     h.set(n);
-    this.items.push({ kind: "lives", get: () => h.value, el });
+    this.items.push({ kind: "lives", get: () => h.value, el: el2 });
     return h;
   }
   /** A countdown (from > 0) or a stopwatch (from = 0). Calls onEnd at zero. */
   timer(o = {}) {
-    const el = this.item(o.at ?? "top", "kg-score", `<span class="kg-lbl">${o.label ?? "Time"}</span><b></b>`);
-    const b = el.querySelector("b");
+    const el2 = this.item(o.at ?? "top", "kg-score", `<span class="kg-lbl">${o.label ?? "Time"}</span><b></b>`);
+    const b = el2.querySelector("b");
     const fmt = (s) => {
       const t = Math.max(0, s);
       const m = Math.floor(t / 60), sec = Math.floor(t % 60);
       return m > 0 ? `${m}:${String(sec).padStart(2, "0")}` : t < 10 && (o.from ?? 0) > 0 ? t.toFixed(1) : String(sec);
     };
-    const h = { value: o.from ?? 0, running: true, el, set(s) {
+    const h = { value: o.from ?? 0, running: true, el: el2, set(s) {
       h.value = s;
       b.textContent = fmt(s);
     } };
     h.set(h.value);
     this.timers.push({ h, dir: (o.from ?? 0) > 0 ? -1 : 1, onEnd: o.onEnd, fmt, b });
-    this.items.push({ kind: "timer", label: o.label, get: () => +h.value.toFixed(1), el });
+    this.items.push({ kind: "timer", label: o.label, get: () => +h.value.toFixed(1), el: el2 });
     return h;
   }
   tick(dt) {
@@ -2000,26 +2000,26 @@ var UI = class {
   }
   /** Big centred words for a moment: ui.banner("WAVE 3", { sub: "incoming" }). */
   banner(title, o = {}) {
-    const el = document.createElement("div");
-    el.className = "kg-banner";
-    el.innerHTML = `<h2>${title}</h2>${o.sub ? `<p>${o.sub}</p>` : ""}`;
-    if (o.color) el.style.setProperty("--c", o.color);
-    this.layer.appendChild(el);
+    const el2 = document.createElement("div");
+    el2.className = "kg-banner";
+    el2.innerHTML = `<h2>${title}</h2>${o.sub ? `<p>${o.sub}</p>` : ""}`;
+    if (o.color) el2.style.setProperty("--c", o.color);
+    this.layer.appendChild(el2);
     const t = (o.time ?? 1.6) * 1e3;
-    setTimeout(() => el.classList.add("out"), t);
-    setTimeout(() => el.remove(), t + 450);
+    setTimeout(() => el2.classList.add("out"), t);
+    setTimeout(() => el2.remove(), t + 450);
   }
   /** Floating text at a screen position (CSS px). */
   popup(x, y, text, color = "#fff") {
     if (this.layer.childElementCount > 60) return;
-    const el = document.createElement("div");
-    el.className = "kg-pop";
-    el.textContent = text;
-    el.style.left = x + "px";
-    el.style.top = y + "px";
-    el.style.color = color;
-    this.layer.appendChild(el);
-    setTimeout(() => el.remove(), 950);
+    const el2 = document.createElement("div");
+    el2.className = "kg-pop";
+    el2.textContent = text;
+    el2.style.left = x + "px";
+    el2.style.top = y + "px";
+    el2.style.color = color;
+    this.layer.appendChild(el2);
+    setTimeout(() => el2.remove(), 950);
   }
   flash(color = "#fff", strength = 0.5) {
     const f = this.flashEl;
@@ -2170,7 +2170,7 @@ function startMusic(opts = {}) {
   let step = 0;
   let nextTime = 0;
   let playing = true;
-  const id = Math.random();
+  const id2 = Math.random();
   const timer = setInterval(() => {
     const c = ac();
     if (!c || !playing || c.state !== "running") return;
@@ -2207,7 +2207,7 @@ function startMusic(opts = {}) {
     }
   }
   const m = {
-    _id: id,
+    _id: id2,
     intensity(v) {
       inten = Math.max(0, Math.min(1, v));
       return m;
@@ -2223,7 +2223,7 @@ function startMusic(opts = {}) {
     stop() {
       playing = false;
       clearInterval(timer);
-      if (current?._id === id) current = null;
+      if (current?._id === id2) current = null;
     },
     get playing() {
       return playing;
@@ -2315,10 +2315,10 @@ var sound = {
       tone(vary(220), 110, 0.08, "square", 0.08);
     }
   },
-  explode(size = 1) {
+  explode(size2 = 1) {
     if (!throttle("explode", 40)) return;
-    const d = 0.35 + size * 0.45;
-    noise(d, 2400, 80, 0.35 + size * 0.1);
+    const d = 0.35 + size2 * 0.45;
+    noise(d, 2400, 80, 0.35 + size2 * 0.1);
     tone(vary(120), 30, d * 0.8, "sine", 0.4);
   },
   coin() {
@@ -3192,9 +3192,9 @@ var EffectComposer = class {
     this.renderer = renderer;
     this._pixelRatio = renderer.getPixelRatio();
     if (renderTarget === void 0) {
-      const size = renderer.getSize(new Vector2());
-      this._width = size.width;
-      this._height = size.height;
+      const size2 = renderer.getSize(new Vector2());
+      this._width = size2.width;
+      this._height = size2.height;
       renderTarget = new WebGLRenderTarget(this._width * this._pixelRatio, this._height * this._pixelRatio, { type: HalfFloatType });
       renderTarget.texture.name = "EffectComposer.rt1";
     } else {
@@ -3310,10 +3310,10 @@ var EffectComposer = class {
    */
   reset(renderTarget) {
     if (renderTarget === void 0) {
-      const size = this.renderer.getSize(new Vector2());
+      const size2 = this.renderer.getSize(new Vector2());
       this._pixelRatio = this.renderer.getPixelRatio();
-      this._width = size.width;
-      this._height = size.height;
+      this._width = size2.width;
+      this._height = size2.height;
       renderTarget = this.renderTarget1.clone();
       renderTarget.setSize(this._width * this._pixelRatio, this._height * this._pixelRatio);
     }
@@ -4729,7 +4729,7 @@ var Particles = class {
     this.points = new THREE2.Points(this.geo, m);
     this.points.frustumCulled = false;
   }
-  add(x, y, z, vx, vy, vz, life, size, c, g2, fade) {
+  add(x, y, z, vx, vy, vz, life, size2, c, g2, fade) {
     let i = this.n;
     if (i >= PMAX) i = Math.floor(Math.random() * PMAX);
     else this.n++;
@@ -4737,7 +4737,7 @@ var Particles = class {
     this.vel.set([vx, vy, vz], i * 3);
     this.rgb.set([c.r, c.g, c.b], i * 3);
     this.life[i] = this.max[i] = life;
-    this.base[i] = size;
+    this.base[i] = size2;
     this.grav[i] = g2;
     this.fade[i] = fade ? 1 : 0;
   }
@@ -4790,7 +4790,7 @@ var Particles = class {
     this.geo.setDrawRange(0, 0);
   }
 };
-function gridFloor(size, color, base, radius) {
+function gridFloor(size2, color, base, radius) {
   const m = new THREE2.ShaderMaterial({
     uniforms: { uC: { value: new THREE2.Color(color) }, uB: { value: new THREE2.Color(base) }, uT: { value: 0 }, uR: { value: radius }, uPulse: { value: 0 }, uFog: { value: new THREE2.Color("#000") }, uFogD: { value: 0 } },
     vertexShader: `varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
@@ -4810,7 +4810,7 @@ function gridFloor(size, color, base, radius) {
       }`,
     extensions: { derivatives: true }
   });
-  const plane = new THREE2.Mesh(new THREE2.PlaneGeometry(size, size, 1, 1), m);
+  const plane = new THREE2.Mesh(new THREE2.PlaneGeometry(size2, size2, 1, 1), m);
   plane.rotation.x = -Math.PI / 2;
   plane.receiveShadow = false;
   return plane;
@@ -4866,9 +4866,9 @@ var Render3D = class {
     sc.far = 120;
     if (!custom) this.scene.add(hemi, this.sun, this.sun.target);
     const b = g2.bounds;
-    const size = b.kind === "circle" ? b.r * 6 : Math.max(b.x1 - b.x0, b.y1 - b.y0) * 3;
+    const size2 = b.kind === "circle" ? b.r * 6 : Math.max(b.x1 - b.x0, b.y1 - b.y0) * 3;
     if (g2.opts.floor !== false && p.floor && !custom) {
-      this.floor = gridFloor(Math.max(200, size), p.grid, p.floor, b.kind === "circle" ? b.r : 0);
+      this.floor = gridFloor(Math.max(200, size2), p.grid, p.floor, b.kind === "circle" ? b.r : 0);
       const u = this.floor.material.uniforms;
       u.uFog.value = new THREE2.Color(p.fog);
       u.uFogD.value = p.fogDensity;
@@ -5506,7 +5506,7 @@ var Render3D = class {
 };
 
 // src/game.ts
-var VERSION = "0.6.0";
+var VERSION = "0.7.0";
 var STEP = 1 / 60;
 var Game = class {
   opts;
@@ -6028,6 +6028,54 @@ var media = {
 };
 
 // src/ads.ts
+var PLACEMENTS = {
+  board: "Boards standing beside the track or the road",
+  wall: "Along the walls and barriers of a circuit",
+  billboard: "Billboards on posts",
+  building: "On the sides and roofs of buildings",
+  bridge: "Bridges and gantries over the track",
+  stand: "Grandstands: the front of the roof",
+  pit: "The pit lane",
+  podium: "The wall behind the podium",
+  screen: "On screen: with the results and the standings",
+  "car.wing": "Cars: across the rear wing",
+  "car.sidepod": "Cars: on both sidepods",
+  "car.nose": "Cars: the nose and the front wing",
+  tyre: "The sidewalls of every tyre (one supplier at a time)",
+  helmet: "Drivers' helmets",
+  vehicle: "Vans, buses and trucks in traffic",
+  team: "A whole team: its name and its colours, on the cars, the garage and the timing screens"
+};
+var AFRICA = { "east-africa": "KE UG TZ RW BI ET SO SS DJ ER", "west-africa": "NG GH SN CI ML BF NE TG BJ GM GN GW LR SL CV MR", "north-africa": "EG MA DZ TN LY SD", "southern-africa": "ZA NA BW ZW ZM MW MZ LS SZ AO MG MU SC", "central-africa": "CD CG CM GA TD CF GQ ST" };
+var SOUTH = "BR AR CL CO PE VE EC BO PY UY GY SR";
+var REGIONS = Object.fromEntries(Object.entries({
+  ...AFRICA,
+  africa: Object.values(AFRICA).join(" "),
+  "middle-east": "AE SA QA BH KW OM IL JO LB IQ IR TR YE SY PS",
+  europe: "GB IE FR DE ES PT IT NL BE LU CH AT SE NO DK FI IS PL CZ SK HU RO BG GR HR SI RS BA ME MK AL EE LV LT UA BY MD RU MT CY MC",
+  asia: "IN PK BD LK NP CN JP KR TW HK MO SG MY ID TH VN PH KH LA MM MN KZ UZ KG TJ TM AZ GE AM BN",
+  "north-america": "US CA MX",
+  "south-america": SOUTH,
+  "latin-america": SOUTH + " MX CR PA GT HN SV NI CU DO PR JM TT HT",
+  oceania: "AU NZ FJ PG"
+}).map(([k, v]) => [k, v.split(" ")]));
+var ZONES = "Africa/Nairobi KE Africa/Kampala UG Africa/Dar_es_Salaam TZ Africa/Kigali RW Africa/Bujumbura BI Africa/Addis_Ababa ET Africa/Mogadishu SO Africa/Juba SS Africa/Djibouti DJ Africa/Asmara ER Africa/Lagos NG Africa/Accra GH Africa/Dakar SN Africa/Abidjan CI Africa/Bamako ML Africa/Ouagadougou BF Africa/Niamey NE Africa/Lome TG Africa/Porto-Novo BJ Africa/Banjul GM Africa/Conakry GN Africa/Monrovia LR Africa/Freetown SL Africa/Nouakchott MR Africa/Cairo EG Africa/Casablanca MA Africa/Algiers DZ Africa/Tunis TN Africa/Tripoli LY Africa/Khartoum SD Africa/Johannesburg ZA Africa/Windhoek NA Africa/Gaborone BW Africa/Harare ZW Africa/Lusaka ZM Africa/Blantyre MW Africa/Maputo MZ Africa/Maseru LS Africa/Mbabane SZ Africa/Luanda AO Indian/Antananarivo MG Indian/Mauritius MU Africa/Kinshasa CD Africa/Lubumbashi CD Africa/Brazzaville CG Africa/Douala CM Africa/Libreville GA Africa/Ndjamena TD Africa/Bangui CF Asia/Dubai AE Asia/Riyadh SA Asia/Qatar QA Asia/Bahrain BH Asia/Kuwait KW Asia/Muscat OM Asia/Jerusalem IL Asia/Amman JO Asia/Beirut LB Asia/Baghdad IQ Asia/Tehran IR Europe/Istanbul TR Europe/London GB Europe/Dublin IE Europe/Paris FR Europe/Berlin DE Europe/Madrid ES Europe/Lisbon PT Europe/Rome IT Europe/Amsterdam NL Europe/Brussels BE Europe/Luxembourg LU Europe/Zurich CH Europe/Vienna AT Europe/Stockholm SE Europe/Oslo NO Europe/Copenhagen DK Europe/Helsinki FI Atlantic/Reykjavik IS Europe/Warsaw PL Europe/Prague CZ Europe/Bratislava SK Europe/Budapest HU Europe/Bucharest RO Europe/Sofia BG Europe/Athens GR Europe/Zagreb HR Europe/Ljubljana SI Europe/Belgrade RS Europe/Sarajevo BA Europe/Tallinn EE Europe/Riga LV Europe/Vilnius LT Europe/Kyiv UA Europe/Kiev UA Europe/Minsk BY Europe/Chisinau MD Europe/Moscow RU Europe/Malta MT Asia/Nicosia CY Europe/Monaco MC Asia/Kolkata IN Asia/Calcutta IN Asia/Karachi PK Asia/Dhaka BD Asia/Colombo LK Asia/Kathmandu NP Asia/Shanghai CN Asia/Tokyo JP Asia/Seoul KR Asia/Taipei TW Asia/Hong_Kong HK Asia/Singapore SG Asia/Kuala_Lumpur MY Asia/Jakarta ID Asia/Bangkok TH Asia/Ho_Chi_Minh VN Asia/Saigon VN Asia/Manila PH Asia/Phnom_Penh KH Asia/Yangon MM Asia/Ulaanbaatar MN Asia/Almaty KZ Asia/Tashkent UZ Asia/Baku AZ Asia/Tbilisi GE Asia/Yerevan AM America/New_York US America/Chicago US America/Denver US America/Phoenix US America/Los_Angeles US America/Anchorage US Pacific/Honolulu US America/Detroit US America/Toronto CA America/Vancouver CA America/Edmonton CA America/Winnipeg CA America/Halifax CA America/Montreal CA America/Mexico_City MX America/Monterrey MX America/Tijuana MX America/Sao_Paulo BR America/Manaus BR America/Bahia BR America/Fortaleza BR America/Argentina/Buenos_Aires AR America/Buenos_Aires AR America/Santiago CL America/Bogota CO America/Lima PE America/Caracas VE America/Guayaquil EC America/La_Paz BO America/Asuncion PY America/Montevideo UY America/Costa_Rica CR America/Panama PA America/Guatemala GT America/Havana CU America/Santo_Domingo DO America/Puerto_Rico PR America/Jamaica JM America/Port_of_Spain TT Australia/Sydney AU Australia/Melbourne AU Australia/Brisbane AU Australia/Perth AU Australia/Adelaide AU Australia/Darwin AU Australia/Hobart AU Pacific/Auckland NZ Pacific/Fiji FJ Pacific/Port_Moresby PG";
+var ZONE_COUNTRY = (() => {
+  const p = ZONES.split(" "), o = {};
+  for (let i = 0; i + 1 < p.length; i += 2) o[p[i]] = p[i + 1];
+  return o;
+})();
+function audienceFrom(zone, languages = []) {
+  const language = (languages[0] ?? "").toLowerCase() || void 0;
+  let country = ZONE_COUNTRY[zone];
+  const part = zone.split("/")[0], continent = { Africa: "africa", Europe: "europe", Asia: "asia", Australia: "oceania", Pacific: "oceania" }[part];
+  if (!country) {
+    const m = /-([a-z]{2})$/.exec(language ?? ""), cand = m ? m[1].toUpperCase() : "";
+    if (cand && (!zone || zone === "UTC" || (continent ? REGIONS[continent]?.includes(cand) : part === "America" && [...REGIONS["north-america"], ...REGIONS["latin-america"]].includes(cand)))) country = cand;
+  }
+  const regions = country ? Object.keys(REGIONS).filter((r) => REGIONS[r].includes(country)) : continent ? [continent] : [];
+  return { country, regions, language, zone };
+}
 var HOUSE_MARK = "data:image/png;base64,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";
 var HOUSE = [
   { brand: "Datavera.io", short: "DATAVERA", tagline: "Data, made visible", bg: "#F7F5F2", fg: "#1b1b1f", accent: "#ED7D31", mark: HOUSE_MARK, url: "https://datavera.io" },
@@ -6044,7 +6092,9 @@ function validate(m) {
     errors.push(e);
   };
   if (!m || typeof m !== "object") return { ok: false, errors: ["not an object"], manifest: null };
-  if (m.v !== 1) say("v must be 1");
+  if (m.v !== 1 && m.v !== 2) say("v must be 1 or 2");
+  const PLACE = /^[a-z][a-z0-9]*(\.[a-z0-9]+)?$/, WORD = /^[a-z0-9][a-z0-9\-]{0,39}$/, REGION = /^([A-Z]{2}|[a-z][a-z\-]{2,29})$/;
+  const words = (v, re, max) => Array.isArray(v) && v.length > 0 && v.length <= max && v.every((x) => typeof x === "string" && re.test(x));
   const creative = (c, where) => {
     if (!c || !str(c.brand, 40)) {
       say(`${where}: brand is required (at most 40 characters)`);
@@ -6100,7 +6150,62 @@ function validate(m) {
         return;
       }
       const list = c.creatives.map((x, k) => creative(x, `${where}, creative ${k + 1}`)).filter(Boolean);
-      if (list.length) campaigns.push({ id: c.id, advertiser: str(c.advertiser, 60) ? c.advertiser : void 0, share: c.share, from: c.from, until: c.until, games: c.games, creatives: list.map((x) => ({ ...x, campaign: c.id })) });
+      const more = {};
+      for (const k of ["placements", "exclusive"]) if (c[k] !== void 0) {
+        if (words(c[k], PLACE, 24)) more[k] = c[k];
+        else say(`${where}: ${k} is a list of placements such as "board" or "car.wing"`);
+      }
+      if (c.shares !== void 0) {
+        if (c.shares && typeof c.shares === "object" && !Array.isArray(c.shares) && Object.entries(c.shares).every(([k, v]) => PLACE.test(k) && typeof v === "number" && v > 0 && v <= 100)) more.shares = { ...c.shares };
+        else say(`${where}: shares gives a percentage (above 0, up to 100) for a placement: { "board": 30 }`);
+      }
+      if (c.category !== void 0) {
+        if (typeof c.category === "string" && WORD.test(c.category)) more.category = c.category;
+        else say(`${where}: category is one word in lower case, such as "bank"`);
+      }
+      if (c.excludes !== void 0) {
+        if (words(c.excludes, WORD, 16)) more.excludes = c.excludes;
+        else say(`${where}: excludes is a list of categories`);
+      }
+      if (c.priority !== void 0) {
+        if (typeof c.priority === "number" && Math.abs(c.priority) <= 1e3) more.priority = c.priority;
+        else say(`${where}: priority is a number`);
+      }
+      if (c.target !== void 0) {
+        const t = c.target, out = {};
+        if (!t || typeof t !== "object" || Array.isArray(t)) say(`${where}: target is an object`);
+        else {
+          for (const k of ["regions", "notRegions"]) if (t[k] !== void 0) {
+            if (!words(t[k], REGION, 80)) say(`${where}: target.${k} lists countries ("KE") and regions ("east-africa")`);
+            else {
+              const bad = t[k].filter((r) => !/^[A-Z]{2}$/.test(r) && !REGIONS[r]);
+              if (bad.length) say(`${where}: target.${k}: unknown region ${bad.join(", ")} (known: ${Object.keys(REGIONS).join(", ")})`);
+              else out[k] = t[k];
+            }
+          }
+          if (t.languages !== void 0) {
+            if (words(t.languages, /^[a-z]{2,3}(-[a-z0-9]{2,8})?$/, 40)) out.languages = t.languages;
+            else say(`${where}: target.languages lists languages such as "en" or "pt-br"`);
+          }
+          for (const k of ["scenes", "platforms"]) if (t[k] !== void 0) {
+            if (words(t[k], WORD, 60)) out[k] = t[k];
+            else say(`${where}: target.${k} is a list of names in lower case`);
+          }
+          if (t.hours !== void 0) {
+            if (Array.isArray(t.hours) && t.hours.length === 2 && t.hours.every((h) => Number.isInteger(h) && h >= 0 && h <= 24)) out.hours = [t.hours[0], t.hours[1]];
+            else say(`${where}: target.hours is [from, until] in hours of the day, such as [18, 23]`);
+          }
+          if (Object.keys(out).length) more.target = out;
+        }
+      }
+      if (c.team !== void 0) {
+        const t = c.team;
+        if (!t || !str(t.name, 28) || !Array.isArray(t.livery) || t.livery.length !== 3 || !t.livery.every((x) => HEX.test(x))) say(`${where}: team needs a name (at most 28 characters) and livery: three colours like #1a2b3c`);
+        else if (t.id !== void 0 && !(typeof t.id === "string" && WORD.test(t.id))) say(`${where}: team.id is the game's name for a team, in lower case`);
+        else if (t.short !== void 0 && !str(t.short, 12)) say(`${where}: team.short is at most 12 characters`);
+        else more.team = { id: t.id, name: t.name, short: t.short, livery: [t.livery[0], t.livery[1], t.livery[2]] };
+      }
+      if (list.length) campaigns.push({ id: c.id, advertiser: str(c.advertiser, 60) ? c.advertiser : void 0, share: c.share, from: c.from, until: c.until, games: c.games, ...more, creatives: list.map((x) => ({ ...x, campaign: c.id })) });
     });
   }
   let house;
@@ -6111,14 +6216,96 @@ function validate(m) {
       if (list.length) house = { creatives: list };
     }
   }
-  const manifest = { v: 1, updated: str(m.updated, 40) ? m.updated : void 0, ttlDays: typeof m.ttlDays === "number" && m.ttlDays > 0 ? Math.min(m.ttlDays, 365) : void 0, campaigns, house };
+  const manifest = { v: m.v === 2 ? 2 : 1, updated: str(m.updated, 40) ? m.updated : void 0, ttlDays: typeof m.ttlDays === "number" && m.ttlDays > 0 ? Math.min(m.ttlDays, 365) : void 0, campaigns, house };
   return { ok: errors.length === 0, errors, manifest: errors.length ? null : manifest };
 }
-function active(m, game2, now = Date.now()) {
+var covers = (list, p) => list.some((x) => x === p || x === "*" || p.startsWith(x + "."));
+function matches(t, a) {
+  if (!t) return true;
+  const here = [a.country, ...a.regions ?? []].filter(Boolean);
+  if (t.regions?.length && !t.regions.some((r) => here.includes(r))) return false;
+  if (t.notRegions?.some((r) => here.includes(r))) return false;
+  if (t.languages?.length && !(a.language && t.languages.some((l) => a.language === l || a.language.startsWith(l + "-")))) return false;
+  if (t.scenes?.length && !(a.scene && t.scenes.includes(a.scene))) return false;
+  if (t.platforms?.length && !(a.platform && t.platforms.includes(a.platform))) return false;
+  if (t.hours) {
+    if (a.hour == null) return false;
+    const [f, u] = t.hours, h = a.hour;
+    if (f <= u ? !(h >= f && h < u) : !(h >= f || h < u)) return false;
+  }
+  return true;
+}
+function eligible(m, a) {
   if (!m) return [];
-  const list = m.campaigns.filter((c) => (!c.from || Date.parse(c.from) <= now) && (!c.until || Date.parse(c.until) + 86399e3 >= now) && (!c.games || !c.games.length || c.games.includes(game2)));
+  const now = a.now ?? Date.now();
+  return m.campaigns.filter((c) => (!c.from || Date.parse(c.from) <= now) && (!c.until || Date.parse(c.until) + 86399e3 >= now) && (!c.games || !c.games.length || c.games.includes(a.game)) && matches(c.target, a));
+}
+var ranked = (list) => list.map((c, i) => [c, i]).sort((x, y) => (y[0].priority ?? 0) - (x[0].priority ?? 0) || (y[0].target ? 1 : 0) - (x[0].target ? 1 : 0) || x[1] - y[1]).map((x) => x[0]);
+function lineup(m, a, placement) {
+  let list = ranked(eligible(m, a).filter((c) => c.placements ? covers(c.placements, placement) : placement !== "team"));
+  const parent2 = placement.split(".")[0], shareOf = (c, d = c.share) => c.shares?.[placement] ?? c.shares?.[parent2] ?? d;
+  const sole = list.find((c) => c.exclusive && covers(c.exclusive, placement));
+  if (sole) return [{ ...sole, share: shareOf(sole, 100) }];
+  const kept = [];
+  for (const c of list) if (!kept.some((k) => c.category && k.excludes?.includes(c.category) || k.category && c.excludes?.includes(k.category))) kept.push(c);
+  list = kept.map((c) => ({ ...c, share: shareOf(c) }));
+  const sum = list.reduce((s, c) => s + c.share, 0);
+  return sum > 100 ? list.map((c) => ({ ...c, share: c.share * 100 / sum })) : list;
+}
+function active(m, game2, now = Date.now()) {
+  const list = eligible(m, { game: game2, now }).filter((c) => !c.placements || c.placements.some((p) => p !== "team"));
   const sum = list.reduce((a, c) => a + c.share, 0);
   return sum > 100 ? list.map((c) => ({ ...c, share: c.share * 100 / sum })) : list;
+}
+function teamsFor(m, a, ids) {
+  const out = {}, list = ranked(eligible(m, a).filter((c) => c.team));
+  const give = (id2, c) => {
+    out[id2] = { ...c.team, id: id2, campaign: c.id, creative: c.creatives[0] };
+  };
+  const rest = [];
+  for (const c of list) {
+    const id2 = c.team.id;
+    if (id2 && ids.includes(id2)) {
+      if (!out[id2]) give(id2, c);
+    } else if (!id2) rest.push(c);
+  }
+  for (const c of rest) {
+    const id2 = ids.find((x) => !out[x]);
+    if (id2) give(id2, c);
+  }
+  return out;
+}
+function conflicts(m) {
+  const out = [], cs = m.campaigns;
+  const span = (c) => [c.from ? Date.parse(c.from) : -Infinity, c.until ? Date.parse(c.until) + 86399e3 : Infinity];
+  const meet = (x, y) => {
+    const [a0, a1] = span(x), [b0, b1] = span(y);
+    if (a0 > b1 || b0 > a1) return false;
+    if (x.games?.length && y.games?.length && !x.games.some((g2) => y.games.includes(g2))) return false;
+    const rx = x.target?.regions, ry = y.target?.regions;
+    if (rx?.length && ry?.length && !rx.some((r) => ry.includes(r)) && !rx.some((r) => ry.some((q) => REGIONS[q]?.includes(r) || REGIONS[r]?.includes(q)))) return false;
+    return true;
+  };
+  const runsOn = (c, p) => c.placements ? covers(c.placements, p) : p !== "team";
+  for (const c of cs) for (const p of [...c.placements ?? [], ...c.exclusive ?? [], ...Object.keys(c.shares ?? {})]) if (!PLACEMENTS[p] && !Object.keys(PLACEMENTS).some((k) => k.startsWith(p + "."))) out.push(`${c.id}: "${p}" is not a placement the engine knows (a game may still have it)`);
+  for (const c of cs) for (const p of c.exclusive ?? []) if (c.placements && !covers(c.placements, p) && !c.placements.some((q) => q.startsWith(p + "."))) out.push(`${c.id}: exclusive on "${p}" but it does not run there`);
+  for (let i = 0; i < cs.length; i++) for (let j = i + 1; j < cs.length; j++) {
+    const x = cs[i], y = cs[j];
+    if (!meet(x, y)) continue;
+    for (const p of x.exclusive ?? []) if ((y.exclusive ?? []).some((q) => q === p || q.startsWith(p + ".") || p.startsWith(q + "."))) out.push(`${x.id} and ${y.id} both want "${p}" to themselves: ${ranked([x, y])[0].id} will have it`);
+    if (x.team && y.team && x.team.id && x.team.id === y.team.id) out.push(`${x.id} and ${y.id} both ask for the team "${x.team.id}": ${ranked([x, y])[0].id} will have it`);
+    if (x.category && y.excludes?.includes(x.category) || y.category && x.excludes?.includes(y.category)) out.push(`${x.id} and ${y.id} will not share a placement (categories): where both would run, only ${ranked([x, y])[0].id} is shown`);
+  }
+  for (const p of Object.keys(PLACEMENTS)) if (p !== "team") {
+    const on = cs.filter((c) => runsOn(c, p)), parent2 = p.split(".")[0];
+    let worst = 0;
+    for (const c of on) {
+      const sum = on.filter((d) => d === c || meet(c, d)).reduce((s, d) => s + (d.shares?.[p] ?? d.shares?.[parent2] ?? d.share), 0);
+      worst = Math.max(worst, sum);
+    }
+    if (worst > 100.001) out.push(`"${p}": the shares can come to ${Math.round(worst)}% at once; they will be scaled down together to fit`);
+  }
+  return [...new Set(out)];
 }
 function allocate(n, campaigns, house, rotate = 0) {
   if (n <= 0) return [];
@@ -6176,7 +6363,14 @@ var state = {
   since: Date.now(),
   poll: 0,
   timer: 0,
-  started: false
+  started: false,
+  // who is looking, as far as the device itself can tell (never sent): see audienceFrom
+  local: true,
+  scene: "",
+  platform: "",
+  where: null,
+  stock: [],
+  cachedAt: 0
 };
 var g = globalThis;
 var hash = (s) => {
@@ -6187,21 +6381,123 @@ var hash = (s) => {
   }
   return h >>> 0;
 };
-var houseNow = () => state.manifest?.house?.creatives?.length ? state.manifest.house.creatives.map((c) => ({ ...c, campaign: "house" })) : state.house.map((c) => ({ ...c, campaign: "house" }));
-var src = (p) => /^data:|^blob:|^https?:/.test(p) ? p : state.base + p;
-function loadImage(path) {
-  if (state.images.has(path) || typeof Image === "undefined") return Promise.resolve();
-  return new Promise((done) => {
+function audience() {
+  if (!state.where) {
+    let zone = "";
+    try {
+      zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+    } catch {
+    }
+    const nav = typeof navigator !== "undefined" ? navigator : null;
+    state.where = audienceFrom(zone, nav ? [...nav.languages ?? [], nav.language].filter(Boolean) : []);
+  }
+  if (!state.platform) state.platform = g.kimi?.ads?.get ? "kimilm" : g.kimiDesktop ? "desktop" : "web";
+  const a = { game: state.game, scene: state.scene || void 0, platform: state.platform };
+  if (state.local) {
+    a.country = state.where.country;
+    a.regions = state.where.regions;
+    a.language = state.where.language;
+    a.hour = (/* @__PURE__ */ new Date()).getHours();
+  }
+  return a;
+}
+var ALIAS = { boards: "board", billboards: "billboard", cars: "car.wing", vans: "vehicle", podium: "podium", helmets: "helmet", tyres: "tyre" };
+var store = {
+  db: null,
+  open() {
+    if (store.db) return Promise.resolve(store.db);
+    return new Promise((done) => {
+      try {
+        const idb = g.indexedDB;
+        if (!idb) return done(null);
+        const rq = idb.open("kimi-game-ads", 1);
+        rq.onupgradeneeded = () => {
+          rq.result.createObjectStore("pictures");
+        };
+        rq.onsuccess = () => {
+          store.db = rq.result;
+          done(store.db);
+        };
+        rq.onerror = () => done(null);
+        rq.onblocked = () => done(null);
+        setTimeout(() => done(store.db), 2500);
+      } catch {
+        done(null);
+      }
+    });
+  },
+  async run(mode, fn) {
+    const db = await store.open();
+    if (!db) return null;
+    return new Promise((done) => {
+      try {
+        const rq = fn(db.transaction("pictures", mode).objectStore("pictures"));
+        rq.onsuccess = () => done(rq.result);
+        rq.onerror = () => done(null);
+      } catch {
+        done(null);
+      }
+    });
+  },
+  get: (k) => store.run("readonly", (s) => s.get(k)),
+  put: (k, v) => store.run("readwrite", (s) => s.put(v, k)),
+  keys: () => store.run("readonly", (s) => s.getAllKeys()),
+  del: (k) => store.run("readwrite", (s) => s.delete(k))
+};
+var asDataUrl = (blob) => new Promise((done) => {
+  try {
+    const r = new FileReader();
+    r.onload = () => done(String(r.result));
+    r.onerror = () => done("");
+    r.readAsDataURL(blob);
+  } catch {
+    done("");
+  }
+});
+var show = (url) => new Promise((done) => {
+  try {
     const im = new Image();
     im.crossOrigin = "anonymous";
-    im.onload = () => {
-      state.images.set(path, im);
-      done();
-    };
-    im.onerror = () => done();
-    im.src = src(path);
-    setTimeout(done, 8e3);
-  });
+    im.onload = () => done(im);
+    im.onerror = () => done(null);
+    im.src = url;
+    setTimeout(() => done(null), 8e3);
+  } catch {
+    done(null);
+  }
+});
+var houseNow = () => state.manifest?.house?.creatives?.length ? state.manifest.house.creatives.map((c) => ({ ...c, campaign: "house" })) : state.house.map((c) => ({ ...c, campaign: "house" }));
+var src = (p) => /^data:|^blob:|^https?:/.test(p) ? p : state.base + p;
+async function loadImage(path) {
+  if (state.images.has(path) || typeof Image === "undefined") return;
+  if (/^data:|^blob:/.test(path)) {
+    const im2 = await show(path);
+    if (im2) state.images.set(path, im2);
+    return;
+  }
+  const key = src(path);
+  let url = "";
+  if (typeof fetch !== "undefined" && state.online && !(typeof navigator !== "undefined" && navigator.onLine === false)) {
+    try {
+      const res = await Promise.race([fetch(key, { credentials: "omit" }), new Promise((r) => setTimeout(() => r(null), 8e3))]);
+      if (res && res.ok) {
+        const blob = await res.blob();
+        if (blob.size <= 2e6 && /^image\//.test(blob.type || "image/png")) {
+          url = await asDataUrl(blob);
+          if (url) store.put(key, url);
+        }
+      }
+    } catch {
+    }
+  }
+  if (!url) url = await store.get(key) ?? "";
+  const im = url ? await show(url) : state.online ? await show(key) : null;
+  if (im) state.images.set(path, im);
+}
+async function prune(m) {
+  const want = /* @__PURE__ */ new Set();
+  for (const c of [...m.campaigns.flatMap((x) => x.creatives), ...m.house?.creatives ?? []]) for (const k of ["mark", "board", "billboard", "square", "image"]) if (c[k] && !/^data:|^blob:/.test(c[k])) want.add(src(c[k]));
+  for (const k of await store.keys() ?? []) if (!want.has(k)) store.del(k);
 }
 async function preload(list) {
   const paths = /* @__PURE__ */ new Set();
@@ -6265,22 +6561,20 @@ async function accept(text, sig, via, images) {
   }
   if (images) {
     for (const [k, url] of Object.entries(images)) if (/^data:image\//.test(url)) {
-      await new Promise((done) => {
-        const im = new Image();
-        im.onload = () => {
-          state.images.set(k, im);
-          done();
-        };
-        im.onerror = () => done();
-        im.src = url;
-      });
+      const im = await show(url);
+      if (im) {
+        state.images.set(k, im);
+        if (url.length < 28e5) store.put(src(k), url);
+      }
     }
   }
   state.manifest = v.manifest;
   state.source = via;
   state.error = "";
   state.updated = v.manifest.updated ?? "";
-  await preload([...active(v.manifest, state.game).flatMap((c) => c.creatives), ...houseNow()]);
+  const mine = eligible(v.manifest, { ...audience(), hour: void 0, scene: void 0 }).concat(v.manifest.campaigns.filter((c) => c.target?.hours || c.target?.scenes));
+  await preload([...new Set(mine)].flatMap((c) => c.creatives).concat(houseNow()));
+  if (via !== "cache") prune(v.manifest);
   return true;
 }
 async function refresh() {
@@ -6288,12 +6582,13 @@ async function refresh() {
   const r = await fetchManifest();
   if (!r) return;
   if (await accept(r.text, r.sig, r.via, r.images)) {
-    save("ads:" + state.game, { text: r.text, sig: r.sig ?? null, at: Date.now(), base: state.base });
+    state.cachedAt = Date.now();
+    save("ads:" + state.game, { text: r.text, sig: r.sig ?? null, at: state.cachedAt, base: state.base });
     changed();
   }
 }
-function fit(c, text, weight, size, maxW) {
-  let s = size;
+function fit(c, text, weight, size2, maxW) {
+  let s = size2;
   c.font = `${weight} ${s}px system-ui, "Segoe UI", Arial, sans-serif`;
   const m = c.measureText(text).width;
   if (m > maxW) {
@@ -6337,7 +6632,7 @@ function drawCreative(c, cr, x, y, w, h) {
     const tag = shape === "billboard" && !!cr.tagline, pad = h * 0.14, ms = mark ? tag ? h * 0.42 : h - pad * 2 : 0;
     c.font = `900 ${h * (tag ? 0.34 : 0.56)}px system-ui, "Segoe UI", Arial, sans-serif`;
     const avail = w - pad * 2 - (mark ? ms + pad : 0);
-    const size = fit(c, cr.brand, 900, h * (tag ? 0.34 : 0.56), avail), tw = c.measureText(cr.brand).width;
+    const size2 = fit(c, cr.brand, 900, h * (tag ? 0.34 : 0.56), avail), tw = c.measureText(cr.brand).width;
     const total = tw + (mark ? ms + pad : 0), x0 = x + (w - total) / 2;
     if (mark) c.drawImage(mark, x0, tag ? y + h * 0.4 - ms / 2 : y + pad, ms, ms);
     c.textAlign = "left";
@@ -6352,14 +6647,21 @@ function drawCreative(c, cr, x, y, w, h) {
       c.fillStyle = acc;
       c.fillRect(x, y + h - Math.max(2, h * 0.07), w, Math.max(2, h * 0.07));
     }
-    void size;
+    void size2;
   }
   c.restore();
 }
 var ads = {
   HOUSE,
+  PLACEMENTS,
+  REGIONS,
   validate,
   active,
+  eligible,
+  lineup,
+  teamsFor,
+  conflicts,
+  audienceFrom,
   allocate,
   shares,
   verify,
@@ -6372,9 +6674,31 @@ var ads = {
     if (o.house) state.house = o.house;
     if (o.online !== void 0) state.online = o.online;
     if (o.refreshMinutes) state.refresh = Math.max(5, o.refreshMinutes);
+    if (o.local !== void 0) state.local = o.local;
+    if (o.platform) state.platform = o.platform;
     state.base = state.url.replace(/[^/]*$/, "");
     return ads;
   },
+  /** The kinds of ad space this game has (shown by status(), and by the operator's tool for the games it knows). */
+  inventory(list) {
+    if (list) state.stock = list.map((x) => ({ ...x }));
+    return state.stock.map((x) => ({ ...x, name: PLACEMENTS[x.placement] ?? x.placement }));
+  },
+  /** Where the player is inside the game (a circuit, a district): campaigns can ask for it. The adverts are drawn again if it changes who is shown. */
+  scene(name) {
+    if (name === state.scene) return;
+    const before = JSON.stringify(ads.status().campaigns);
+    state.scene = name;
+    if (JSON.stringify(ads.status().campaigns) !== before) changed();
+  },
+  /** Adverts for the region and language of this device (on), or the same for everybody (off). Nothing is sent either way. */
+  setLocal(on) {
+    if (state.local === on) return;
+    state.local = on;
+    changed();
+  },
+  /** What the device takes itself to be, for the settings screen: { country, regions, language, hour, scene, platform }. */
+  audience,
   /** Load the house brands, then the last manifest seen, then (in the background) the current one. */
   async start() {
     if (!state.base) ads.configure({});
@@ -6383,12 +6707,15 @@ var ads = {
       state.started = true;
       const saved = await load("ads:" + state.game, null);
       if (saved?.text && state.online) {
-        let ttl = 30;
+        let ttl = 0;
         try {
-          ttl = JSON.parse(saved.text).ttlDays ?? 30;
+          ttl = JSON.parse(saved.text).ttlDays ?? 0;
         } catch {
         }
-        if (Date.now() - (saved.at ?? 0) < ttl * 864e5) await accept(saved.text, saved.sig ?? void 0, "cache");
+        if (saved.base) state.base = saved.base;
+        if (!ttl || Date.now() - (saved.at ?? 0) < ttl * 864e5) {
+          if (await accept(saved.text, saved.sig ?? void 0, "cache")) state.cachedAt = saved.at ?? 0;
+        }
       }
       const c = await load("ads:counts:" + state.game, null);
       if (c?.counts) {
@@ -6410,9 +6737,16 @@ var ads = {
       changed();
     } else if (state.started) refresh();
   },
-  /** n adverts for n places, in order. Give each kind of place its own group name so they do not all start alike. */
-  plan(n, group = "") {
-    return allocate(n, active(state.manifest, state.game), houseNow(), group ? hash(group) % Math.max(1, n) : 0);
+  /**
+   * n adverts for n places, in order. group: a name for this set of places, so that sets do not all start alike.
+   * placement: the kind of ad space (see PLACEMENTS); the campaigns that run there share it.
+   */
+  plan(n, group = "", placement = ALIAS[group] ?? "board") {
+    return allocate(n, lineup(state.manifest, audience(), placement), houseNow(), group ? hash(group) % Math.max(1, n) : 0);
+  },
+  /** Teams taken over by advertisers: { [team id]: { name, short, livery, creative, campaign } }. ids: the teams that can be taken, the first to go first. */
+  teams(ids) {
+    return teamsFor(state.manifest, audience(), ids);
   },
   /**
    * A canvas holding `rows` adverts stacked top to bottom, kept up to date. Make a texture of `canvas`;
@@ -6422,12 +6756,36 @@ var ads = {
     const w = o.w ?? 512, rh = o.rh ?? 64, canvas = document.createElement("canvas");
     canvas.width = w;
     canvas.height = rh * rows;
-    const a = { canvas, creatives: [], rows, row: (i) => [1 - (i % rows + 1) / rows, 1 - i % rows / rows], redraw() {
-      a.creatives = ads.plan(rows, o.group ?? "atlas");
-      const c = canvas.getContext("2d");
-      a.creatives.forEach((cr, i) => drawCreative(c, cr, 0, i * rh, w, rh));
-      a.onRedraw?.();
-    } };
+    const group = o.group ?? "atlas", parts = [];
+    let at = 0;
+    for (const [pl, n] of o.parts ?? [[o.placement ?? ALIAS[group] ?? "board", rows]]) {
+      const k = Math.max(0, Math.min(n, rows - at));
+      if (k) parts.push([pl, at, k]);
+      at += k;
+    }
+    if (at < rows) parts.push([parts[parts.length - 1]?.[0] ?? "board", at, rows - at]);
+    const used = parts.map(() => 0);
+    const a = {
+      canvas,
+      creatives: [],
+      rows,
+      row: (i) => [1 - (i % rows + 1) / rows, 1 - i % rows / rows],
+      next(placement) {
+        let k = parts.findIndex((x) => x[0] === placement);
+        if (k < 0) k = 0;
+        return parts[k][1] + used[k]++ % parts[k][2];
+      },
+      placement(row) {
+        const r = (row % rows + rows) % rows;
+        return (parts.find((x) => r >= x[1] && r < x[1] + x[2]) ?? parts[0])[0];
+      },
+      redraw() {
+        a.creatives = parts.flatMap(([pl, , n]) => ads.plan(n, group + ":" + pl, pl));
+        const c = canvas.getContext("2d");
+        a.creatives.forEach((cr, i) => drawCreative(c, cr, 0, i * rh, w, rh));
+        a.onRedraw?.();
+      }
+    };
     state.atlases.push({ a, group: o.group ?? "atlas", format: "" });
     a.redraw();
     return a;
@@ -6487,12 +6845,15 @@ var ads = {
       if (!inView) continue;
       const k = s.creative.campaign ?? "house", key = k === "house" ? "house:" + s.creative.brand : k;
       const row = state.counts[key] ??= { brand: s.creative.brand, impressions: 0, seconds: 0 };
+      const place = (row.places ??= {})[s.placement ?? "board"] ??= { impressions: 0, seconds: 0 };
       row.seconds += step;
+      place.seconds += step;
       if (!seen) continue;
       s.t = (s.t ?? 0) + step;
       if (s.t >= 1 && !s.counted) {
         s.counted = true;
         row.impressions++;
+        place.impressions++;
       }
     }
   },
@@ -6501,29 +6862,162 @@ var ads = {
     save("ads:counts:" + state.game, { counts: state.counts, since: state.since });
     return { game: state.game, since: new Date(state.since).toISOString(), counts: JSON.parse(JSON.stringify(state.counts)) };
   },
-  /** Where the adverts came from and who is in them now. */
+  /** Where the adverts came from, who is in them now for this device, and what the device takes itself to be. */
   status() {
-    const list = active(state.manifest, state.game);
+    const a = audience(), list = eligible(state.manifest, a), board = lineup(state.manifest, a, "board");
     return {
       source: state.source,
       online: state.online,
       updated: state.updated,
       error: state.error,
       signed: !!state.key,
-      campaigns: list.map((c) => ({ id: c.id, advertiser: c.advertiser ?? c.creatives[0].brand, share: Math.round(c.share * 10) / 10, until: c.until ?? null })),
-      houseShare: Math.max(0, Math.round((100 - list.reduce((a, c) => a + c.share, 0)) * 10) / 10)
+      local: state.local,
+      audience: { country: a.country ?? null, regions: a.regions ?? [], language: a.language ?? null, scene: a.scene ?? null, platform: a.platform ?? null },
+      keptSince: state.cachedAt ? new Date(state.cachedAt).toISOString() : null,
+      campaigns: list.map((c) => ({
+        id: c.id,
+        advertiser: c.advertiser ?? c.creatives[0].brand,
+        share: Math.round((board.find((b) => b.id === c.id)?.share ?? c.share) * 10) / 10,
+        until: c.until ?? null,
+        placements: c.placements ?? null,
+        exclusive: c.exclusive ?? null,
+        team: c.team?.name ?? null,
+        targeted: !!c.target
+      })),
+      houseShare: Math.max(0, Math.round((100 - board.reduce((s, c) => s + c.share, 0)) * 10) / 10),
+      inventory: ads.inventory()
     };
   },
   /** For tests and tools: use this manifest now. */
-  async use(manifest, base = "") {
+  async use(manifest, base = "", where) {
     const v = validate(manifest);
     if (!v.ok || !v.manifest) return v;
+    if (where) state.where = audienceFrom(where.zone ?? "", where.languages ?? []);
     state.manifest = v.manifest;
     if (base) state.base = base;
     state.source = "given";
-    await preload(active(v.manifest, state.game).flatMap((c) => c.creatives));
+    await preload(eligible(v.manifest, audience()).flatMap((c) => c.creatives));
     changed();
     return v;
+  }
+};
+
+// src/mkv.ts
+var enc = new TextEncoder();
+var cat = (parts) => {
+  let n = 0;
+  for (const p of parts) n += p.length;
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+};
+function size(n) {
+  const b = new Uint8Array(8);
+  b[0] = 1;
+  let v = n;
+  for (let i = 7; i >= 1; i--) {
+    b[i] = v % 256;
+    v = Math.floor(v / 256);
+  }
+  return b;
+}
+var UNKNOWN = new Uint8Array([1, 255, 255, 255, 255, 255, 255, 255]);
+var id = (hex) => {
+  const out = [];
+  let v = hex;
+  while (v > 0) {
+    out.unshift(v & 255);
+    v = Math.floor(v / 256);
+  }
+  return new Uint8Array(out);
+};
+var el = (hex, body) => cat([id(hex), size(body.length), body]);
+var uint = (hex, n) => {
+  const out = [];
+  let v = Math.max(0, Math.floor(n));
+  do {
+    out.unshift(v % 256);
+    v = Math.floor(v / 256);
+  } while (v > 0);
+  return el(hex, new Uint8Array(out));
+};
+var str2 = (hex, s) => el(hex, enc.encode(s));
+var f64 = (hex, n) => {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setFloat64(0, n);
+  return el(hex, b);
+};
+var Mkv = class {
+  out;
+  blocks = [];
+  start = -1;
+  bytes = 0;
+  last = 0;
+  /** Milliseconds a cluster may span before it is sent (smaller: smoother delivery; larger: fewer, bigger writes). */
+  span = 200;
+  written = 0;
+  constructor(out, v, a) {
+    this.out = out;
+    const head = el(440786851, cat([uint(17030, 1), uint(17143, 1), uint(17138, 4), uint(17139, 8), str2(17026, "matroska"), uint(17031, 4), uint(17029, 2)]));
+    const info = el(357149030, cat([uint(2807729, 1e6), str2(19840, "kimi/game"), str2(22337, "kimi/game")]));
+    const video = el(174, cat([
+      uint(215, 1),
+      uint(29637, 1),
+      uint(131, 1),
+      uint(156, 0),
+      str2(134, "V_MPEG4/ISO/AVC"),
+      el(25506, v.avcC),
+      el(224, cat([uint(176, v.width), uint(186, v.height)]))
+    ]));
+    const tracks = [video];
+    if (a) tracks.push(el(174, cat([
+      uint(215, 2),
+      uint(29637, 2),
+      uint(131, 2),
+      uint(156, 0),
+      str2(134, "A_PCM/FLOAT/IEEE"),
+      el(225, cat([f64(181, a.rate), uint(159, a.channels), uint(25188, 32)]))
+    ])));
+    this.send(cat([head, id(408125543), UNKNOWN, info, el(374648427, cat(tracks))]));
+  }
+  send(b) {
+    this.written += b.length;
+    this.out(b);
+  }
+  block(track, data, ms, key) {
+    ms = Math.max(this.last - 3e4, Math.round(ms));
+    if (this.start < 0) this.start = ms;
+    if (ms - this.start >= this.span || ms < this.start || this.bytes > 1 << 20) {
+      this.flush();
+      this.start = ms;
+    }
+    const rel = ms - this.start, head = new Uint8Array([128 | track, rel >> 8 & 255, rel & 255, key ? 128 : 0]);
+    this.blocks.push(cat([id(163), size(head.length + data.length), head]), data);
+    this.bytes += data.length + 16;
+    this.last = Math.max(this.last, ms);
+  }
+  /** One encoded picture. */
+  video(data, ms, key) {
+    this.block(1, data, ms, key);
+  }
+  /** Interleaved 32-bit float samples. */
+  audio(samples, ms) {
+    this.block(2, new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength), ms, true);
+  }
+  /** Send what has been gathered as one cluster. */
+  flush() {
+    if (!this.blocks.length) return;
+    const body = cat([uint(231, Math.max(0, this.start)), ...this.blocks]);
+    this.blocks = [];
+    this.bytes = 0;
+    this.send(cat([id(524531317), size(body.length), body]));
+  }
+  end() {
+    this.flush();
   }
 };
 
@@ -6531,7 +7025,7 @@ var ads = {
 var PLATFORMS = [
   { id: "twitch", name: "Twitch", kind: "rtmp", url: "rtmps://ingest.global-contribute.live-video.net:443/app/{key}", ask: "key", kbps: 6e3, maxH: 1080, note: "Stream key: Creator Dashboard \u2192 Settings \u2192 Stream. Takes up to 6 Mbps at 1080p." },
   { id: "youtube", name: "YouTube Live", kind: "rtmp", url: "rtmps://a.rtmps.youtube.com:443/live2/{key}", ask: "key", kbps: 4e4, maxH: 2160, note: "Stream key: YouTube Studio \u2192 Go live \u2192 Stream. Takes the highest qualities here. A new channel waits up to 24 hours before its first stream." },
-  { id: "kick", name: "Kick", kind: "rtmp", url: "", ask: "url+key", kbps: 8e3, maxH: 1080, note: "Stream URL and key: Dashboard \u2192 Settings \u2192 Stream URL & Key. Takes up to 8 Mbps at 1080p." },
+  { id: "kick", name: "Kick", kind: "rtmp", url: "", ask: "url+key", kbps: 8e3, maxH: 1080, note: 'Stream URL and key: Dashboard \u2192 Settings \u2192 Stream URL & Key. Paste the URL as Kick shows it (the port and "/app" it needs are added for you). Takes up to 8 Mbps at 1080p.' },
   { id: "facebook", name: "Facebook Live", kind: "rtmp", url: "rtmps://live-api-s.facebook.com:443/rtmp/{key}", ask: "key", kbps: 9e3, maxH: 1080, note: "Stream key: Live Producer \u2192 Streaming software. Takes up to 9 Mbps at 1080p." },
   { id: "tiktok", name: "TikTok LIVE", kind: "rtmp", url: "", ask: "url+key", kbps: 6e3, maxH: 1080, note: "Server URL and key: TikTok LIVE Producer (for accounts that have been given a stream key)." },
   { id: "restream", name: "Restream (relays to many)", kind: "rtmp", url: "rtmp://live.restream.io/live/{key}", ask: "key", kbps: 15e3, maxH: 2160, note: "One upload, passed on to Twitch, YouTube, Kick and others from your Restream account: the choice when the internet connection cannot carry several streams." },
@@ -6539,6 +7033,7 @@ var PLATFORMS = [
   { id: "whip", name: "WHIP address (WebRTC)", kind: "whip", url: "", ask: "url+key", kbps: 8e3, maxH: 2160, note: "Cloudflare Stream, Mux, Amazon IVS, Restream's WHIP input, MediaMTX. The key is the bearer token, if the address needs one." }
 ];
 var QUALITIES = [
+  { id: "auto", name: "Automatic (recommended)", w: 1920, h: 1080, fps: 60, kbps: 6e3 },
   { id: "720p30", name: "720p \xB7 30 fps \xB7 3 Mbps (slow connections)", w: 1280, h: 720, fps: 30, kbps: 3e3 },
   { id: "720p60", name: "720p \xB7 60 fps \xB7 4.5 Mbps", w: 1280, h: 720, fps: 60, kbps: 4500 },
   { id: "1080p30", name: "1080p \xB7 30 fps \xB7 4.5 Mbps", w: 1920, h: 1080, fps: 30, kbps: 4500 },
@@ -6548,7 +7043,30 @@ var QUALITIES = [
   { id: "1440p60", name: "1440p \xB7 60 fps \xB7 18 Mbps", w: 2560, h: 1440, fps: 60, kbps: 18e3 },
   { id: "1440p60max", name: "1440p \xB7 60 fps \xB7 24 Mbps (the most)", w: 2560, h: 1440, fps: 60, kbps: 24e3 }
 ];
-var DEFAULT_QUALITY = "1080p60";
+var DEFAULT_QUALITY = "auto";
+var byId = (id2) => QUALITIES.find((x) => x.id === id2) ?? QUALITIES.find((x) => x.id === DEFAULT_QUALITY);
+function drawRate(ms = 600) {
+  if (typeof requestAnimationFrame === "undefined") return Promise.resolve(60);
+  return new Promise((done) => {
+    let n = 0;
+    const t0 = performance.now();
+    const f = () => {
+      n++;
+      const dt = performance.now() - t0;
+      if (dt >= ms) done(n * 1e3 / dt);
+      else requestAnimationFrame(f);
+    };
+    requestAnimationFrame(f);
+    setTimeout(() => done(n * 1e3 / (ms + 500)), ms + 500);
+  });
+}
+async function settle(id2) {
+  const q = byId(id2);
+  if (q.id !== "auto") return { q, why: "" };
+  const fps = await drawRate(), cores = globalThis.navigator?.hardwareConcurrency || 4;
+  const pick = fps < 40 || cores <= 4 ? "720p30" : fps < 55 || cores <= 8 ? "1080p30" : "1080p60", got = byId(pick);
+  return { q: got, why: `Automatic chose ${got.name.split(" (")[0]} (the game is drawing ${Math.round(fps)} frames a second on ${cores} processor threads).` };
+}
 var G = globalThis;
 var desk = () => G.kimiDesktop ?? null;
 var taps = /* @__PURE__ */ new Set();
@@ -6559,13 +7077,16 @@ var st = {
   cleanup: [],
   rec: null,
   chunks: [],
-  liveRec: null,
+  pump: null,
   whips: /* @__PURE__ */ new Map(),
   sent: /* @__PURE__ */ new Map(),
   hooked: false,
   t0: 0,
   tick: 0,
-  canvas: null
+  canvas: null,
+  mix: null,
+  bus: null,
+  lines: []
 };
 function emit(patch = {}) {
   Object.assign(st.status, patch);
@@ -6578,8 +7099,8 @@ function emit(patch = {}) {
   }
 }
 var snapshot = () => ({ ...st.status, outputs: st.status.outputs.map((o) => ({ ...o })) });
-function output(id, patch) {
-  const o = st.status.outputs.find((x) => x.id === id);
+function output(id2, patch) {
+  const o = st.status.outputs.find((x) => x.id === id2);
   if (o) Object.assign(o, patch);
   emit();
 }
@@ -6611,7 +7132,10 @@ async function capture(o = {}) {
   st.cleanup.push(() => video.stop());
   const AC = G.AudioContext || G.webkitAudioContext;
   if (AC) {
-    const mix = new AC(), dest = mix.createMediaStreamDestination();
+    const mix = new AC(), out0 = mix.createMediaStreamDestination(), dest = mix.createGain();
+    dest.connect(out0);
+    st.mix = mix;
+    st.bus = dest;
     const quiet = mix.createGain();
     quiet.gain.value = 0;
     const osc = mix.createOscillator();
@@ -6643,8 +7167,10 @@ async function capture(o = {}) {
         emit({ note: "The microphone could not be opened; streaming the game's sound only." });
       }
     }
-    out.addTrack(dest.stream.getAudioTracks()[0]);
+    out.addTrack(out0.stream.getAudioTracks()[0]);
     st.cleanup.push(() => {
+      st.mix = null;
+      st.bus = null;
       mix.close().catch(() => {
       });
     });
@@ -6668,21 +7194,21 @@ function clock() {
   st.tick = setInterval(async () => {
     if (!st.status.live && !st.status.recording) return;
     const now = /* @__PURE__ */ new Map();
-    for (const [id, w] of st.whips) {
+    for (const [id2, w] of st.whips) {
       try {
         const stats = await w.pc.getStats();
         let b = 0;
         stats.forEach((r) => {
           if (r.type === "outbound-rtp") b += r.bytesSent ?? 0;
         });
-        now.set(id, b);
+        now.set(id2, b);
       } catch {
       }
     }
-    if (st.liveRec) {
+    if (st.pump) {
       try {
         const outs = (await desk()?.stream.state())?.outputs ?? {};
-        for (const id of Object.keys(outs)) now.set(id, outs[id].sent ?? 0);
+        for (const id2 of Object.keys(outs)) now.set(id2, outs[id2].sent ?? 0);
       } catch {
       }
     }
@@ -6697,6 +7223,7 @@ function clock() {
       o.kbps = Math.max(0, Math.round((b - was) * 8 / 2e3));
       total += o.kbps;
     }
+    if (st.pump?.kind === "recorder") log(`sending ${total} kbps`);
     emit({ seconds: Math.round((performance.now() - st.t0) / 1e3), kbps: st.status.live ? total : 0 });
   }, 2e3);
 }
@@ -6704,7 +7231,9 @@ function target(p, key = "", url = "") {
   if (p.kind === "whip") return url.trim();
   const k = key.trim();
   if (p.url) return p.url.replace("{key}", k);
-  const u = url.trim().replace(/\/+$/, "");
+  let u = url.trim().replace(/\/+$/, "");
+  if (/^rtmps:\/\/[^/:]+\.live-video\.net(:443)?$/i.test(u)) u = u.replace(/(:443)?$/, ":443/app");
+  else if (p.id === "kick" && /^rtmps?:\/\/[^/]+$/i.test(u)) u += "/app";
   return k ? `${u}/${k}` : u;
 }
 var stream = {
@@ -6724,6 +7253,17 @@ var stream = {
   get status() {
     return snapshot();
   },
+  /** What the last stream did, line by line: for whoever has to find out why one failed. In the desktop apps
+   *  the same lines, with ffmpeg's own, are in a file (path) that survives a crash. */
+  async details() {
+    const failed = st.status.outputs.filter((o) => o.state === "failed").map((o) => `${o.name}: ${o.error}${o.detail ? "\n    " + o.detail : ""}`).join("\n");
+    try {
+      const l = await desk()?.stream?.logs?.();
+      if (l?.tail) return { text: (failed ? failed + "\n\n" : "") + l.tail, path: l.path };
+    } catch {
+    }
+    return { text: (failed ? failed + "\n\n" : "") + st.lines.join("\n"), path: "" };
+  },
   onStatus(fn) {
     listeners.add(fn);
     return () => listeners.delete(fn);
@@ -6742,7 +7282,7 @@ var stream = {
   /** Start recording to a file (WebM or MP4, whichever the browser writes). */
   async record(o = {}) {
     if (st.status.recording) return;
-    const q = QUALITIES.find((x) => x.id === o.quality) ?? QUALITIES.find((x) => x.id === DEFAULT_QUALITY);
+    const { q } = await settle(o.quality);
     try {
       const media2 = await capture({ hud: o.hud, mic: o.mic, fps: q.fps, w: q.w, h: q.h });
       const mime = pickMime(["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/webm;codecs=h264,opus", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]);
@@ -6794,7 +7334,7 @@ var stream = {
    */
   async goLive(o) {
     if (st.status.live || st.status.starting) return;
-    const q = QUALITIES.find((x) => x.id === o.quality) ?? QUALITIES.find((x) => x.id === DEFAULT_QUALITY);
+    let q = byId(o.quality);
     const wanted = o.destinations?.length ? o.destinations : o.platform ? [{ platform: o.platform, key: o.key, url: o.url }] : [];
     if (!wanted.length) return emit({ error: "Choose at least one destination." });
     const plan = [], many = wanted.length > 1;
@@ -6808,13 +7348,18 @@ var stream = {
       if (p.kind === "whip" && !/^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)[:/])/.test(to)) return say("A WHIP address starts with https://");
       plan.push({ id: p.id, p, to, token: d.key?.trim() ?? "", kbps: Math.min(q.kbps, p.kbps), scaleH: 0 });
     }
+    st.sent.clear();
+    st.lines = [];
+    const auto = await settle(o.quality);
+    q = auto.q;
+    for (const x of plan) x.kbps = Math.min(q.kbps, x.p.kbps);
     const capH = Math.min(q.h, Math.max(...plan.map((x) => x.p.maxH))), capW = Math.round(q.w * capH / q.h), topR = Math.max(0, ...plan.filter((x) => x.p.kind === "rtmp").map((x) => x.kbps));
     for (const x of plan) x.scaleH = x.p.kind === "rtmp" && capH > x.p.maxH ? x.p.maxH : 0;
-    st.sent.clear();
+    log(`go live: ${plan.map((x) => x.p.name).join(" + ")} \xB7 ${q.name.split(" (")[0]}${auto.why ? " \xB7 " + auto.why : ""} \xB7 panels ${o.hud !== false ? "yes" : "no"} \xB7 microphone ${o.mic ? "on" : "off"}`);
     emit({
       starting: true,
       error: "",
-      note: "",
+      note: auto.why,
       platform: plan.map((x) => x.p.name).join(" + "),
       kbps: 0,
       outputs: plan.map((x) => ({ id: x.id, name: x.p.name, state: "connecting", kbps: 0, error: "", reencoded: x.p.kind === "rtmp" && (x.kbps < topR || !!x.scaleH) }))
@@ -6822,8 +7367,12 @@ var stream = {
     try {
       const media2 = await capture({ hud: o.hud, mic: o.mic, fps: q.fps, w: capW, h: capH });
       const rt = plan.filter((x) => x.p.kind === "rtmp"), wh = plan.filter((x) => x.p.kind === "whip");
+      {
+        const vs = media2.getVideoTracks()[0]?.getSettings() ?? {};
+        log(`capture ${vs.displaySurface ?? "canvas"} ${vs.width}x${vs.height} @${Math.round(vs.frameRate ?? 0)}`);
+      }
       await Promise.all([
-        rt.length ? rtmp(media2, rt, q).catch((e) => {
+        rt.length ? rtmp(media2, rt, { ...q, w: capW, h: capH }).catch((e) => {
           for (const x of rt) if (st.status.outputs.find((y) => y.id === x.id)?.state === "connecting") output(x.id, { state: "failed", error: e?.message ?? "The stream could not start." });
         }) : null,
         ...wh.map((x) => whip(media2, x).then(() => output(x.id, { state: "live" }), (e) => {
@@ -6836,26 +7385,28 @@ var stream = {
       st.t0 = performance.now();
       clock();
       emit({ live: true, starting: false, seconds: 0, platform: st.status.outputs.filter((x) => x.state === "live").map((x) => x.name).join(" + "), note: failed.map((x) => `${x.name}: ${x.error}`).join(" ") });
+      log(`live on ${st.status.platform}${failed.length ? " \xB7 failed: " + failed.map((x) => x.name).join(", ") : ""}`);
     } catch (e) {
       const outs = st.status.outputs;
+      log("could not start: " + (e?.message ?? e));
       await stream.stop(true);
       emit({ starting: false, live: false, error: e?.message ?? "The stream could not start.", outputs: outs });
     }
   },
   /** End the live stream (every destination). */
   async stop(quiet = false) {
-    if (st.liveRec) {
+    if (st.pump) {
       try {
-        st.liveRec.stop();
+        st.pump.stop();
       } catch {
       }
-      st.liveRec = null;
+      st.pump = null;
       try {
         await desk()?.stream.stop();
       } catch {
       }
     }
-    for (const id of [...st.whips.keys()]) await dropWhip(id, true);
+    for (const id2 of [...st.whips.keys()]) await dropWhip(id2, true);
     for (const o of st.status.outputs) if (o.state === "live" || o.state === "connecting") {
       o.state = "ended";
       o.kbps = 0;
@@ -6866,10 +7417,242 @@ var stream = {
   panel,
   badge
 };
-function lost(id, error) {
-  const o = st.status.outputs.find((x) => x.id === id);
+function log(line) {
+  const text = `${(/* @__PURE__ */ new Date()).toISOString().slice(11, 19)} ${line}`;
+  st.lines.push(text);
+  if (st.lines.length > 200) st.lines.shift();
+  try {
+    desk()?.stream?.log?.(text);
+  } catch {
+  }
+}
+var LEVELS = [1, 0.5, 0.4, 0.25];
+var PCM = `class P extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(4096);this.n=0}process(i){const a=i[0];if(!a||!a[0])return true;const l=a[0],r=a[1]||a[0];for(let k=0;k<l.length;k++){this.b[this.n++]=l[k];this.b[this.n++]=r[k];if(this.n>=4096){this.port.postMessage(this.b,[this.b.buffer]);this.b=new Float32Array(4096);this.n=0}}return true}}registerProcessor("kimi-pcm",P)`;
+async function pumpFrames(media2, q, write, onTrouble) {
+  const VE = G.VideoEncoder, TP = G.MediaStreamTrackProcessor, VF = G.VideoFrame;
+  const track = media2.getVideoTracks()[0];
+  if (!VE || !TP || !VF || !track) throw new Error("no frame encoder here");
+  const set = track.getSettings(), sw = set.width || q.w, sh = set.height || q.h, k = Math.min(1, q.w / sw, q.h / sh);
+  const W = Math.max(2, Math.round(sw * k / 2) * 2), H = Math.max(2, Math.round(sh * k / 2) * 2);
+  const linux = /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent);
+  const px = W * H * q.fps, lvl = px <= 1280 * 720 * 30 ? "1f" : px <= 1280 * 720 * 60 ? "20" : px <= 1920 * 1080 * 30 ? "28" : px <= 1920 * 1080 * 60 ? "2a" : "33";
+  let cfg = null;
+  for (const hw of linux ? ["prefer-software"] : ["no-preference", "prefer-software"]) {
+    for (const codec of [`avc1.4d00${lvl}`, `avc1.42e0${lvl}`, "avc1.42e01f"]) {
+      const c = { codec, width: W, height: H, bitrate: q.kbps * 1e3, framerate: q.fps, latencyMode: "realtime", bitrateMode: "constant", hardwareAcceleration: hw, avc: { format: "avc" } };
+      try {
+        if ((await VE.isConfigSupported(c)).supported) {
+          cfg = c;
+          break;
+        }
+      } catch {
+      }
+    }
+    if (cfg) break;
+  }
+  if (!cfg) throw new Error("this build cannot encode H.264 frame by frame");
+  let mkv = null, stopped = false, level = 0, t0 = -1, lastT = -1e12, lastKey = -1e12, held = null, lastIn = performance.now();
+  const n = { captured: 0, encoded: 0, busy: 0, bytes: 0 };
+  let audioMs = 0, first = 0, node = null;
+  const pending = [];
+  const enc2 = new VE({
+    output: (chunk, meta) => {
+      if (stopped) return;
+      const desc = meta?.decoderConfig?.description;
+      if (!mkv) {
+        if (!desc) return;
+        mkv = new Mkv((b) => {
+          n.bytes += b.length;
+          write(b);
+        }, { width: W, height: H, avcC: new Uint8Array(desc.buffer ?? desc, desc.byteOffset ?? 0, desc.byteLength) }, st.mix && node ? { rate: st.mix.sampleRate, channels: 2 } : null);
+        for (const [a, ms] of pending.splice(0)) mkv.audio(a, ms);
+      }
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      mkv.video(data, chunk.timestamp / 1e3, chunk.type === "key");
+    },
+    error: (e) => {
+      if (!stopped) onTrouble(true, "the video encoder stopped: " + (e?.message ?? e));
+    }
+  });
+  enc2.configure(cfg);
+  log(`encoder ${cfg.codec} ${W}x${H} @${q.fps} ${q.kbps} kbps ${cfg.hardwareAcceleration} (captured ${sw}x${sh})`);
+  if (st.mix && st.bus && st.mix.audioWorklet) {
+    try {
+      const url = URL.createObjectURL(new Blob([PCM], { type: "text/javascript" }));
+      await st.mix.audioWorklet.addModule(url);
+      URL.revokeObjectURL(url);
+      node = new AudioWorkletNode(st.mix, "kimi-pcm", { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 2, channelCountMode: "explicit" });
+      st.bus.connect(node);
+      const rate = st.mix.sampleRate;
+      node.port.onmessage = (e) => {
+        if (stopped || t0 < 0) return;
+        const a = e.data, now = performance.now() - first;
+        if (Math.abs(audioMs - now) > 250) audioMs = now;
+        if (mkv) mkv.audio(a, audioMs);
+        else if (pending.length < 100) pending.push([a, audioMs]);
+        audioMs += a.length / 2 / rate * 1e3;
+      };
+    } catch (e) {
+      node = null;
+      log("no sound for this stream: " + (e?.message ?? e));
+    }
+  }
+  const interval = () => 1e6 / (q.fps * LEVELS[level]);
+  const push = (frame, ts) => {
+    if (enc2.encodeQueueSize > 1) {
+      n.busy++;
+      return;
+    }
+    const key = ts - lastKey >= 2e6 - interval() / 2;
+    let vf = null;
+    try {
+      vf = new VF(frame, { timestamp: ts });
+      enc2.encode(vf, { keyFrame: key });
+      n.encoded++;
+      lastT = ts;
+      if (key) lastKey = ts;
+    } catch (e) {
+      if (!stopped) onTrouble(true, "a frame could not be encoded: " + (e?.message ?? e));
+    } finally {
+      try {
+        vf?.close();
+      } catch {
+      }
+    }
+  };
+  const reader = new TP({ track, maxBufferSize: 2 }).readable.getReader();
+  (async () => {
+    try {
+      for (; ; ) {
+        const { value: frame, done } = await reader.read();
+        if (done || stopped) {
+          try {
+            frame?.close();
+          } catch {
+          }
+          break;
+        }
+        n.captured++;
+        lastIn = performance.now();
+        if (t0 < 0) {
+          t0 = frame.timestamp;
+          first = performance.now();
+        }
+        const ts = frame.timestamp - t0;
+        if (ts - lastT >= interval() * 0.85) push(frame, ts);
+        try {
+          held?.close();
+        } catch {
+        }
+        held = frame;
+      }
+    } catch (e) {
+      if (!stopped) onTrouble(true, "the picture stopped arriving: " + (e?.message ?? e));
+    }
+  })();
+  const still = setInterval(() => {
+    if (stopped || !held || t0 < 0 || performance.now() - lastIn < 600) return;
+    push(held, Math.max(lastT + 1, (performance.now() - first) * 1e3));
+  }, 500);
+  let ticks = 0, behind = 0, dead = 0, lagged = 0, lag = 0, was = { ...n }, beat = performance.now(), frames = 0, raf = 0, fps = 0;
+  const count = () => {
+    frames++;
+    if (!stopped) raf = requestAnimationFrame(count);
+  };
+  raf = requestAnimationFrame(count);
+  const lagT = setInterval(() => {
+    const t = performance.now();
+    lag = Math.max(lag, t - beat - 250);
+    beat = t;
+  }, 250);
+  const gov = setInterval(() => {
+    if (stopped) return;
+    ticks++;
+    const d = { captured: n.captured - was.captured, encoded: n.encoded - was.encoded, busy: n.busy - was.busy, bytes: n.bytes - was.bytes };
+    was = { ...n };
+    fps = frames / 2;
+    frames = 0;
+    log(`game ${fps.toFixed(0)} fps \xB7 captured ${(d.captured / 2).toFixed(0)}/s \xB7 sent ${(d.encoded / 2).toFixed(0)}/s \xB7 skipped ${d.busy} \xB7 queue ${enc2.encodeQueueSize} \xB7 ${Math.round(d.bytes * 8 / 2e3)} kbps \xB7 lag ${Math.round(lag)} ms \xB7 level ${level}`);
+    behind = d.busy > (d.encoded + d.busy) * 0.3 && d.busy > 4 ? behind + 1 : 0;
+    if (behind >= 2 && level < LEVELS.length - 1) {
+      level++;
+      behind = 0;
+      const f = Math.round(q.fps * LEVELS[level]);
+      log(`stepping down to ${f} frames a second`);
+      onTrouble(false, `This computer is busy: sending ${f} frames a second so the game keeps running.`);
+    }
+    dead = d.captured > 0 && d.bytes === 0 && ticks > 3 ? dead + 1 : 0;
+    lagged = lag > 1800 ? lagged + 1 : 0;
+    lag = 0;
+    if (dead >= 4) onTrouble(true, "the video encoder produced nothing for eight seconds");
+    else if (lagged >= 3) onTrouble(true, "the game stopped answering for several seconds at a time while streaming");
+    else if (behind >= 3 && level === LEVELS.length - 1) onTrouble(true, "the computer could not keep up even at the lowest frame rate");
+  }, 2e3);
+  return {
+    kind: "frames",
+    stats: () => ({ captured: n.captured, encoded: n.encoded, busy: n.busy, queue: enc2.encodeQueueSize, bytes: n.bytes, fps, lag, level, width: W, height: H, codec: cfg.codec }),
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(gov);
+      clearInterval(lagT);
+      clearInterval(still);
+      cancelAnimationFrame(raf);
+      try {
+        reader.cancel();
+      } catch {
+      }
+      try {
+        held?.close();
+      } catch {
+      }
+      try {
+        if (node) {
+          st.bus?.disconnect(node);
+          node.port.onmessage = null;
+        }
+      } catch {
+      }
+      try {
+        if (enc2.state !== "closed") enc2.close();
+      } catch {
+      }
+      try {
+        mkv?.end();
+      } catch {
+      }
+    }
+  };
+}
+function pumpRecorder(media2, q, write) {
+  const mime = pickMime(["video/webm;codecs=h264,opus", "video/x-matroska;codecs=avc1,opus"]);
+  if (!mime) throw new Error("This build cannot encode H.264 video for streaming.");
+  const rec = new MediaRecorder(media2, { mimeType: mime, videoBitsPerSecond: q.kbps * 1e3, audioBitsPerSecond: 16e4, videoKeyFrameIntervalDuration: 2e3, videoBitrateMode: "constant" });
+  let bytes = 0;
+  rec.ondataavailable = async (e) => {
+    if (!e.data.size) return;
+    try {
+      const b = new Uint8Array(await e.data.arrayBuffer());
+      bytes += b.length;
+      write(b);
+    } catch {
+    }
+  };
+  rec.start(250);
+  log(`encoder ${mime} (recorder) ${q.kbps} kbps`);
+  return { kind: "recorder", stats: () => ({ captured: 0, encoded: 0, busy: 0, queue: 0, bytes, fps: 0, lag: 0, level: 0, width: 0, height: 0, codec: mime }), stop() {
+    try {
+      rec.stop();
+    } catch {
+    }
+  } };
+}
+function lost(id2, error, detail = "") {
+  const o = st.status.outputs.find((x) => x.id === id2);
   if (!o || o.state !== "live") return;
-  output(id, { state: "failed", error: error || "The stream to this service ended.", kbps: 0 });
+  output(id2, { state: "failed", error: error || "The stream to this service ended.", kbps: 0, detail });
+  log(`${o.name} ended: ${o.error}`);
   if (!st.status.live) return;
   if (!liveCount()) {
     const outs = st.status.outputs;
@@ -6881,61 +7664,70 @@ async function rtmp(media2, plan, q) {
   if (!d?.stream) throw new Error("Streaming to this service needs the desktop app (or use OBS with this window). A WHIP address works from here.");
   const ff = await d.stream.probe();
   if (!ff) throw new Error("ffmpeg was not found on this computer. Install it (Windows: winget install ffmpeg \xB7 Fedora: sudo dnf install ffmpeg-free \xB7 Ubuntu: sudo apt install ffmpeg), then try again.");
-  const mime = pickMime(["video/webm;codecs=h264,opus", "video/x-matroska;codecs=avc1,opus", "video/webm;codecs=vp8,opus"]);
-  if (!mime) throw new Error("This build cannot encode video for streaming.");
-  const h264 = /h264|avc1/.test(mime), top = Math.max(...plan.map((x) => x.kbps));
-  const res = await d.stream.start({ fps: q.fps, outputs: plan.map((x) => ({ id: x.id, url: x.to, kbps: x.kbps, scaleH: x.scaleH, copy: h264 && x.kbps >= top && !x.scaleH })) });
-  for (const [id, error] of Object.entries(res?.errors ?? {})) output(id, { state: "failed", error: String(error) });
+  const top = Math.max(...plan.map((x) => x.kbps));
+  const res = await d.stream.start({ fps: q.fps, outputs: plan.map((x) => ({ id: x.id, name: x.p.name, url: x.to, kbps: x.kbps, scaleH: x.scaleH, copy: x.kbps >= top && !x.scaleH })) });
+  for (const [id2, error] of Object.entries(res?.errors ?? {})) output(id2, { state: "failed", error: String(error) });
   if (!res?.ok) throw new Error(res?.error || "The stream could not start.");
-  const rec = new MediaRecorder(media2, { mimeType: mime, videoBitsPerSecond: top * 1e3, audioBitsPerSecond: 16e4, videoKeyFrameIntervalDuration: 2e3, videoBitrateMode: "constant" });
-  rec.ondataavailable = async (e) => {
-    if (!e.data.size) return;
-    try {
-      d.stream.write(await e.data.arrayBuffer());
-    } catch {
-    }
-  };
   if (!st.hooked) {
     st.hooked = true;
     d.stream.onStatus((s) => {
-      for (const id of Object.keys(s?.outputs ?? {})) if (s.outputs[id].ended) lost(id, s.outputs[id].error);
+      if (s?.stopped) return trouble(true, s.stopped);
+      for (const id2 of Object.keys(s?.outputs ?? {})) if (s.outputs[id2].ended) lost(id2, s.outputs[id2].error, s.outputs[id2].detail);
     });
   }
-  rec.start(250);
-  st.liveRec = rec;
-  const waiting = new Set(plan.map((x) => x.id).filter((id) => st.status.outputs.find((o) => o.id === id)?.state === "connecting"));
-  for (let k = 0; k < 40 && waiting.size; k++) {
+  const write = (b) => {
+    try {
+      d.stream.write(b.buffer.byteLength === b.byteLength ? b.buffer : b.slice().buffer);
+    } catch {
+    }
+  };
+  const trouble = (stop, why) => {
+    if (!stop) return emit({ note: why });
+    log("stopping: " + why);
+    const outs = st.status.outputs;
+    stream.stop(true).then(() => emit({ note: "", error: `The stream was stopped to protect the game: ${why}. Try a lower quality (720p \xB7 30 fps), or "the picture only".`, outputs: outs }));
+  };
+  try {
+    st.pump = await pumpFrames(media2, { w: q.w, h: q.h, fps: q.fps, kbps: top }, write, trouble);
+  } catch (e) {
+    log("frame encoder not used (" + (e?.message ?? e) + ")");
+    st.pump = pumpRecorder(media2, { kbps: top }, write);
+  }
+  const waiting = new Set(plan.map((x) => x.id).filter((id2) => st.status.outputs.find((o) => o.id === id2)?.state === "connecting"));
+  for (let k = 0; k < 50 && waiting.size && st.pump; k++) {
     await new Promise((r) => setTimeout(r, 500));
     const outs = (await d.stream.state())?.outputs ?? {};
-    for (const id of [...waiting]) {
-      const o = outs[id];
+    for (const id2 of [...waiting]) {
+      const o = outs[id2];
       if (o?.ended) {
-        waiting.delete(id);
-        output(id, { state: "failed", error: o.error || "The service refused the stream. Check the address and the stream key." });
+        waiting.delete(id2);
+        output(id2, { state: "failed", error: o.error || "The service refused the stream. Check the address and the stream key.", detail: o.detail ?? "" });
+        log(`${id2} failed: ${o.error}`);
       } else if (o?.sent > 0) {
-        waiting.delete(id);
-        st.sent.set(id, o.sent);
-        output(id, { state: "live" });
+        waiting.delete(id2);
+        st.sent.set(id2, o.sent);
+        output(id2, { state: "live" });
+        log(`${id2} is live`);
       }
     }
   }
-  for (const id of waiting) output(id, { state: "failed", error: "The service did not accept the stream in time." });
+  for (const id2 of waiting) {
+    output(id2, { state: "failed", error: "The service did not accept the stream in time." });
+    log(`${id2} did not start in time`);
+  }
   if (!plan.some((x) => st.status.outputs.find((o) => o.id === x.id)?.state === "live")) {
-    try {
-      rec.stop();
-    } catch {
-    }
-    st.liveRec = null;
+    st.pump?.stop();
+    st.pump = null;
     try {
       await d.stream.stop();
     } catch {
     }
   }
 }
-async function dropWhip(id, tell = false) {
-  const w = st.whips.get(id);
+async function dropWhip(id2, tell = false) {
+  const w = st.whips.get(id2);
   if (!w) return;
-  st.whips.delete(id);
+  st.whips.delete(id2);
   if (tell && w.url) {
     try {
       await fetch(w.url, { method: "DELETE", headers: w.auth ? { Authorization: w.auth } : {} });
@@ -6948,10 +7740,10 @@ async function dropWhip(id, tell = false) {
   }
 }
 async function whip(media2, plan) {
-  const d = desk(), url = plan.to, id = plan.id;
+  const d = desk(), url = plan.to, id2 = plan.id;
   if (d?.net) await d.net.allow(new URL(url).origin);
   const pc = new RTCPeerConnection({ bundlePolicy: "max-bundle" }), w = { pc, url: "", auth: plan.token ? "Bearer " + plan.token : "", bytes: 0 };
-  st.whips.set(id, w);
+  st.whips.set(id2, w);
   for (const track of media2.getTracks()) {
     const tr = pc.addTransceiver(track, { direction: "sendonly", streams: [media2] });
     if (track.kind === "video") {
@@ -7004,9 +7796,9 @@ async function whip(media2, plan) {
     check();
   });
   pc.addEventListener("connectionstatechange", () => {
-    if ((pc.connectionState === "failed" || pc.connectionState === "closed") && st.whips.get(id) === w) {
-      dropWhip(id);
-      lost(id, "The connection to the address was lost.");
+    if ((pc.connectionState === "failed" || pc.connectionState === "closed") && st.whips.get(id2) === w) {
+      dropWhip(id2);
+      lost(id2, "The connection to the address was lost.");
     }
   });
 }
@@ -7019,7 +7811,8 @@ var CSS2 = `
 .ks select option{color:#111}.ks .row{display:flex;gap:8px}.ks button{flex:1;font:700 14px/1 inherit;color:#eef1f6;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.16);border-radius:6px;padding:11px 12px;cursor:pointer}
 .ks button:hover{background:rgba(255,255,255,.2)}.ks button.live{background:#e0261c;border-color:#ff5a4f}.ks button:disabled{opacity:.45;cursor:default}
 .ks .err{color:#ff8a80;font-size:13px;min-height:18px}.ks .ok{color:#7ee2a0}.ks .warn{color:#ffd27a}
-.ks *{box-sizing:border-box}.ks-dests{display:grid;grid-template-columns:1fr 1fr;gap:6px}.ks-d{background:rgba(255,255,255,.05);border-radius:6px;padding:2px 4px}.ks-d.on{grid-column:1/-1;background:rgba(255,255,255,.09)}
+.ks *{box-sizing:border-box}.ks-log{font-size:12px;opacity:.9}.ks-log summary{cursor:pointer;padding:4px 0}.ks-log pre{max-height:180px;overflow:auto;background:rgba(0,0,0,.45);padding:8px;border-radius:6px;white-space:pre-wrap;word-break:break-all;font:11px/1.45 ui-monospace,Menlo,Consolas,monospace;margin:4px 0;user-select:text}
+.ks-dests{display:grid;grid-template-columns:1fr 1fr;gap:6px}.ks-d{background:rgba(255,255,255,.05);border-radius:6px;padding:2px 4px}.ks-d.on{grid-column:1/-1;background:rgba(255,255,255,.09)}
 .ks label.ks-pick{background:none;padding:6px 8px;cursor:pointer}.ks-pick input{width:16px;height:16px;accent-color:#e0261c}.ks-pick b{font-weight:700}.ks-pick em{flex:1;text-align:right;font-style:normal;font-size:12px;opacity:.8}.ks-pick em.good{color:#7ee2a0}.ks-pick em.bad{color:#ff8a80}
 .ks-f{display:none;flex-wrap:wrap;gap:6px;padding:0 8px 8px}.ks-d.on .ks-f{display:flex}.ks-f input[type=text],.ks-f input[type=password]{flex:1 1 200px;width:auto;max-width:none}.ks-f small{flex:1 1 100%;opacity:.65;font-size:12px}
 .ks-badge{position:absolute;right:12px;top:12px;z-index:55;padding:4px 10px;border-radius:5px;background:rgba(10,12,18,.8);color:#fff;font:700 12px/1.4 "Segoe UI",system-ui,sans-serif;display:none;cursor:pointer}
@@ -7051,20 +7844,21 @@ function badge(root) {
   return b;
 }
 function advise(ids, quality) {
-  const q = QUALITIES.find((x) => x.id === quality) ?? QUALITIES.find((x) => x.id === DEFAULT_QUALITY);
-  const ps = ids.map((id) => PLATFORMS.find((p) => p.id === id)).filter(Boolean), notes = [];
+  const auto = byId(quality).id === "auto", q = auto ? byId("1080p60") : byId(quality);
+  const ps = ids.map((id2) => PLATFORMS.find((p) => p.id === id2)).filter(Boolean), notes = [];
   const upload = ps.reduce((a, p) => a + Math.min(q.kbps, p.kbps) + 160, 0);
   const capH = Math.min(q.h, Math.max(0, ...ps.map((p) => p.maxH))), top = Math.max(0, ...ps.filter((p) => p.kind === "rtmp").map((p) => Math.min(q.kbps, p.kbps)));
   const less = ps.filter((p) => p.kind === "rtmp" && (Math.min(q.kbps, p.kbps) < top || capH > p.maxH));
   if (less.length) notes.push(`${less.map((p) => p.name).join(" and ")} ${less.length > 1 ? "take" : "takes"} less than this quality: ${less.length > 1 ? "their copies are" : "its copy is"} re-encoded on this computer (more work for the processor), the others get the full quality.`);
   if (ps.length > 1 && ps.some((p) => p.id === "twitch") && less.some((p) => p.id === "twitch")) notes.push("Twitch asks that its stream is not of lower quality than the same stream elsewhere: 1080p \xB7 60 fps \xB7 6 Mbps sends one picture to all.");
-  if (ps.length > 1) notes.push(`Each destination is its own upload: about ${(upload / 1e3).toFixed(1)} Mbps in all. On a slower connection, pick a lower quality or send one stream through Restream.`);
+  if (auto) notes.push("Automatic looks at how the game is running on this computer and chooses 720p or 1080p, 30 or 60 frames a second.");
+  if (ps.length > 1) notes.push(`Each destination is its own upload: ${auto ? "up to" : "about"} ${(upload / 1e3).toFixed(1)} Mbps in all. On a slower connection, pick a lower quality or send one stream through Restream.`);
   return { upload, notes };
 }
 function panel(root, o = {}) {
   css();
-  const el = document.createElement("div");
-  el.className = "ks";
+  const el2 = document.createElement("div");
+  el2.className = "ks";
   const saved = (() => {
     try {
       return JSON.parse(localStorage.getItem("kimi-game:stream") ?? "{}");
@@ -7074,7 +7868,7 @@ function panel(root, o = {}) {
   })();
   const on = new Set(Array.isArray(saved.on) ? saved.on : saved.platform ? [saved.platform] : []);
   const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-  el.innerHTML = `<div class="ks-box"><h2>Stream and record</h2>
+  el2.innerHTML = `<div class="ks-box"><h2>Stream and record</h2>
     <p>Go live from here, on one service or several at once, or record a clip to upload. With OBS or Streamlabs instead: add this game as a Window Capture; nothing else is needed. All of the game's music and sound is original, so there is nothing to mute for copyright.</p>
     <div class="ks-dests">${PLATFORMS.map((p) => `<div class="ks-d" data-d="${p.id}"><label class="ks-pick"><input type="checkbox" data-on="${p.id}"><b>${esc(p.name)}</b><em data-state="${p.id}"></em></label>
       <div class="ks-f">${p.ask === "key" ? "" : `<input type="text" data-url="${p.id}" spellcheck="false" autocomplete="off" placeholder="${p.kind === "whip" ? "Address (https://\u2026)" : "Server address (rtmp:// or rtmps://\u2026)"}">`}<input type="password" data-key="${p.id}" spellcheck="false" autocomplete="off" placeholder="${p.kind === "whip" ? "Token (if the address needs one)" : "Stream key"}"><small>${esc(p.note)}</small></div></div>`).join("")}</div>
@@ -7082,9 +7876,10 @@ function panel(root, o = {}) {
     <label><span>Show the game's on-screen panels</span><select data-k="hud"><option value="1">Yes</option><option value="0">No, the picture only</option></select></label>
     <label><span>Microphone</span><select data-k="mic"><option value="0">Off</option><option value="1">On</option></select></label>
     <p data-k="note"></p><div class="err" data-k="msg"></div>
+    <details class="ks-log" data-k="details"><summary>Details for debugging</summary><pre data-k="log"></pre><div class="row"><button data-k="copy">Copy</button><button data-k="folder">Show the log file</button></div></details>
     <div class="row"><button class="live" data-k="live">Go live</button><button data-k="rec">Record</button><button data-k="close">Close</button></div></div>`;
-  const $ = (k) => el.querySelector(`[data-k="${k}"]`), at = (attr, id) => el.querySelector(`[data-${attr}="${id}"]`);
-  for (const ev of ["keydown", "keyup", "keypress", "mousedown", "click", "pointerdown", "wheel"]) el.addEventListener(ev, (e) => e.stopPropagation());
+  const $ = (k) => el2.querySelector(`[data-k="${k}"]`), at = (attr, id2) => el2.querySelector(`[data-${attr}="${id2}"]`);
+  for (const ev of ["keydown", "keyup", "keypress", "mousedown", "click", "pointerdown", "wheel"]) el2.addEventListener(ev, (e) => e.stopPropagation());
   $("quality").value = QUALITIES.some((q) => q.id === saved.quality) ? saved.quality : DEFAULT_QUALITY;
   $("hud").value = saved.hud ?? "1";
   $("mic").value = saved.mic ?? "0";
@@ -7110,10 +7905,46 @@ function panel(root, o = {}) {
     $("live").disabled = s.starting || !s.live && (!ps.length || caps.sealed);
     $("rec").textContent = s.recording ? "Stop and save" : "Record";
     $("rec").disabled = !caps.record || !caps.download;
+    $("details").style.display = s.error || s.note || s.live || st.lines.length ? "block" : "none";
+    if ($("details").open) fill();
     const m = $("msg");
     m.textContent = s.error || s.note || (s.live ? `Live on ${s.platform}${s.kbps ? ` \xB7 ${(s.kbps / 1e3).toFixed(1)} Mbps in all` : ""}` : "");
     m.className = s.error ? "err" : s.note ? "err warn" : "err ok";
   };
+  let filling = false;
+  const fill = async () => {
+    if (filling) return;
+    filling = true;
+    try {
+      const dt = await stream.details();
+      $("log").textContent = dt.text || "Nothing yet.";
+      $("folder").style.display = dt.path ? "" : "none";
+      $("log").scrollTop = 1e9;
+    } finally {
+      filling = false;
+    }
+  };
+  $("details").addEventListener("toggle", () => {
+    if ($("details").open) fill();
+  });
+  $("copy").addEventListener("click", async () => {
+    const dt = await stream.details();
+    try {
+      await navigator.clipboard.writeText(dt.text);
+      $("copy").textContent = "Copied";
+    } catch {
+      const r = document.createRange();
+      r.selectNodeContents($("log"));
+      getSelection()?.removeAllRanges();
+      getSelection()?.addRange(r);
+    }
+  });
+  $("folder").addEventListener("click", () => {
+    try {
+      desk()?.stream?.openLog?.();
+    } catch {
+    }
+  });
   let was = stream.status.live || stream.status.recording, close = () => {
   };
   const off = stream.onStatus((s) => {
@@ -7126,10 +7957,10 @@ function panel(root, o = {}) {
     caps = c;
     paint();
   });
-  const keyFor = async (id) => {
+  const keyFor = async (id2) => {
     try {
-      const k = await desk()?.keys?.get(id);
-      if (k && !at("key", id).value) at("key", id).value = k;
+      const k = await desk()?.keys?.get(id2);
+      if (k && !at("key", id2).value) at("key", id2).value = k;
     } catch {
     }
   };
@@ -7170,11 +8001,11 @@ function panel(root, o = {}) {
   });
   close = () => {
     off();
-    el.remove();
+    el2.remove();
     o.onClose?.();
   };
   $("close").addEventListener("click", close);
-  root.appendChild(el);
+  root.appendChild(el2);
   paint();
   return close;
 }
