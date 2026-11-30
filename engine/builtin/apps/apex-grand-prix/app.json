@@ -2,8 +2,8 @@
   "name": "Apex Grand Prix",
   "kind": "game",
   "dims": "3D",
-  "about": "A grand prix racing game: 22 cars on the real layouts of the calendar's 24 circuits, with practice, qualifying, sprint weekends and races, pit stops, rain, team radio, a career with a team, nine cameras, and modes to watch the computer race one race or a whole season back to back, covered like a broadcast. Original teams and drivers; crowds that move; the boards and cars carry Datavera.io, KimiLM, KimiOS and SemaFacts. Keys or a gamepad.",
+  "about": "A grand prix racing game: 22 cars on the real layouts of the calendar's 24 circuits, with practice, qualifying, sprint weekends and races, pit stops, rain, team radio, a career with a team, nine cameras, and modes to watch the computer race one race or a whole season back to back, covered like a broadcast. No team stays in front: form changes with the season, the circuit and the weekend. Change team whenever you like; every session goes on exactly where you left it. Original teams and drivers; crowds that move; the boards and cars carry Datavera.io, KimiLM, KimiOS and SemaFacts. Keys or a gamepad.",
   "icon": {"emoji": "🏁", "color": "#E0261C"},
-  "notes": "An example game that comes with KimiLM, made with kimi/game 0.6.0 (github.com/kiplabat/kimi-game). Circuit centre lines from bacinger/f1-circuits (MIT).",
+  "notes": "An example game that comes with KimiLM, made with kimi/game 0.7.0 (github.com/kiplabat/kimi-game). Circuit centre lines from bacinger/f1-circuits (MIT).",
   "prompt": "A 3D grand prix racing game: open-wheel cars on real circuit layouts, computer drivers that race each other, practice, three-part qualifying and races with pit stops and tyre compounds, rain, a timing tower, team radio, several cameras, a career with invented teams."
 }

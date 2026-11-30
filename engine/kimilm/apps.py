@@ -45,7 +45,7 @@ ADS_URL = "https://raw.githubusercontent.com/kiplabat/kimi-game/main/ads"   # 2.
 ADS_TTL = 30 * 60                         # seconds an answer is reused
 MAX_APP_BYTES = 8 * 1024 * 1024          # one version's files (three.js is not counted: KimiLM serves it)
 MAX_FILES = 300
-MAX_STORAGE = 1024 * 1024
+MAX_STORAGE = 4 * 1024 * 1024         # 2.44.0: a game keeps the session it was left in (Apex Grand Prix: up to 0.5 MB each)
 SKIP = re.compile(r"(^|/)(\.|__pycache__|node_modules)")
 EXAMPLES = BUILTIN / "apps"
 LIB = EXAMPLES / "lib"
@@ -677,7 +677,7 @@ class Apps:
             data[key] = value
         text = json.dumps(data, ensure_ascii=False)
         if len(text.encode()) > MAX_STORAGE:
-            raise AppError("The app's store is full (1 MB): it should keep less")
+            raise AppError("The app's store is full (4 MB): it should keep less")
         (self._dir(app_id) / "storage.json").write_text(text, encoding="utf-8")
         return {"ok": True}
 

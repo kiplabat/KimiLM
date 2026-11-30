@@ -41,7 +41,9 @@ def engine():
     port, token, dev_port = free_port(), "test-token", free_port()
     (tmp / "registry").mkdir()
     (tmp / "ads" / "creatives").mkdir(parents=True)                # 2.43.0: the games' adverts, read from a folder here
-    (tmp / "ads" / "manifest.json").write_text(json.dumps({"v": 1, "campaigns": [{"id": "acme", "share": 25, "creatives": [
+    (tmp / "ads" / "manifest.json").write_text(json.dumps({"v": 2, "campaigns": [{"id": "acme", "share": 25,   # 2.44.0: a v2 manifest
+        "placements": ["board", "car.wing"], "exclusive": ["tyre"], "target": {"regions": ["east-africa"], "hours": [18, 23]},
+        "team": {"name": "Acme Racing", "livery": ["#101418", "#ffffff", "#f0b400"]}, "creatives": [
         {"brand": "ACME", "board": "creatives/acme-board.png", "billboard": "../outside.png", "image": "https://elsewhere.example/a.png"}]}]}))
     (tmp / "ads" / "creatives" / "acme-board.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
     (tmp / "outside.png").write_bytes(b"\x89PNG\r\n\x1a\nsecret")
@@ -218,8 +220,13 @@ def test_storage_permissions_and_uninstall(engine):
     c = engine["client"]
     assert c.put("/api/apps/four-in-a-row/storage", json={"key": "tally", "value": {"you": 2}}).json()["ok"]
     assert c.get("/api/apps/four-in-a-row/storage").json()["storage"]["tally"] == {"you": 2}
-    big = c.put("/api/apps/four-in-a-row/storage", json={"key": "big", "value": "x" * 1_100_000})
-    assert big.status_code == 400
+    # 2.44.0: a game keeps the session it was left in (half a megabyte for a long race); the store holds 4 MB
+    kept = c.put("/api/apps/four-in-a-row/storage", json={"key": "resume", "value": "x" * 1_100_000})
+    assert kept.status_code == 200 and kept.json()["ok"]
+    assert c.put("/api/apps/four-in-a-row/storage", json={"key": "resume", "value": None}).json()["ok"]
+    assert "resume" not in c.get("/api/apps/four-in-a-row/storage").json()["storage"]
+    big = c.put("/api/apps/four-in-a-row/storage", json={"key": "big", "value": "x" * 4_300_000})
+    assert big.status_code == 400 and "4 MB" in big.json()["error"]
     r = c.post("/api/apps/four-in-a-row/ask", json={"prompt": "your move"})
     assert r.status_code == 400 and "may not ask a model" in r.json()["error"]
     upd = c.put("/api/apps/four-in-a-row", json={"permissions": {"ai": True}, "name": "Four"}).json()
@@ -398,6 +405,10 @@ def test_the_games_adverts_are_read_for_them(engine):
     assert r.status_code == 200, r.text
     out = r.json()
     assert json.loads(out["text"])["campaigns"][0]["id"] == "acme" and out["sig"] == "" and out["cached"] is False
+    # 2.44.0: what an advertiser chose (placements, a region, a team) goes through untouched: the game decides, on the
+    # device, who sees what; KimiLM adds nothing about the person and looks nothing up
+    first = json.loads(out["text"])["campaigns"][0]
+    assert first["placements"] == ["board", "car.wing"] and first["target"]["regions"] == ["east-africa"] and first["team"]["name"] == "Acme Racing"
     assert list(out["images"]) == ["creatives/acme-board.png"]            # not ../outside.png, not another site's
     assert out["images"]["creatives/acme-board.png"].startswith("data:image/png;base64,")
     # the SDK has the call, the preview answers it without fetching, and the frame still has no network of its own
