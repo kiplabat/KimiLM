@@ -1,4 +1,4 @@
-/* kimi/game 0.7.0 — Apache-2.0 — https://github.com/kiplabat/kimi-game. Built on three.js (MIT). */
+/* kimi/game 0.8.0 — Apache-2.0 — https://github.com/kiplabat/kimi-game. Built on three.js (MIT). */
 
 // src/entity.ts
 var NEXT_ID = 1;
@@ -2873,7 +2873,7 @@ var Render2D = class {
 // src/render3d.ts
 import * as THREE2 from "three";
 
-// ../kimi-game/node_modules/three/examples/jsm/postprocessing/EffectComposer.js
+// node_modules/three/examples/jsm/postprocessing/EffectComposer.js
 import {
   HalfFloatType,
   NoBlending,
@@ -2882,7 +2882,7 @@ import {
   WebGLRenderTarget
 } from "three";
 
-// ../kimi-game/node_modules/three/examples/jsm/shaders/CopyShader.js
+// node_modules/three/examples/jsm/shaders/CopyShader.js
 var CopyShader = {
   name: "CopyShader",
   uniforms: {
@@ -2922,13 +2922,13 @@ var CopyShader = {
   )
 };
 
-// ../kimi-game/node_modules/three/examples/jsm/postprocessing/ShaderPass.js
+// node_modules/three/examples/jsm/postprocessing/ShaderPass.js
 import {
   ShaderMaterial,
   UniformsUtils
 } from "three";
 
-// ../kimi-game/node_modules/three/examples/jsm/postprocessing/Pass.js
+// node_modules/three/examples/jsm/postprocessing/Pass.js
 import {
   BufferGeometry,
   Float32BufferAttribute,
@@ -3025,7 +3025,7 @@ var FullScreenQuad = class {
   }
 };
 
-// ../kimi-game/node_modules/three/examples/jsm/postprocessing/ShaderPass.js
+// node_modules/three/examples/jsm/postprocessing/ShaderPass.js
 var ShaderPass = class extends Pass {
   /**
    * Constructs a new shader pass.
@@ -3090,7 +3090,7 @@ var ShaderPass = class extends Pass {
   }
 };
 
-// ../kimi-game/node_modules/three/examples/jsm/postprocessing/MaskPass.js
+// node_modules/three/examples/jsm/postprocessing/MaskPass.js
 var MaskPass = class extends Pass {
   /**
    * Constructs a new mask pass.
@@ -3178,7 +3178,7 @@ var ClearMaskPass = class extends Pass {
   }
 };
 
-// ../kimi-game/node_modules/three/examples/jsm/postprocessing/EffectComposer.js
+// node_modules/three/examples/jsm/postprocessing/EffectComposer.js
 var EffectComposer = class {
   /**
    * Constructs a new effect composer.
@@ -3363,7 +3363,7 @@ var EffectComposer = class {
   }
 };
 
-// ../kimi-game/node_modules/three/examples/jsm/postprocessing/RenderPass.js
+// node_modules/three/examples/jsm/postprocessing/RenderPass.js
 import {
   Color
 } from "three";
@@ -3439,7 +3439,7 @@ var RenderPass = class extends Pass {
   }
 };
 
-// ../kimi-game/node_modules/three/examples/jsm/postprocessing/UnrealBloomPass.js
+// node_modules/three/examples/jsm/postprocessing/UnrealBloomPass.js
 import {
   AdditiveBlending,
   Color as Color3,
@@ -3452,7 +3452,7 @@ import {
   WebGLRenderTarget as WebGLRenderTarget2
 } from "three";
 
-// ../kimi-game/node_modules/three/examples/jsm/shaders/LuminosityHighPassShader.js
+// node_modules/three/examples/jsm/shaders/LuminosityHighPassShader.js
 import {
   Color as Color2
 } from "three";
@@ -3507,7 +3507,7 @@ var LuminosityHighPassShader = {
   )
 };
 
-// ../kimi-game/node_modules/three/examples/jsm/postprocessing/UnrealBloomPass.js
+// node_modules/three/examples/jsm/postprocessing/UnrealBloomPass.js
 var UnrealBloomPass = class _UnrealBloomPass extends Pass {
   /**
    * Constructs a new Unreal Bloom pass.
@@ -3846,7 +3846,7 @@ var UnrealBloomPass = class _UnrealBloomPass extends Pass {
 UnrealBloomPass.BlurDirectionX = new Vector22(1, 0);
 UnrealBloomPass.BlurDirectionY = new Vector22(0, 1);
 
-// ../kimi-game/node_modules/three/examples/jsm/postprocessing/OutputPass.js
+// node_modules/three/examples/jsm/postprocessing/OutputPass.js
 import {
   ColorManagement,
   RawShaderMaterial,
@@ -3861,7 +3861,7 @@ import {
   SRGBTransfer
 } from "three";
 
-// ../kimi-game/node_modules/three/examples/jsm/shaders/OutputShader.js
+// node_modules/three/examples/jsm/shaders/OutputShader.js
 var OutputShader = {
   name: "OutputShader",
   uniforms: {
@@ -3949,7 +3949,7 @@ var OutputShader = {
   )
 };
 
-// ../kimi-game/node_modules/three/examples/jsm/postprocessing/OutputPass.js
+// node_modules/three/examples/jsm/postprocessing/OutputPass.js
 var OutputPass = class extends Pass {
   /**
    * Constructs a new output pass.
@@ -4018,7 +4018,7 @@ var OutputPass = class extends Pass {
 // src/big.ts
 import * as THREE from "three";
 
-// ../kimi-game/node_modules/three/examples/jsm/utils/BufferGeometryUtils.js
+// node_modules/three/examples/jsm/utils/BufferGeometryUtils.js
 import {
   BufferAttribute,
   BufferGeometry as BufferGeometry2,
@@ -5506,7 +5506,7 @@ var Render3D = class {
 };
 
 // src/game.ts
-var VERSION = "0.7.0";
+var VERSION = "0.8.0";
 var STEP = 1 / 60;
 var Game = class {
   opts;
@@ -6094,7 +6094,7 @@ function validate(m) {
   if (!m || typeof m !== "object") return { ok: false, errors: ["not an object"], manifest: null };
   if (m.v !== 1 && m.v !== 2) say("v must be 1 or 2");
   const PLACE = /^[a-z][a-z0-9]*(\.[a-z0-9]+)?$/, WORD = /^[a-z0-9][a-z0-9\-]{0,39}$/, REGION = /^([A-Z]{2}|[a-z][a-z\-]{2,29})$/;
-  const words = (v, re, max) => Array.isArray(v) && v.length > 0 && v.length <= max && v.every((x) => typeof x === "string" && re.test(x));
+  const words2 = (v, re, max) => Array.isArray(v) && v.length > 0 && v.length <= max && v.every((x) => typeof x === "string" && re.test(x));
   const creative = (c, where) => {
     if (!c || !str(c.brand, 40)) {
       say(`${where}: brand is required (at most 40 characters)`);
@@ -6127,18 +6127,18 @@ function validate(m) {
   if (!Array.isArray(m.campaigns)) say("campaigns must be a list");
   else {
     if (m.campaigns.length > 16) say("at most 16 campaigns");
-    const ids = /* @__PURE__ */ new Set();
+    const ids2 = /* @__PURE__ */ new Set();
     m.campaigns.slice(0, 16).forEach((c, i) => {
       const where = `campaign ${i + 1}`;
       if (!c || !str(c.id, 40) || !/^[a-z0-9][a-z0-9\-]*$/.test(c.id)) {
         say(`${where}: id is required (lower-case letters, digits, hyphens)`);
         return;
       }
-      if (ids.has(c.id)) {
+      if (ids2.has(c.id)) {
         say(`${where}: id "${c.id}" is used twice`);
         return;
       }
-      ids.add(c.id);
+      ids2.add(c.id);
       if (typeof c.share !== "number" || !(c.share > 0) || c.share > 100) {
         say(`${where}: share is a percentage above 0 and up to 100`);
         return;
@@ -6152,7 +6152,7 @@ function validate(m) {
       const list = c.creatives.map((x, k) => creative(x, `${where}, creative ${k + 1}`)).filter(Boolean);
       const more = {};
       for (const k of ["placements", "exclusive"]) if (c[k] !== void 0) {
-        if (words(c[k], PLACE, 24)) more[k] = c[k];
+        if (words2(c[k], PLACE, 24)) more[k] = c[k];
         else say(`${where}: ${k} is a list of placements such as "board" or "car.wing"`);
       }
       if (c.shares !== void 0) {
@@ -6164,7 +6164,7 @@ function validate(m) {
         else say(`${where}: category is one word in lower case, such as "bank"`);
       }
       if (c.excludes !== void 0) {
-        if (words(c.excludes, WORD, 16)) more.excludes = c.excludes;
+        if (words2(c.excludes, WORD, 16)) more.excludes = c.excludes;
         else say(`${where}: excludes is a list of categories`);
       }
       if (c.priority !== void 0) {
@@ -6176,7 +6176,7 @@ function validate(m) {
         if (!t || typeof t !== "object" || Array.isArray(t)) say(`${where}: target is an object`);
         else {
           for (const k of ["regions", "notRegions"]) if (t[k] !== void 0) {
-            if (!words(t[k], REGION, 80)) say(`${where}: target.${k} lists countries ("KE") and regions ("east-africa")`);
+            if (!words2(t[k], REGION, 80)) say(`${where}: target.${k} lists countries ("KE") and regions ("east-africa")`);
             else {
               const bad = t[k].filter((r) => !/^[A-Z]{2}$/.test(r) && !REGIONS[r]);
               if (bad.length) say(`${where}: target.${k}: unknown region ${bad.join(", ")} (known: ${Object.keys(REGIONS).join(", ")})`);
@@ -6184,11 +6184,11 @@ function validate(m) {
             }
           }
           if (t.languages !== void 0) {
-            if (words(t.languages, /^[a-z]{2,3}(-[a-z0-9]{2,8})?$/, 40)) out.languages = t.languages;
+            if (words2(t.languages, /^[a-z]{2,3}(-[a-z0-9]{2,8})?$/, 40)) out.languages = t.languages;
             else say(`${where}: target.languages lists languages such as "en" or "pt-br"`);
           }
           for (const k of ["scenes", "platforms"]) if (t[k] !== void 0) {
-            if (words(t[k], WORD, 60)) out[k] = t[k];
+            if (words2(t[k], WORD, 60)) out[k] = t[k];
             else say(`${where}: target.${k} is a list of names in lower case`);
           }
           if (t.hours !== void 0) {
@@ -6203,7 +6203,8 @@ function validate(m) {
         if (!t || !str(t.name, 28) || !Array.isArray(t.livery) || t.livery.length !== 3 || !t.livery.every((x) => HEX.test(x))) say(`${where}: team needs a name (at most 28 characters) and livery: three colours like #1a2b3c`);
         else if (t.id !== void 0 && !(typeof t.id === "string" && WORD.test(t.id))) say(`${where}: team.id is the game's name for a team, in lower case`);
         else if (t.short !== void 0 && !str(t.short, 12)) say(`${where}: team.short is at most 12 characters`);
-        else more.team = { id: t.id, name: t.name, short: t.short, livery: [t.livery[0], t.livery[1], t.livery[2]] };
+        else if (t.logo !== void 0 && !(typeof t.logo === "string" && REL.test(t.logo) && !t.logo.includes(".."))) say(`${where}: team.logo must be a picture path beside the manifest (png, jpg or webp)`);
+        else more.team = { id: t.id, name: t.name, short: t.short, livery: [t.livery[0], t.livery[1], t.livery[2]], ...t.logo ? { logo: t.logo } : {} };
       }
       if (list.length) campaigns.push({ id: c.id, advertiser: str(c.advertiser, 60) ? c.advertiser : void 0, share: c.share, from: c.from, until: c.until, games: c.games, ...more, creatives: list.map((x) => ({ ...x, campaign: c.id })) });
     });
@@ -6257,7 +6258,7 @@ function active(m, game2, now = Date.now()) {
   const sum = list.reduce((a, c) => a + c.share, 0);
   return sum > 100 ? list.map((c) => ({ ...c, share: c.share * 100 / sum })) : list;
 }
-function teamsFor(m, a, ids) {
+function teamsFor(m, a, ids2) {
   const out = {}, list = ranked(eligible(m, a).filter((c) => c.team));
   const give = (id2, c) => {
     out[id2] = { ...c.team, id: id2, campaign: c.id, creative: c.creatives[0] };
@@ -6265,12 +6266,12 @@ function teamsFor(m, a, ids) {
   const rest = [];
   for (const c of list) {
     const id2 = c.team.id;
-    if (id2 && ids.includes(id2)) {
+    if (id2 && ids2.includes(id2)) {
       if (!out[id2]) give(id2, c);
     } else if (!id2) rest.push(c);
   }
   for (const c of rest) {
-    const id2 = ids.find((x) => !out[x]);
+    const id2 = ids2.find((x) => !out[x]);
     if (id2) give(id2, c);
   }
   return out;
@@ -6497,6 +6498,7 @@ async function loadImage(path) {
 async function prune(m) {
   const want = /* @__PURE__ */ new Set();
   for (const c of [...m.campaigns.flatMap((x) => x.creatives), ...m.house?.creatives ?? []]) for (const k of ["mark", "board", "billboard", "square", "image"]) if (c[k] && !/^data:|^blob:/.test(c[k])) want.add(src(c[k]));
+  for (const c of m.campaigns) if (c.team?.logo && !/^data:|^blob:/.test(c.team.logo)) want.add(src(c.team.logo));
   for (const k of await store.keys() ?? []) if (!want.has(k)) store.del(k);
 }
 async function preload(list) {
@@ -6574,6 +6576,7 @@ async function accept(text, sig, via, images) {
   state.updated = v.manifest.updated ?? "";
   const mine = eligible(v.manifest, { ...audience(), hour: void 0, scene: void 0 }).concat(v.manifest.campaigns.filter((c) => c.target?.hours || c.target?.scenes));
   await preload([...new Set(mine)].flatMap((c) => c.creatives).concat(houseNow()));
+  await Promise.all([...new Set(mine)].map((c) => c.team?.logo).filter(Boolean).map((p) => loadImage(p)));
   if (via !== "cache") prune(v.manifest);
   return true;
 }
@@ -6744,9 +6747,16 @@ var ads = {
   plan(n, group = "", placement = ALIAS[group] ?? "board") {
     return allocate(n, lineup(state.manifest, audience(), placement), houseNow(), group ? hash(group) % Math.max(1, n) : 0);
   },
-  /** Teams taken over by advertisers: { [team id]: { name, short, livery, creative, campaign } }. ids: the teams that can be taken, the first to go first. */
-  teams(ids) {
-    return teamsFor(state.manifest, audience(), ids);
+  /** Teams taken over by advertisers: { [team id]: { name, short, livery, logo, creative, campaign } }. ids: the teams that can be taken, the first to go first. */
+  teams(ids2) {
+    return teamsFor(state.manifest, audience(), ids2);
+  },
+  /**
+   * A picture of the manifest, once it is loaded (an image to draw), or null: a bought team's logo, a creative's mark.
+   * Pictures arrive after the manifest; onChange tells when.
+   */
+  picture(path) {
+    return path && state.images.get(path) || null;
   },
   /**
    * A canvas holding `rows` adverts stacked top to bottom, kept up to date. Make a texture of `canvas`;
@@ -6897,6 +6907,7 @@ var ads = {
     if (base) state.base = base;
     state.source = "given";
     await preload(eligible(v.manifest, audience()).flatMap((c) => c.creatives));
+    await Promise.all(v.manifest.campaigns.map((c) => c.team?.logo).filter(Boolean).map((p) => loadImage(p)));
     changed();
     return v;
   }
@@ -7034,6 +7045,7 @@ var PLATFORMS = [
 ];
 var QUALITIES = [
   { id: "auto", name: "Automatic (recommended)", w: 1920, h: 1080, fps: 60, kbps: 6e3 },
+  { id: "480p30", name: "480p \xB7 30 fps \xB7 1.5 Mbps (slow computers)", w: 854, h: 480, fps: 30, kbps: 1500 },
   { id: "720p30", name: "720p \xB7 30 fps \xB7 3 Mbps (slow connections)", w: 1280, h: 720, fps: 30, kbps: 3e3 },
   { id: "720p60", name: "720p \xB7 60 fps \xB7 4.5 Mbps", w: 1280, h: 720, fps: 60, kbps: 4500 },
   { id: "1080p30", name: "1080p \xB7 30 fps \xB7 4.5 Mbps", w: 1920, h: 1080, fps: 30, kbps: 4500 },
@@ -7062,9 +7074,15 @@ function drawRate(ms = 600) {
 }
 async function settle(id2) {
   const q = byId(id2);
-  if (q.id !== "auto") return { q, why: "" };
   const fps = await drawRate(), cores = globalThis.navigator?.hardwareConcurrency || 4;
-  const pick = fps < 40 || cores <= 4 ? "720p30" : fps < 55 || cores <= 8 ? "1080p30" : "1080p60", got = byId(pick);
+  if (q.id !== "auto") {
+    if (q.fps > 30 && fps < 40) {
+      const got2 = { ...q, fps: 30, kbps: Math.round(q.kbps * 0.75), name: q.name.replace("60 fps", "30 fps") };
+      return { q: got2, why: `Sending 30 frames a second, not 60: the game itself is drawing ${Math.round(fps)}.` };
+    }
+    return { q, why: "" };
+  }
+  const pick = fps < 24 ? "480p30" : fps < 40 || cores <= 4 ? "720p30" : fps < 55 || cores <= 8 ? "1080p30" : "1080p60", got = byId(pick);
   return { q: got, why: `Automatic chose ${got.name.split(" (")[0]} (the game is drawing ${Math.round(fps)} frames a second on ${cores} processor threads).` };
 }
 var G = globalThis;
@@ -7106,12 +7124,82 @@ function output(id2, patch) {
 }
 var liveCount = () => st.status.outputs.filter((o) => o.state === "live").length;
 var pickMime = (list) => list.find((m) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(m)) ?? "";
+var pointers = null;
+var pointersTurn = 0;
+async function ownPointers(on) {
+  const turn = ++pointersTurn;
+  if (!on) {
+    setTimeout(() => {
+      if (turn === pointersTurn) {
+        pointers?.remove();
+        pointers = null;
+      }
+    }, 2e3);
+    return;
+  }
+  if (pointers || typeof document === "undefined") return;
+  const draw = (fn) => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 32;
+    const g2 = c.getContext("2d");
+    g2.lineJoin = "round";
+    fn(g2);
+    return c.toDataURL("image/png");
+  };
+  const arrow = draw((g2) => {
+    g2.beginPath();
+    g2.moveTo(2, 2);
+    g2.lineTo(2, 23);
+    g2.lineTo(7.5, 18);
+    g2.lineTo(11.5, 27);
+    g2.lineTo(15, 25.5);
+    g2.lineTo(11, 16.5);
+    g2.lineTo(18.5, 16.5);
+    g2.closePath();
+    g2.fillStyle = "#fff";
+    g2.fill();
+    g2.lineWidth = 1.6;
+    g2.strokeStyle = "#000";
+    g2.stroke();
+  });
+  const beam = draw((g2) => {
+    for (const [w, c] of [[4, "#fff"], [1.6, "#000"]]) {
+      g2.lineWidth = w;
+      g2.strokeStyle = c;
+      g2.beginPath();
+      g2.moveTo(11, 4);
+      g2.lineTo(21, 4);
+      g2.moveTo(16, 4);
+      g2.lineTo(16, 28);
+      g2.moveTo(11, 28);
+      g2.lineTo(21, 28);
+      g2.stroke();
+    }
+  });
+  await Promise.all([arrow, beam].map((u) => new Promise((done) => {
+    const im = new Image();
+    im.onload = im.onerror = () => done();
+    im.src = u;
+    setTimeout(done, 1500);
+  })));
+  const every = "*,*::before,*::after,::-webkit-scrollbar,::-webkit-scrollbar-thumb,::-webkit-scrollbar-button,::-webkit-inner-spin-button,::-webkit-outer-spin-button,::-webkit-search-cancel-button,::-webkit-clear-button,::-webkit-slider-thumb,::-webkit-slider-runnable-track,::-webkit-calendar-picker-indicator,::-webkit-resizer,::file-selector-button";
+  pointers = document.createElement("style");
+  pointers.dataset.kimi = "own-pointers";
+  pointers.textContent = `${every}{cursor:url(${arrow}) 2 2,default !important}input:not([type]),input[type=text],input[type=password],input[type=search],input[type=url],input[type=email],input[type=number],textarea,[contenteditable]{cursor:url(${beam}) 16 16,text !important}`;
+  document.head.appendChild(pointers);
+  await new Promise((r) => setTimeout(r, 350));
+}
 async function capture(o = {}) {
   if (st.media) return st.media;
   const fps = o.fps ?? 30, out = new MediaStream(), md = navigator.mediaDevices;
   let video = null;
   if (o.hud !== false && md?.getDisplayMedia && (desk() || G.isSecureContext)) {
     try {
+      if (desk()) {
+        await ownPointers(true);
+        st.cleanup.push(() => ownPointers(false));
+        log("the window's pointers are the game's own while it is captured");
+      }
       const ds = await md.getDisplayMedia({ video: { frameRate: fps, width: { max: o.w ?? 1920 }, height: { max: o.h ?? 1080 } }, audio: false, preferCurrentTab: true, selfBrowserSurface: "include" });
       video = ds.getVideoTracks()[0] ?? null;
       try {
@@ -7668,6 +7756,10 @@ async function rtmp(media2, plan, q) {
   const res = await d.stream.start({ fps: q.fps, outputs: plan.map((x) => ({ id: x.id, name: x.p.name, url: x.to, kbps: x.kbps, scaleH: x.scaleH, copy: x.kbps >= top && !x.scaleH })) });
   for (const [id2, error] of Object.entries(res?.errors ?? {})) output(id2, { state: "failed", error: String(error) });
   if (!res?.ok) throw new Error(res?.error || "The stream could not start.");
+  if (res.warning) {
+    log(res.warning);
+    emit({ note: res.warning });
+  }
   if (!st.hooked) {
     st.hooked = true;
     d.stream.onStatus((s) => {
@@ -7811,6 +7903,7 @@ var CSS2 = `
 .ks select option{color:#111}.ks .row{display:flex;gap:8px}.ks button{flex:1;font:700 14px/1 inherit;color:#eef1f6;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.16);border-radius:6px;padding:11px 12px;cursor:pointer}
 .ks button:hover{background:rgba(255,255,255,.2)}.ks button.live{background:#e0261c;border-color:#ff5a4f}.ks button:disabled{opacity:.45;cursor:default}
 .ks .err{color:#ff8a80;font-size:13px;min-height:18px}.ks .ok{color:#7ee2a0}.ks .warn{color:#ffd27a}
+.ks-crash{z-index:70}.ks-crash pre{max-height:46vh;overflow:auto;background:rgba(0,0,0,.45);padding:10px;border-radius:6px;font:11px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word;user-select:text;margin:0}
 .ks *{box-sizing:border-box}.ks-log{font-size:12px;opacity:.9}.ks-log summary{cursor:pointer;padding:4px 0}.ks-log pre{max-height:180px;overflow:auto;background:rgba(0,0,0,.45);padding:8px;border-radius:6px;white-space:pre-wrap;word-break:break-all;font:11px/1.45 ui-monospace,Menlo,Consolas,monospace;margin:4px 0;user-select:text}
 .ks-dests{display:grid;grid-template-columns:1fr 1fr;gap:6px}.ks-d{background:rgba(255,255,255,.05);border-radius:6px;padding:2px 4px}.ks-d.on{grid-column:1/-1;background:rgba(255,255,255,.09)}
 .ks label.ks-pick{background:none;padding:6px 8px;cursor:pointer}.ks-pick input{width:16px;height:16px;accent-color:#e0261c}.ks-pick b{font-weight:700}.ks-pick em{flex:1;text-align:right;font-style:normal;font-size:12px;opacity:.8}.ks-pick em.good{color:#7ee2a0}.ks-pick em.bad{color:#ff8a80}
@@ -7827,8 +7920,47 @@ function css() {
   }
 }
 var mmss = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+var esc = (t) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+async function crashNotice(root) {
+  let c = null;
+  try {
+    c = await desk()?.crash?.last?.();
+  } catch {
+  }
+  if (!c?.text || root.querySelector(".ks-crash")) return;
+  const el2 = document.createElement("div");
+  el2.className = "ks ks-crash";
+  el2.innerHTML = `<div class="ks-box"><h2>The game did not close properly last time</h2>
+    <p>What happened was written down outside the game, second by second. Copy it and send it to whoever looks after the game. The same is in a file${c.dir ? ` in <b>${esc(c.dir)}</b>` : ""}.</p>
+    <pre data-k="text"></pre>
+    <div class="row"><button class="primary" data-k="copy">Copy</button><button data-k="folder">Open the log folder</button><button data-k="close">Close</button></div></div>`;
+  const $ = (k) => el2.querySelector(`[data-k="${k}"]`);
+  $("text").textContent = c.text;
+  $("copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(c.text);
+      $("copy").textContent = "Copied";
+    } catch {
+      const r = document.createRange();
+      r.selectNodeContents($("text"));
+      const s = getSelection();
+      s?.removeAllRanges();
+      s?.addRange(r);
+    }
+  });
+  $("folder").addEventListener("click", () => {
+    try {
+      desk()?.stream?.openLog?.();
+    } catch {
+    }
+  });
+  $("close").addEventListener("click", () => el2.remove());
+  for (const ev of ["keydown", "keyup", "pointerdown", "mousedown", "click", "wheel"]) el2.addEventListener(ev, (e) => e.stopPropagation());
+  root.appendChild(el2);
+}
 function badge(root) {
   css();
+  setTimeout(() => crashNotice(root), 1500);
   const b = document.createElement("div");
   b.className = "ks-badge";
   root.appendChild(b);
@@ -7843,9 +7975,9 @@ function badge(root) {
   });
   return b;
 }
-function advise(ids, quality) {
+function advise(ids2, quality) {
   const auto = byId(quality).id === "auto", q = auto ? byId("1080p60") : byId(quality);
-  const ps = ids.map((id2) => PLATFORMS.find((p) => p.id === id2)).filter(Boolean), notes = [];
+  const ps = ids2.map((id2) => PLATFORMS.find((p) => p.id === id2)).filter(Boolean), notes = [];
   const upload = ps.reduce((a, p) => a + Math.min(q.kbps, p.kbps) + 160, 0);
   const capH = Math.min(q.h, Math.max(0, ...ps.map((p) => p.maxH))), top = Math.max(0, ...ps.filter((p) => p.kind === "rtmp").map((p) => Math.min(q.kbps, p.kbps)));
   const less = ps.filter((p) => p.kind === "rtmp" && (Math.min(q.kbps, p.kbps) < top || capH > p.maxH));
@@ -7867,7 +7999,6 @@ function panel(root, o = {}) {
     }
   })();
   const on = new Set(Array.isArray(saved.on) ? saved.on : saved.platform ? [saved.platform] : []);
-  const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   el2.innerHTML = `<div class="ks-box"><h2>Stream and record</h2>
     <p>Go live from here, on one service or several at once, or record a clip to upload. With OBS or Streamlabs instead: add this game as a Window Capture; nothing else is needed. All of the game's music and sound is original, so there is nothing to mute for copyright.</p>
     <div class="ks-dests">${PLATFORMS.map((p) => `<div class="ks-d" data-d="${p.id}"><label class="ks-pick"><input type="checkbox" data-on="${p.id}"><b>${esc(p.name)}</b><em data-state="${p.id}"></em></label>
@@ -7880,7 +8011,7 @@ function panel(root, o = {}) {
     <div class="row"><button class="live" data-k="live">Go live</button><button data-k="rec">Record</button><button data-k="close">Close</button></div></div>`;
   const $ = (k) => el2.querySelector(`[data-k="${k}"]`), at = (attr, id2) => el2.querySelector(`[data-${attr}="${id2}"]`);
   for (const ev of ["keydown", "keyup", "keypress", "mousedown", "click", "pointerdown", "wheel"]) el2.addEventListener(ev, (e) => e.stopPropagation());
-  $("quality").value = QUALITIES.some((q) => q.id === saved.quality) ? saved.quality : DEFAULT_QUALITY;
+  $("quality").value = saved.v === 2 && QUALITIES.some((q) => q.id === saved.quality) ? saved.quality : DEFAULT_QUALITY;
   $("hud").value = saved.hud ?? "1";
   $("mic").value = saved.mic ?? "0";
   let caps = { record: true, whip: true, rtmp: false, desktop: false, download: true, sealed: false };
@@ -7978,7 +8109,7 @@ function panel(root, o = {}) {
     const urls = {};
     for (const p of PLATFORMS) if (at("url", p.id) && p.kind !== "whip") urls[p.id] = at("url", p.id).value;
     try {
-      localStorage.setItem("kimi-game:stream", JSON.stringify({ on: chosen().map((p) => p.id), quality: $("quality").value, hud: $("hud").value, mic: $("mic").value, urls }));
+      localStorage.setItem("kimi-game:stream", JSON.stringify({ v: 2, on: chosen().map((p) => p.id), quality: $("quality").value, hud: $("hud").value, mic: $("mic").value, urls }));
     } catch {
     }
   };
@@ -8155,6 +8286,508 @@ float crowdHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.54
   }
 };
 
+// src/phonemes.ts
+var BASE = { "a": "\u0250", "am": "am", "an": "\u0250n", "and": "and", "are": "\u0251\u02D0", "as": "az", "at": "at", "be": "bi\u02D0", "been": "bi\u02D0n", "but": "b\u028Ct", "by": "ba\u026A", "can": "kan", "degrees": "d\u026A\u0261\u0279\u02C8i\u02D0z", "do": "du\u02D0", "does": "d\u028Cz", "eight": "\u02C8e\u026At", "eighteen": "\u02C8e\u026Ati\u02D0n", "eighteenth": "\u02C8e\u026Ati\u02D0n\u03B8", "eighth": "\u02C8e\u026At\u03B8", "eighty": "\u02C8e\u026At\u026A", "eleven": "\u026Al\u02C8\u025Bv\u0259n", "eleventh": "\u026Al\u02C8\u025Bv\u0259n\u03B8", "fifteen": "f\u02C8\u026Afti\u02D0n", "fifteenth": "f\u02C8\u026Afti\u02D0n\u03B8", "fifth": "f\u02C8\u026Af\u03B8", "fiftieth": "f\u02C8\u026Afti\u0259\u03B8", "fifty": "f\u02C8\u026Aft\u026A", "first": "f\u02C8\u025C\u02D0st", "five": "f\u02C8a\u026Av", "for": "f\u0254\u02D0", "fortieth": "f\u02C8\u0254\u02D0ti\u0259\u03B8", "forty": "f\u02C8\u0254\u02D0t\u026A", "four": "f\u02C8\u0254\u02D0", "fourteen": "f\u02C8\u0254\u02D0ti\u02D0n", "fourteenth": "f\u02C8\u0254\u02D0ti\u02D0n\u03B8", "fourth": "f\u02C8\u0254\u02D0\u03B8", "from": "f\u0279\u0252m", "had": "h\u0250d", "has": "h\u0250z", "have": "hav", "he": "hi\u02D0", "her": "h\u025C\u02D0", "him": "h\u026Am", "his": "h\u026Az", "hour": "\u02C8a\u028A\u0250", "hours": "\u02C8a\u028A\u0259z", "hundred": "h\u02C8\u028Cnd\u0279\u026Ad", "i": "a\u026A", "if": "\u026Af", "in": "\u026An", "into": "\u02CC\u026Ant\u0259", "is": "\u026Az", "it": "\u026At", "its": "\u026Ats", "kilometres": "k\u02C8\u026Al\u0259m\u02CCi\u02D0t\u0259z", "me": "mi\u02D0", "million": "m\u02C8\u026Ali\u0259n", "minus": "m\u02C8a\u026An\u0259s", "minute": "m\u02C8\u026An\u026At", "minutes": "m\u02C8\u026An\u026Ats", "my": "ma\u026A", "nine": "n\u02C8a\u026An", "nineteen": "n\u02C8a\u026Anti\u02D0n", "nineteenth": "n\u02C8a\u026Anti\u02D0n\u03B8", "ninety": "n\u02C8a\u026Ant\u026A", "ninth": "n\u02C8a\u026An\u03B8", "number": "n\u02C8\u028Cmb\u0250", "of": "\u0252v", "oh": "\u02C8\u0259\u028A", "on": "\u0252n", "one": "w\u02CC\u0252n", "or": "\u0254\u02D0", "our": "a\u028A\u0259", "per": "p\u025C\u02D0", "percent": "p\u0259s\u02C8\u025Bnt", "plus": "pl\u02C8\u028Cs", "point": "p\u02C8\u0254\u026Ant", "second": "s\u02C8\u025Bk\u0259nd", "seconds": "s\u02C8\u025Bk\u0259ndz", "seven": "s\u02C8\u025Bv\u0259n", "seventeen": "s\u02C8\u025Bv\u0259nt\u02CCi\u02D0n", "seventeenth": "s\u02C8\u025Bv\u0259nt\u02CCi\u02D0n\u03B8", "seventh": "s\u02C8\u025Bv\u0259n\u03B8", "seventy": "s\u02C8\u025Bv\u0259nt\u026A", "she": "\u0283i\u02D0", "six": "s\u02C8\u026Aks", "sixteen": "s\u02C8\u026Aksti\u02D0n", "sixteenth": "s\u02C8\u026Aksti\u02D0n\u03B8", "sixth": "s\u02C8\u026Aks\u03B8", "sixty": "s\u02C8\u026Akst\u026A", "so": "s\u0259\u028A", "some": "s\u028Cm", "ten": "t\u02C8\u025Bn", "tenth": "t\u02C8\u025Bn\u03B8", "than": "\xF0\u0250n", "that": "\xF0at", "the": "\xF0\u0259", "their": "\xF0e\u0259", "them": "\xF0\u025Bm", "there": "\xF0e\u0259", "they": "\xF0e\u026A", "third": "\u03B8\u02C8\u025C\u02D0d", "thirteen": "\u03B8\u02C8\u025C\u02D0ti\u02D0n", "thirteenth": "\u03B8\u02C8\u025C\u02D0ti\u02D0n\u03B8", "thirtieth": "\u03B8\u02C8\u025C\u02D0ti\u0259\u03B8", "thirty": "\u03B8\u02C8\u025C\u02D0t\u026A", "this": "\xF0\u026As", "thousand": "\u03B8\u02C8a\u028Az\u0259nd", "three": "\u03B8\u0279\u02C8i\u02D0", "to": "t\u0259", "twelfth": "tw\u02C8\u025Blf\u03B8", "twelve": "tw\u02C8\u025Blv", "twentieth": "tw\u02C8\u025Bnti\u0259\u03B8", "twenty": "tw\u02C8\u025Bnt\u026A", "two": "t\u02C8u\u02D0", "us": "\u028Cs", "was": "w\u0252z", "we": "wi\u02D0", "were": "w\u025C\u02D0", "who": "hu\u02D0", "will": "w\u026Al", "with": "w\u026A\xF0", "would": "w\u028Ad", "you": "ju\u02D0", "your": "j\u0254\u02D0", "zero": "z\u02C8i\u0259\u0279\u0259\u028A" };
+var LETTER = { "a": "\u02C8e\u026A", "b": "b\u02C8i\u02D0", "c": "s\u02C8i\u02D0", "d": "d\u02C8i\u02D0", "e": "\u02C8i\u02D0", "f": "\u02C8\u025Bf", "g": "d\u0292\u02C8i\u02D0", "h": "\u02C8e\u026At\u0283", "i": "\u02C8a\u026A", "j": "d\u0292\u02C8e\u026A", "k": "k\u02C8e\u026A", "l": "\u02C8\u025Bl", "m": "\u02C8\u025Bm", "n": "\u02C8\u025Bn", "o": "\u02C8\u0259\u028A", "p": "p\u02C8i\u02D0", "q": "kj\u02C8u\u02D0", "r": "\u02C8\u0251\u02D0", "s": "\u02C8\u025Bs", "t": "t\u02C8i\u02D0", "u": "j\u02C8u\u02D0", "v": "v\u02C8i\u02D0", "w": "d\u02C8\u028Cb\u0259lj\u02CCu\u02D0", "x": "\u02C8\u025Bks", "y": "w\u02C8a\u026A", "z": "z\u02C8\u025Bd" };
+var ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
+var TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+var ORD = { one: "first", two: "second", three: "third", five: "fifth", eight: "eighth", nine: "ninth", twelve: "twelfth", twenty: "twentieth", thirty: "thirtieth", forty: "fortieth", fifty: "fiftieth" };
+function cardinal(n) {
+  n = Math.floor(Math.abs(n));
+  if (n < 20) return ONES[n];
+  if (n < 100) return TENS[Math.floor(n / 10)] + (n % 10 ? " " + ONES[n % 10] : "");
+  if (n < 1e3) return ONES[Math.floor(n / 100)] + " hundred" + (n % 100 ? " and " + cardinal(n % 100) : "");
+  if (n < 1e6) return cardinal(Math.floor(n / 1e3)) + " thousand" + (n % 1e3 ? (n % 1e3 < 100 ? " and " : " ") + cardinal(n % 1e3) : "");
+  return String(n).split("").map((d) => ONES[+d]).join(" ");
+}
+function ordinal(n) {
+  const w = cardinal(n).split(" "), last = w[w.length - 1];
+  w[w.length - 1] = ORD[last] ?? (last.endsWith("y") ? last.slice(0, -1) + "ieth" : last + "th");
+  return w.join(" ");
+}
+var digits = (s) => s.split("").map((d) => ONES[+d]).join(" ");
+function words(text) {
+  return text.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, ", ").replace(/\u00b7/g, ", ").replace(/\b(\d+):(\d\d)\.(\d+)\b/g, (_m2, a, b, c) => `${cardinal(+a)} ${+b < 10 ? "oh " + cardinal(+b) : cardinal(+b)} point ${digits(c)}`).replace(/\b(\d+):(\d\d)\b/g, (_m2, a, b) => `${cardinal(+a)} ${+b === 0 ? "" : +b < 10 ? "oh " + cardinal(+b) : cardinal(+b)}`).replace(/\b(\d+)(st|nd|rd|th)\b/g, (_m2, a) => ordinal(+a)).replace(/\bP(\d+)\b/g, (_m2, a) => `P ${cardinal(+a)}`).replace(/#(\d+)/g, (_m2, a) => `number ${cardinal(+a)}`).replace(/(\d),(?=\d{3}\b)/g, "$1").replace(/([+\u2212-])(\d)/g, (_m2, s, d) => `${s === "+" ? "plus" : "minus"} ${d}`).replace(/(\d+)\.(\d+)/g, (_m2, a, b) => `${cardinal(+a)} point ${digits(b)}`).replace(/(\d+)\s*%/g, (_m2, a) => `${cardinal(+a)} percent`).replace(/(\d+)\s*km\/h/g, (_m2, a) => `${cardinal(+a)} kilometres an hour`).replace(/([A-Za-z])(\d)/g, "$1 $2").replace(/(\d)([A-Za-z])/g, "$1 $2").replace(/\d+/g, (a) => a.length > 6 ? digits(a) : cardinal(+a)).replace(/&/g, " and ").replace(/[\/_]/g, " ");
+}
+var VOWEL = /[aeiouɐɑɒɔəɛɜɪʊʌæ]/;
+var RULES = [
+  [/^tion/, "\u0283\u0259n"],
+  [/^sion/, "\u0292\u0259n"],
+  [/^ture/, "t\u0283\u0259"],
+  [/^ough/, "\u0259\u028A"],
+  [/^igh/, "a\u026A"],
+  [/^eigh/, "e\u026A"],
+  [/^augh/, "\u0254\u02D0"],
+  [/^tch/, "t\u0283"],
+  [/^dge/, "d\u0292"],
+  [/^sch/, "\u0283"],
+  [/^ch/, "t\u0283"],
+  [/^sh/, "\u0283"],
+  [/^th/, "\u03B8"],
+  [/^ph/, "f"],
+  [/^wh/, "w"],
+  [/^ck/, "k"],
+  [/^ng/, "\u014B"],
+  [/^qu/, "kw"],
+  [/^gh/, "\u0261"],
+  [/^kn/, "n"],
+  [/^wr/, "\u0279"],
+  [/^ee/, "i\u02D0"],
+  [/^ea/, "i\u02D0"],
+  [/^oo/, "u\u02D0"],
+  [/^ai/, "e\u026A"],
+  [/^ay/, "e\u026A"],
+  [/^ei/, "e\u026A"],
+  [/^ey/, "e\u026A"],
+  [/^oa/, "\u0259\u028A"],
+  [/^ou/, "a\u028A"],
+  [/^ow/, "a\u028A"],
+  [/^oi/, "\u0254\u026A"],
+  [/^oy/, "\u0254\u026A"],
+  [/^au/, "\u0254\u02D0"],
+  [/^aw/, "\u0254\u02D0"],
+  [/^ie/, "i\u02D0"],
+  [/^ue/, "u\u02D0"],
+  [/^eu/, "ju\u02D0"],
+  [/^ew/, "ju\u02D0"],
+  [/^ar/, "\u0251\u02D0"],
+  [/^er/, "\u025C\u02D0"],
+  [/^ir/, "\u025C\u02D0"],
+  [/^ur/, "\u025C\u02D0"],
+  [/^or/, "\u0254\u02D0"],
+  [/^a(?=[^aeiouy]e$)/, "e\u026A"],
+  [/^i(?=[^aeiouy]e$)/, "a\u026A"],
+  [/^o(?=[^aeiouy]e$)/, "\u0259\u028A"],
+  [/^u(?=[^aeiouy]e$)/, "u\u02D0"],
+  [/^e(?=[^aeiouy]e$)/, "i\u02D0"],
+  [/^c(?=[eiy])/, "s"],
+  [/^g(?=[ei])/, "d\u0292"],
+  [/^x/, "ks"],
+  [/^j/, "d\u0292"],
+  [/^y(?=[aeiou])/, "j"],
+  [/^y$/, "i"],
+  [/^y/, "\u026A"],
+  [/^e$/, ""],
+  [/^a/, "a"],
+  [/^e/, "\u025B"],
+  [/^i/, "\u026A"],
+  [/^o/, "\u0252"],
+  [/^u/, "\u028C"],
+  [/^b/, "b"],
+  [/^c/, "k"],
+  [/^d/, "d"],
+  [/^f/, "f"],
+  [/^g/, "\u0261"],
+  [/^h/, "h"],
+  [/^k/, "k"],
+  [/^l/, "l"],
+  [/^m/, "m"],
+  [/^n/, "n"],
+  [/^p/, "p"],
+  [/^q/, "k"],
+  [/^r/, "\u0279"],
+  [/^s/, "s"],
+  [/^t/, "t"],
+  [/^v/, "v"],
+  [/^w/, "w"],
+  [/^z/, "z"]
+];
+var PLAIN = { \u00E0: "a", \u00E1: "a", \u00E2: "a", \u00E4: "a", \u00E3: "a", \u00E5: "a", \u00E7: "s", \u00E8: "e", \u00E9: "e", \u00EA: "e", \u00EB: "e", \u00EC: "i", \u00ED: "i", \u00EE: "i", \u00EF: "i", \u00F1: "n", \u00F2: "o", \u00F3: "o", \u00F4: "o", \u00F6: "o", \u00F5: "o", \u00F8: "o", \u00F9: "u", \u00FA: "u", \u00FB: "u", \u00FC: "u", \u00FD: "y", \u00DF: "ss" };
+function spell(word) {
+  let w = word.toLowerCase().replace(/[^a-z]/g, (c) => PLAIN[c] ?? ""), out = "";
+  if (!w) return "";
+  if (w.length <= 3 && !/[aeiouy]/.test(w)) return w.split("").map((c) => LETTER[c]).join(" ");
+  while (w) {
+    let hit = false;
+    for (const [re, to] of RULES) {
+      const m = re.exec(w);
+      if (m) {
+        out += to;
+        w = w.slice(m[0].length);
+        hit = true;
+        break;
+      }
+    }
+    if (!hit) w = w.slice(1);
+  }
+  out = out.replace(/(.)\1+/g, "$1");
+  const i = out.search(VOWEL);
+  return i < 0 ? out : out.slice(0, i) + "\u02C8" + out.slice(i);
+}
+function phonemes(text, lists = [], missing) {
+  const out = [], src2 = words(text);
+  const re = /([A-Za-zÀ-ÿ]+(?:'[A-Za-z]+)?)|([.,!?;:])|(\s+)|(.)/g;
+  const toks = [];
+  for (let m; m = re.exec(src2); ) {
+    if (m[1]) toks.push({ w: m[1] });
+    else if (m[2]) toks.push({ p: m[2] });
+  }
+  const find = (w) => {
+    for (const l of lists) if (l[w] !== void 0) return l[w];
+    return BASE[w];
+  };
+  const one = (raw) => {
+    const w = raw.toLowerCase();
+    let p = find(w);
+    if (p === void 0 && /^[A-Z]{2,5}$/.test(raw)) p = raw.toLowerCase().split("").map((c) => LETTER[c]).join(" ");
+    if (p === void 0 && w.endsWith("'s")) {
+      const b = find(w.slice(0, -2));
+      if (b !== void 0) p = b + (/[sʃzʒ]$/.test(b) ? "\u026Az" : /[ptkfθ]$/.test(b) ? "s" : "z");
+    }
+    if (p === void 0 && w.length === 1) p = LETTER[w];
+    if (p === void 0) {
+      missing?.add(w);
+      p = spell(w);
+    }
+    return p;
+  };
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (t.p) {
+      if (out.length) out[out.length - 1] += t.p;
+      continue;
+    }
+    let p = one(t.w);
+    if (t.w.toLowerCase() === "the") {
+      const n = toks[i + 1];
+      if (n?.w) {
+        const q = one(n.w).replace(/[ˈˌ]/g, "");
+        if (VOWEL.test(q[0] ?? "")) p = "\xF0i";
+      }
+    }
+    if (p) out.push(p);
+  }
+  return out.join(" ");
+}
+function ids(ph, map) {
+  const out = [...map["^"] ?? []], pad = map["_"] ?? [];
+  for (const ch of ph) {
+    const v = map[ch];
+    if (v) out.push(...v, ...pad);
+  }
+  return out.concat(map["$"] ?? []);
+}
+function sentences(text) {
+  return text.replace(/\s+/g, " ").match(/[^.!?]+[.!?]*["')\]]*\s*/g)?.map((s) => s.trim()).filter(Boolean) ?? [];
+}
+
+// src/voice.ts
+var Voice = class {
+  /** "off": no pack looked for or found. "loading". "ready": lines are spoken. "failed": a pack was found and would not run (voice.error). */
+  state = "off";
+  error = "";
+  /** Spoken or not (captions go on either way). */
+  enabled = true;
+  volume = 1;
+  /** The pack's description: its speakers, sample rate, licence notes. */
+  config = null;
+  oncaption = null;
+  /** Words that were in no list and had to be spelt out (for tests and for the lexicon tool). */
+  missing = /* @__PURE__ */ new Set();
+  lists = [];
+  ctx = null;
+  out = null;
+  worker = null;
+  queue = [];
+  now = null;
+  making = null;
+  seq = 0;
+  cache = /* @__PURE__ */ new Map();
+  cached = 0;
+  /** How many speakers the pack has (0 with no pack). */
+  get speakers() {
+    return this.config?.num_speakers ?? (this.state === "ready" ? 1 : 0);
+  }
+  get ready() {
+    return this.state === "ready";
+  }
+  /** A line is being said (or shown, with no pack). */
+  get speaking() {
+    return !!this.now;
+  }
+  /** Lines waiting, the one being said included. */
+  get waiting() {
+    return this.queue.length + (this.now ? 1 : 0);
+  }
+  /** What is being said now. */
+  get current() {
+    const n = this.now;
+    return n ? { text: n.text, channel: n.o.channel ?? "", who: n.o.who ?? "", priority: n.o.priority ?? 0 } : null;
+  }
+  /** The game's own words and names, as made by tools/voice/lexicon.py. Later lists are looked in first. */
+  lexicon(list) {
+    this.lists.unshift(list);
+  }
+  /** What a text becomes before the voice gets it. */
+  phonemes(text) {
+    return phonemes(text, this.lists, this.missing);
+  }
+  /** Where the speech goes: a node of the game's audio graph (so that streams and recordings carry it). */
+  connect(ctx2, node) {
+    this.ctx = ctx2;
+    this.out = node;
+  }
+  /**
+   * Looks for the voice pack and starts it. In a desktop app the shell hands the files over; on a web page they
+   * are fetched from base. Resolves false when there is no pack (captions only), true when lines will be spoken.
+   */
+  async load(o = {}) {
+    if (this.state === "ready" || this.state === "loading") return this.state === "ready";
+    const desk2 = typeof window !== "undefined" ? window.kimiDesktop?.voice : null;
+    const web = !desk2 && o.base && typeof location !== "undefined" && /^https?:$/.test(location.protocol) && !(typeof window !== "undefined" && window.kimi);
+    if (!desk2 && !web) return false;
+    this.state = "loading";
+    try {
+      const get = async (name) => {
+        if (desk2) {
+          const b = await desk2.read(name);
+          if (!b) throw new Error("no " + name);
+          return b.buffer ? b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) : b;
+        }
+        const r = await fetch(o.base + name);
+        if (!r.ok) throw new Error("no " + name);
+        return r.arrayBuffer();
+      };
+      let cfg;
+      try {
+        cfg = await get("voice.json");
+      } catch {
+        this.state = "off";
+        return false;
+      }
+      this.config = JSON.parse(new TextDecoder().decode(cfg));
+      const [code, wasm, model] = await Promise.all([get("voice-worker.js"), get("ort.wasm"), get("voice.onnx")]);
+      const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+      const w = new Worker(url);
+      await new Promise((ok, no) => {
+        w.onmessage = (e) => e.data.type === "ready" ? ok() : no(new Error(e.data.error ?? "the voice did not start"));
+        w.onerror = (e) => no(new Error(e.message || "the voice worker failed"));
+        w.postMessage({ type: "load", wasm, model }, [wasm, model]);
+      });
+      w.onmessage = (e) => this.made(e.data);
+      w.onerror = (e) => {
+        this.error = e.message || "the voice worker failed";
+        this.state = "failed";
+        this.worker = null;
+        this.flushMaking();
+      };
+      this.worker = w;
+      this.state = "ready";
+      this.pump();
+      return true;
+    } catch (e) {
+      this.state = "failed";
+      this.error = String(e?.message ?? e);
+      return false;
+    }
+  }
+  /** Says a line (or shows it, with no pack). Returns its number. */
+  say(text, o = {}) {
+    const parts = sentences(text);
+    if (!parts.length) {
+      o.onend?.(false);
+      return 0;
+    }
+    const item = { id: ++this.seq, text, o, t: performance.now(), parts, bufs: parts.map(() => null), asked: 0, played: 0, nodes: [], started: false, next: 0, done: false };
+    const p = o.priority ?? 0;
+    let i = this.queue.length;
+    while (i > 0 && (this.queue[i - 1].o.priority ?? 0) < p) i--;
+    this.queue.splice(i, 0, item);
+    if (o.interrupt && this.now && (this.now.o.priority ?? 0) < p) this.end(this.now, false);
+    this.pump();
+    return item.id;
+  }
+  /** Drops the lines of a channel (all of them with none given), the one being said included. */
+  cancel(channel) {
+    const hit = (it) => channel === void 0 || it.o.channel === channel;
+    for (const it of this.queue.filter(hit)) {
+      this.queue.splice(this.queue.indexOf(it), 1);
+      it.done = true;
+      it.o.onend?.(false);
+    }
+    if (this.now && hit(this.now)) this.end(this.now, false);
+  }
+  /** Is a line of this channel waiting or being said? */
+  busy(channel) {
+    return !!this.now && (channel === void 0 || this.now.o.channel === channel) || this.queue.some((q) => channel === void 0 || q.o.channel === channel);
+  }
+  get spoken() {
+    return this.state === "ready" && this.enabled && !!this.ctx && !!this.out && !!this.worker;
+  }
+  key(it, i) {
+    return `${it.o.speaker ?? 0}|${(it.o.rate ?? 1).toFixed(2)}|${it.parts[i]}`;
+  }
+  pump() {
+    const t = performance.now();
+    for (const it of this.queue.slice()) if (!it.started && t - it.t > (it.o.ttl ?? 6) * 1e3) {
+      this.queue.splice(this.queue.indexOf(it), 1);
+      it.done = true;
+      it.o.onend?.(false);
+    }
+    if (this.spoken && !this.making) {
+      for (const it of this.now ? [this.now, ...this.queue] : this.queue) {
+        while (it.asked < it.parts.length) {
+          const c = this.cache.get(this.key(it, it.asked));
+          if (!c) break;
+          it.bufs[it.asked++] = c;
+        }
+        if (it.asked < it.parts.length) {
+          const i = it.asked++, cfg = this.config, inf = cfg.inference ?? {};
+          this.making = { item: it, i };
+          this.worker.postMessage({ type: "say", id: it.id * 1e3 + i, ids: ids(this.phonemes(it.parts[i]), cfg.phoneme_id_map), sid: Math.max(0, Math.min((cfg.num_speakers ?? 1) - 1, it.o.speaker ?? 0)), scales: [inf.noise_scale ?? 0.667, (inf.length_scale ?? 1) / (it.o.rate ?? 1), inf.noise_w ?? 0.8] });
+          break;
+        }
+      }
+    }
+    if (!this.now && this.queue.length) {
+      const it = this.queue[0];
+      if (!this.spoken) {
+        this.queue.shift();
+        this.begin(it);
+        const s = this.seconds(it);
+        it.timer = setTimeout(() => this.end(it, true), s * 1e3);
+      } else if (it.bufs[0]) {
+        this.queue.shift();
+        this.begin(it);
+        this.feed(it);
+      }
+    } else if (this.now && this.spoken) this.feed(this.now);
+  }
+  seconds(it) {
+    return Math.max(1.1, (it.text.split(/\s+/).length * 0.36 + 0.3) / (it.o.rate ?? 1));
+  }
+  begin(it) {
+    this.now = it;
+    it.started = true;
+    it.o.onstart?.();
+    this.oncaption?.({ text: it.text, who: it.o.who ?? "", channel: it.o.channel ?? "", seconds: this.seconds(it) });
+  }
+  end(it, said) {
+    if (it.done) return;
+    it.done = true;
+    clearTimeout(it.timer);
+    for (const n of it.nodes) {
+      try {
+        n.onended = null;
+        n.stop();
+      } catch {
+      }
+    }
+    if (this.now === it) {
+      this.now = null;
+      this.oncaption?.(null);
+    }
+    const q = this.queue.indexOf(it);
+    if (q >= 0) this.queue.splice(q, 1);
+    it.o.onend?.(said);
+    this.pump();
+  }
+  // the sentences that are ready go to the loudspeaker, one after the other
+  feed(it) {
+    const ctx2 = this.ctx;
+    while (it.played < it.parts.length && it.bufs[it.played]) {
+      const pcm = it.bufs[it.played], i = it.played++, rate = this.config?.audio?.sample_rate ?? 22050, tone2 = it.o.tone ?? 1;
+      const buf = ctx2.createBuffer(1, Math.max(1, pcm.length), rate);
+      buf.getChannelData(0).set(pcm);
+      const src2 = ctx2.createBufferSource();
+      src2.buffer = buf;
+      src2.playbackRate.value = tone2;
+      const g2 = ctx2.createGain();
+      g2.gain.value = (it.o.gain ?? 1) * this.volume;
+      this.chain(src2, g2, it.o.effect);
+      g2.connect(this.out);
+      const at = Math.max(ctx2.currentTime + 0.03, it.next);
+      src2.start(at);
+      it.next = at + pcm.length / rate / tone2 + 0.14;
+      it.nodes.push(src2);
+      if (i === it.parts.length - 1) src2.onended = () => this.end(it, true);
+    }
+  }
+  chain(src2, to, effect) {
+    const ctx2 = this.ctx;
+    if (effect === "radio") {
+      const hp = ctx2.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 420;
+      hp.Q.value = 0.8;
+      const lp = ctx2.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 2900;
+      lp.Q.value = 0.9;
+      const ws = ctx2.createWaveShaper(), c = new Float32Array(257);
+      for (let i = 0; i < 257; i++) {
+        const x = i / 128 - 1;
+        c[i] = Math.tanh(x * 3.2) * 0.9;
+      }
+      ws.curve = c;
+      const up = ctx2.createGain();
+      up.gain.value = 1.5;
+      src2.connect(hp);
+      hp.connect(lp);
+      lp.connect(up);
+      up.connect(ws);
+      ws.connect(to);
+    } else if (effect === "hall") {
+      const d = ctx2.createDelay(0.5);
+      d.delayTime.value = 0.17;
+      const fb = ctx2.createGain();
+      fb.gain.value = 0.33;
+      const wet = ctx2.createGain();
+      wet.gain.value = 0.4;
+      const lp = ctx2.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 2400;
+      src2.connect(to);
+      src2.connect(d);
+      d.connect(lp);
+      lp.connect(fb);
+      fb.connect(d);
+      lp.connect(wet);
+      wet.connect(to);
+    } else src2.connect(to);
+  }
+  made(m) {
+    const mk = this.making;
+    this.making = null;
+    if (mk && m.type === "pcm" && m.id === mk.item.id * 1e3 + mk.i) {
+      const pcm = trim(m.pcm);
+      const k = this.key(mk.item, mk.i);
+      this.cache.set(k, pcm);
+      this.cached += pcm.length;
+      while (this.cached > 4e6) {
+        const first = this.cache.keys().next().value;
+        this.cached -= this.cache.get(first).length;
+        this.cache.delete(first);
+      }
+      if (!mk.item.done) mk.item.bufs[mk.i] = pcm;
+    } else if (mk && m.type === "error") {
+      this.error = m.error;
+      if (!mk.item.done) {
+        if (mk.item.started) this.end(mk.item, false);
+        else {
+          mk.item.bufs[mk.i] = new Float32Array(1);
+        }
+      }
+    }
+    this.pump();
+  }
+  flushMaking() {
+    this.making = null;
+    if (this.now) this.end(this.now, false);
+    this.pump();
+  }
+};
+function trim(pcm) {
+  let a = 0, b = pcm.length;
+  const lim = 0.012;
+  while (a < b && Math.abs(pcm[a]) < lim) a++;
+  while (b > a && Math.abs(pcm[b - 1]) < lim) b--;
+  a = Math.max(0, a - 400);
+  b = Math.min(pcm.length, b + 900);
+  return a === 0 && b === pcm.length ? pcm : pcm.slice(a, b);
+}
+var voice = new Voice();
+
 // src/index.ts
 var SHAPES = [
   "ship",
@@ -8182,7 +8815,7 @@ var sprite = Object.fromEntries(
   SHAPES.map((n) => [n, (o = {}) => ({ ...o, shape: n })])
 );
 try {
-  globalThis.kimiGame = { stream, ads, version: VERSION };
+  globalThis.kimiGame = { stream, ads, voice, version: VERSION };
 } catch {
 }
 export {
@@ -8205,6 +8838,7 @@ export {
   ai,
   angleDiff,
   bake,
+  cardinal,
   clamp,
   crowd,
   game,
@@ -8212,12 +8846,16 @@ export {
   lerp,
   load,
   media,
+  ordinal,
   overlap,
+  phonemes,
   raycast,
   raycast3,
   rng,
   save,
   sound,
+  words as spokenWords,
   sprite,
-  stream
+  stream,
+  voice
 };
