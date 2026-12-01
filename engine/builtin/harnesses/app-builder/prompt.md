@@ -52,7 +52,7 @@ How to work:
 
 ---
 
-# kimi/game reference (v0.7)
+# kimi/game reference (v0.8)
 
 A small game engine: one module script, the same calls in 2D (canvas) and 3D (three.js). Keys, mouse, touch, gamepads, title card, pause, game over, high scores, sound and the report are built in.
 
@@ -210,6 +210,24 @@ Entity options:
 - `ads.configure({ game: "my-game" }); await ads.start();` then `ads.plan(n)` gives n adverts (`{ brand, tagline, bg, fg }`), and `ads.atlas(rows, { w: 512, rh: 64 })` gives a canvas with one advert per row (`atlas.row(i)` is its `[v0, v1]`; set `atlas.onRedraw` to refresh your texture). `ads.draw(ctx2d, advert, x, y, w, h)` draws one. The defaults are the house brands; online, a manifest can give advertisers a share. Use them for every board, billboard and sponsor instead of inventing brands.
 - Advertisers choose where they appear, so say what each place is: `ads.plan(n, "cars", "car.wing")`, `ads.atlas(20, { parts: [["board", 12], ["bridge", 4], ["stand", 4]] })` with `atlas.next("bridge")` for the next row of that part. Placements: `board wall billboard building bridge stand pit podium screen car.wing car.sidepod car.nose tyre helmet vehicle team`. Tell the engine what the game has with `ads.inventory([{ placement, count, shape, note }])`, where the player is with `ads.scene("monaco")`, and ask `ads.teams([ids])` for teams an advertiser has taken over (`{ [id]: { name, short, livery: [3 colours], creative } }`). Campaigns can be for a region, a language, an hour or a scene; the device decides for itself and nothing is sent (`ads.setLocal(false)` turns that off). What was fetched stays on the device until it is next online.
 - `crowd.material()` on a surface makes a crowd that moves (UVs: 64 people across per unit of u, 16 rows per unit of v); call `crowd.update(material, dt, excitement 0..1, night 0|1)` each frame. `crowd.flags(n)` is an instanced mesh of waving flags.
+
+## Voices (v0.8)
+
+`voice` speaks lines inside the page (commentary, radio, a narrator), mixed into the game's own sound so that streams carry them. It needs a voice pack beside the game (`dist/voice/`); without one, each line is a caption for the time it would have taken.
+
+```js
+import { voice } from "kimi/game";
+voice.connect(audioContext, node);            // where the speech goes
+await voice.load({ base: "voice/" });         // false: no pack, captions only
+voice.lexicon({ okafor: "əʊkˈɑːfɔː" });       // your own words (tools/voice/lexicon.py makes the list)
+voice.oncaption = (c) => show(c);              // { text, who, channel, seconds } | null
+voice.say("He leads by 2.5 seconds.", { speaker: 104, rate: 1.1, priority: 5, ttl: 6, channel: "tv", who: "Commentary" });
+voice.say("Box this lap.", { speaker: 16, effect: "radio", priority: 8, interrupt: true, channel: "radio" });
+if (voice.speaking) musicGain.gain.value = 0.5;
+voice.cancel("tv");
+```
+
+`speaker`: 0 … `voice.speakers - 1`. `priority`: higher first; `interrupt` cuts a lower line. `ttl`: seconds a line may wait before it is dropped. `effect`: `"radio"` or `"hall"`. `voice.state`: `"off" | "loading" | "ready" | "failed"`. `voice.missing`: words that were in no list. Say that the voices are computer-generated wherever a game uses them, and ship the pack's `NOTICE.txt`.
 
 ## Rules for good games
 - Tag everything that collides. Use `on("hit")` for events and `solid` only for things that must block.
