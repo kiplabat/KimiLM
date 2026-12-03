@@ -5,7 +5,10 @@ launcher, a service file, a script) is read as its KIMILM_* name unless that is 
 passed on to the programs the engine starts."""
 import os
 
-VERSION = "2.37.0"
+# 2.46.1: this is the version the app shows (Settings → About), /api/health answers and every evaluation run is
+# recorded with. It stayed at 2.37.0 through nine releases because only app/package.json was raised. The two are
+# now compared by a test (tests/test_units.py) and by the Linux build before anything is built: raise both.
+VERSION = "2.46.1"
 OLD_PREFIX, PREFIX = "DVA_", "KIMILM_"
 
 

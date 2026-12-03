@@ -1476,3 +1476,11 @@ def test_a_roundtable_prompt_stays_inside_the_models_context():
     assert not table.crowded and "turn 1 word" in body and "The talk (latest last)" in body
     table.squeeze = 0.05                                   # a prompt that did not fit once: far less is carried
     assert "turn 1 word" not in table.body() and table.crowded
+
+
+def test_the_engine_and_the_app_say_the_same_version():
+    """2.46.1: the app shows the engine's version; from 2.38.0 to 2.46.0 it showed 2.37.0."""
+    import kimilm
+    app = json.loads((Path(__file__).resolve().parents[2] / "app" / "package.json").read_text(encoding="utf-8"))
+    lock = json.loads((Path(__file__).resolve().parents[2] / "app" / "package-lock.json").read_text(encoding="utf-8"))
+    assert kimilm.VERSION == app["version"] == lock["version"] == lock["packages"][""]["version"]

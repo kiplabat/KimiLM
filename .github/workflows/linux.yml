@@ -34,6 +34,15 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
 
+      # 2.46.1: the engine carries the version the app shows; a release where only package.json was raised showed
+      # an old number (2.37.0 from 2.38.0 to 2.46.0)
+      - name: The engine and the app say the same version
+        run: |
+          APP="$(node -p "require('./app/package.json').version")"
+          ENGINE="$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' engine/kimilm/__init__.py)"
+          echo "app $APP, engine $ENGINE"
+          [ "$APP" = "$ENGINE" ] || { echo "Raise VERSION in engine/kimilm/__init__.py to $APP" >&2; exit 1; }
+
       - name: Build
         working-directory: app
         env:
