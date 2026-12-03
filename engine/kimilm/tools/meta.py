@@ -125,10 +125,13 @@ async def list_schedules(ctx):
                      for r in rows) or "No scheduled tasks yet."
 
 
-async def save_harness(ctx, name, description, mode, instructions, tools=None, max_steps=8):
+async def save_harness(ctx, name, description, mode, instructions, tools=None, max_steps=8, skills=None):
     spec = {"name": name, "description": description, "type": "loop", "mode": mode,
             "tools": tools or ["files", "web", "memory", "skills"], "max_steps": int(max_steps or 8),
             "connectors": True}
+    if skills:        # 2.46.0: skills the harness always has loaded (only ones that exist)
+        known = {s["name"] for s in ctx.app.skills.all()}
+        spec["skills"] = [s for s in dict.fromkeys(skills) if s in known][:8]
     try:
         h = ctx.app.harnesses.save(spec, prompt=instructions)
     except ValueError as exc:
@@ -183,7 +186,10 @@ TOOLS = [
             "mode": {"enum": ["chat", "agent", "planner"]}, "instructions": {"type": "string"},
             "tools": {"type": "array", "items": {"enum": ["files", "web", "python", "memory", "skills", "automation",
                                                           "vision", "agents"]}},
-            "max_steps": {"type": "integer"}}, ["name", "description", "mode", "instructions"]),
+            "max_steps": {"type": "integer"},
+            "skills": {"type": "array", "items": {"type": "string"},
+                       "description": "names of skills it always works by (loaded from the start)"}},
+           ["name", "description", "mode", "instructions"]),
          save_harness, "automation", changes=True, label="Save harness",
          summary=lambda a: f"Save harness '{a.get('name')}' ({a.get('mode')})"),
 ]

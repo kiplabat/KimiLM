@@ -11,6 +11,12 @@ type "loop"      the model works in a loop with tools. mode = chat (no tools) | 
                  mission (2.9.0, missions.py) is a long-running task: the planner keeps a written understanding
                  of the problem, gives one step at a time to an agent, reads the handoff that agent leaves, and
                  decides the next step from it, until the task is done or a limit is reached.
+                 roundtable (2.46.0, roundtable.py) is a discussion the app runs turn by turn: seats (voices with a
+                 stance and skills) speak in turn for a number of turns or minutes, the app keeps the transcript
+                 and the notes, and a summary closes it. "seats" fixes who sits at the table; without it the
+                 table is set for each request.
+"skills" (2.46.0) names skills whose instructions every agent with this harness has from the start, whatever its
+tools: what it works by is then part of the harness and not left to the model to look up.
 type "pipeline"  a fixed sequence of steps written in Python (like a dataset publisher). The model is
                  asked only bounded questions inside it; the engine runs it as a task and streams its progress.
 
@@ -33,7 +39,19 @@ SCHEMA = {
         "name": {"type": "string", "minLength": 2, "maxLength": 60},
         "description": {"type": "string", "maxLength": 400},
         "type": {"enum": ["loop", "pipeline"]},
-        "mode": {"enum": ["chat", "agent", "planner", "research", "team", "mission"]},
+        "mode": {"enum": ["chat", "agent", "planner", "research", "team", "mission", "roundtable"]},
+        "skills": {"type": "array", "maxItems": 8, "items": {"type": "string", "maxLength": 64}},
+        "seats": {"type": "array", "maxItems": 6, "items": {
+            "type": "object", "required": ["name"], "properties": {
+                "name": {"type": "string", "minLength": 2, "maxLength": 24},
+                "about": {"type": "string", "maxLength": 240},
+                "skills": {"type": "array", "maxItems": 3, "items": {"type": "string", "maxLength": 64}},
+                "harness": {"type": "string"}, "model": {"type": "string"},
+                "role": {"enum": ["worker", "strategist", "vision"]}}}},
+        "turns": {"type": "integer", "minimum": 2, "maximum": 5000},
+        "minutes": {"type": "number", "minimum": 0, "maximum": 10080},
+        "turn_words": {"type": "integer", "minimum": 30, "maximum": 400},
+        "notes_every": {"type": "integer", "minimum": 2, "maximum": 60},
         "tools": {"type": "array", "items": {"type": "string"}},
         "connectors": {"type": "boolean"},
         "max_steps": {"type": "integer", "minimum": 1, "maximum": 60},

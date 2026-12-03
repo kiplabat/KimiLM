@@ -40,7 +40,7 @@ from .meter import purpose as usage_purpose
 from .db import now
 from .forecast import pretty_seconds, pretty_tokens
 from .abilities import SKILL_IDS
-from .orchestrator import SETTLED, Orchestra, _clip, same_objection
+from .orchestrator import GRANTABLE, SETTLED, Orchestra, _clip, clean_grant, same_objection
 from .providers import is_cloud
 
 DEFAULT_LIMITS = {"hours": 8.0, "steps": 40, "step_minutes": 45, "tokens": 0, "cost": 0.0}
@@ -98,6 +98,7 @@ def clean_setup(setup, app):
     from .runner import ROLES
     setup = setup if isinstance(setup, dict) else {}
     ids = [h["id"] for h in loop_harnesses(app)]
+    skills = {s["name"] for s in app.skills.enabled()}
     team, seen = [], set()
     for member in (setup.get("team") or [])[:8]:
         if not isinstance(member, dict):
@@ -111,9 +112,14 @@ def clean_setup(setup, app):
             model = None
         team.append({"name": name, "harness": member.get("harness") if member.get("harness") in ids else "agent",
                      "role": member.get("role") if member.get("role") in ROLES else None,
-                     "about": " ".join(str(member.get("about") or "").split())[:200], "model": model})
+                     "about": " ".join(str(member.get("about") or "").split())[:200], "model": model,
+                     # 2.46.0: the skills this agent works by on every step, and the tool groups it may have
+                     # (None: whatever its harness has)
+                     "skills": [s for s in dict.fromkeys(member.get("skills") or []) if s in skills][:3]
+                     if isinstance(member.get("skills"), list) else [],
+                     "tools": clean_grant(member.get("tools"))})
     if not team:
-        team = [{"name": "Agent", "harness": "agent", "role": None, "model": None,
+        team = [{"name": "Agent", "harness": "agent", "role": None, "model": None, "skills": [], "tools": None,
                  "about": "general work with files, the web, the browser, code and commands"}]
     allow = [g for g in dict.fromkeys(setup.get("allow") or []) if g in ALLOWABLE]
     return {"name": " ".join(str(setup.get("name") or "").split())[:70],
@@ -125,8 +131,13 @@ def clean_setup(setup, app):
             "when": " ".join(str(setup.get("when") or "").split())[:80]}
 
 
-def setup_schema(harness_ids, scheduled):
+def setup_schema(harness_ids, scheduled, skills=None, grant=None):
     from .runner import ROLES
+    member = {}
+    if skills:
+        member["skills"] = {"type": "array", "maxItems": 3, "items": {"enum": list(skills)}}
+    if grant:
+        member["tools"] = {"type": "array", "maxItems": len(grant), "items": {"enum": list(grant)}}
     props = {
         "name": {"type": "string", "maxLength": 60},
         "goal": {"type": "string", "maxLength": 1500},
@@ -135,7 +146,7 @@ def setup_schema(harness_ids, scheduled):
         "team": {"type": "array", "minItems": 1, "maxItems": 5, "items": {
             "type": "object", "required": ["name", "harness", "about"], "properties": {
                 "name": {"type": "string", "maxLength": 30}, "harness": {"enum": list(harness_ids)},
-                "role": {"enum": list(ROLES)}, "about": {"type": "string", "maxLength": 160}}}},
+                "role": {"enum": list(ROLES)}, "about": {"type": "string", "maxLength": 160}, **member}}},
         "limits": {"type": "object", "required": ["hours", "steps"], "properties": {
             "hours": {"type": "number"}, "steps": {"type": "integer"}, "step_minutes": {"type": "integer"}}},
         "allow": {"type": "array", "maxItems": len(ALLOWABLE), "items": {"enum": list(ALLOWABLE)}},
@@ -158,6 +169,9 @@ async def plan_setup(app, text, scheduled=False, model=None):
     harnesses = loop_harnesses(app)
     options = "; ".join(f"{h['id']}: {(h.get('description') or '')[:70]}" for h in harnesses)
     allow = "; ".join(f"{k}: {v}" for k, v in ALLOWABLE.items())
+    skill_index = app.skills.index() if app.db.setting("assign_skills", True) else ""
+    skill_names = [s["name"] for s in app.skills.enabled()][:40] if skill_index else []
+    grant = list(GRANTABLE) if app.db.setting("grant_tools", True) else []
     ids = app.connectors.usable()             # what is installed is what the task can use
     try:
         await app.connectors.learn(ids)
@@ -176,7 +190,13 @@ async def plan_setup(app, text, scheduled=False, model=None):
         "several steps whose order depends on what is found (research, building or fixing something, "
         "checking and securing a system).\n"
         "- team: the kinds of agent the work needs, one to four. name: a role name such as Researcher, Coder, "
-        f"Reviewer, Writer. harness: {options}. role: {ROLE_HELP} about: what this agent is for.\n"
+        f"Reviewer, Writer. harness: {options}. role: {ROLE_HELP} about: what this agent is for."
+        + (" skills: up to three skills (reusable instructions) this agent works by on every step, from the list "
+           "below; leave it out when none fits." if skill_index else "")
+        + (" tools: the tool groups this agent may have, only what its part of the work needs (" + ", ".join(grant)
+           + "); it never gets more than its harness has, and left out it has all of its harness's tools."
+           if grant else "") + "\n"
+        + ("  Skills:\n" + skill_index + "\n" if skill_index else "") +
         "- limits: hours of work and number of steps that are enough but not wasteful (a small task: 1 hour, "
         "8 steps; a large one: 8 hours, 40 steps), and step_minutes, the longest one step may take.\n"
         f"- allow: what it may do without asking me each time, only what the task really needs — {allow}. "
@@ -200,8 +220,8 @@ async def plan_setup(app, text, scheduled=False, model=None):
                 out = await app.llm.json([
                     {"role": "system", "content": "You set up work for AI agents. Be concrete and economical."},
                     {"role": "user", "content": prompt}],
-                    setup_schema([h["id"] for h in harnesses], scheduled), max_tokens=1400, temperature=0.2,
-                    server=server)
+                    setup_schema([h["id"] for h in harnesses], scheduled, skill_names, grant), max_tokens=1400,
+                    temperature=0.2, server=server)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -275,8 +295,12 @@ def parse_handoff(text):
     return out
 
 
-def move_schema(harness_ids, roles, most=2, models=None, skills=None):
+def move_schema(harness_ids, roles, most=2, models=None, skills=None, use_skills=None, grant=None):
     extra = {}
+    if use_skills:    # 2.46.0: the skills the step's agent starts with, and the tool groups it gets
+        extra["use_skills"] = {"type": "array", "maxItems": 3, "items": {"enum": list(use_skills)}}
+    if grant:
+        extra["tools"] = {"type": "array", "maxItems": len(grant), "items": {"enum": list(grant)}}
     if skills:        # 2.32.0: the kind of work, and the model that measured best at it
         extra["skill"] = {"enum": list(skills)}
     if models:
@@ -459,7 +483,8 @@ class Mission(Orchestra):
         if not name:                          # no name given: the member with that harness, else the first one
             return next((m for m in self.team if harness and m["harness"] == harness), self.team[0])
         new = {"name": name, "harness": harness or "agent", "about": _clip(raw.get("goal"), 120),
-               "role": raw.get("role") if raw.get("role") in self.roles() else None, "model": None}
+               "role": raw.get("role") if raw.get("role") in self.roles() else None, "model": None,
+               "skills": self.known_skills(raw.get("use_skills")), "tools": None}
         if len(self.team) < 12:
             self.team.append(new)
             self.logline(f"The planner added an agent to the team: {name} ({new['harness']}).")
@@ -495,7 +520,11 @@ class Mission(Orchestra):
                           "done_when": r.get("done_when") or "", "loop": bool(r.get("loop")),
                           "expects": r.get("expects") or [], "agent": who["name"], "harness": who["harness"],
                           "role": who.get("role"), "model": who.get("model"),
-                          "skill": r.get("skill"), "limits": {"time_limit_minutes": minutes}})
+                          "skill": r.get("skill"), "limits": {"time_limit_minutes": minutes},
+                          # 2.46.0: the member's own skills, then the ones the planner adds for this step; the
+                          # tools the planner gives the step, inside what the set-up gave the member
+                          "use_skills": list(who.get("skills") or []) + list(r.get("use_skills") or []),
+                          "tools": r.get("tools"), "may": who.get("tools")})
             # 2.32.0: the planner's choice of model for this step, when the member has none of its own
             if not who.get("model") and r.get("model") in self.choice_ids():
                 items[-1].update(model=r["model"], model_why=r.get("model_why"), model_by="planner")
@@ -674,7 +703,9 @@ class Mission(Orchestra):
         from .runner import ROLE_HELP
         used, lim = self.spent(), self.limits
         options = "; ".join(f"{h['id']}: {(h.get('description') or '')[:70]}" for h in self.turn.team_harnesses())
-        team = "; ".join(f"{m['name']} ({m['harness']}" + (f": {m['about']}" if m.get("about") else "") + ")"
+        team = "; ".join(f"{m['name']} ({m['harness']}" + (f": {m['about']}" if m.get("about") else "")
+                         + (f"; works by the skills {', '.join(m['skills'])}" if m.get("skills") else "")
+                         + (f"; may use only {', '.join(m['tools'])}" if m.get("tools") else "") + ")"
                          for m in self.team)
         parts = [
             "You run a long task for me. Agents on my computer do the work one step at a time; you never do it "
@@ -758,7 +789,7 @@ class Mission(Orchestra):
             "and fix. expects: files it must save. minutes: only when a step needs longer than usual (it ran "
             "out of time while it was still getting somewhere).\n"
             "- outline: the few phases you expect after that; change it when the findings change the plan.\n"
-            + self.models_text(False) +
+            + self.assign_text() + self.models_text(False) +
             "Never repeat a step that passed. When a step failed, try another way or a smaller piece, not the "
             "same thing again. JSON only.")
         return "\n\n".join(parts)
@@ -867,7 +898,8 @@ class Mission(Orchestra):
                         else "The planner is working out how to start…")
             ids = self.choice_ids()
             schema = move_schema(self.harness_ids, self.roles(), 2 if self.sequence else self.max_parallel,
-                                 models=ids or None, skills=SKILL_IDS if ids else None)
+                                 models=ids or None, skills=SKILL_IDS if ids else None,
+                                 use_skills=self.skill_names() or None, grant=self.grantable() or None)
             with usage_purpose("planner"):           # counted as the planner's work in Usage (2.27.0)
                 return (await turn.complete(messages + [{"role": "user", "content": self.move_prompt()}],
                                             schema=schema, max_tokens=1800, temperature=0.2))["json"]

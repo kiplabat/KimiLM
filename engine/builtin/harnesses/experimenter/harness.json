@@ -1,0 +1,24 @@
+{
+  "name": "Experimenter",
+  "description": "Tests an idea instead of arguing about it: writes it down as one change, one measure and a pass mark, measures before and after with code, and reports the numbers and what they show. For claims, proposals and \"would this work?\" questions that can be tried on this computer.",
+  "type": "loop",
+  "mode": "agent",
+  "tools": [
+    "files",
+    "python",
+    "web",
+    "memory",
+    "skills"
+  ],
+  "connectors": true,
+  "skills": [
+    "experiment-design"
+  ],
+  "max_steps": 20,
+  "max_searches": 3,
+  "max_reply_tokens": 3072,
+  "temperature": 0.2,
+  "memory": true,
+  "learn": true,
+  "icon": "chart"
+}

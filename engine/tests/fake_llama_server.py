@@ -29,7 +29,13 @@ that are not there (the same error twice); "broken code" runs code that fails th
 program" calls run_python although its kit has no Python, then (with all its tools) writes the step's file in code;
 "need my permission" reports at once that it needs a key. A fresh agent (its brief says an earlier attempt
 "stopped early") just answers. "Long task: needs a key it lacks" is a long-running task whose first step reports
-that; after my answer the planner gives a step that uses the mirror."""
+that; after my answer the planner gives a step that uses the mirror.
+
+Roundtables (2.46.0): a set-up request (schema with topic + agenda) seats an Optimist and a Pessimist (and a double
+to be dropped); "table that cannot be set" fails that call; "unhurried table" writes its turns slowly. A turn (the system prompt says "roundtable") is a line
+of words that differ from turn to turn. Words in the request change the turns: "parrot table" (every turn is the
+same sentence), "closes early" (a first try that ends the debate, then a real turn), "chatty seats" (a turn that
+goes on in another speaker's name). The note-taker settles one point; the closing summary gives a verdict."""
 import argparse
 import asyncio
 import json
@@ -122,6 +128,8 @@ def decide(body):
     text = text_of(last_user.get("content"))
     if "show system prompt" in text and not after_tool:        # tests read what reached the prompt
         return {"text": (msgs[0]["content"][:8000] + " || " + text[:6000]).replace("\n", " ")}
+    if msgs and msgs[0]["role"] == "system" and text_of(msgs[0].get("content")).startswith("You take part in a roundtable"):
+        return {"text": roundtable_turn(text), "delay": 0.06 if "unhurried table" in text else 0}
     for trigger, tool, key in (("search earlier chats for ", "search_chats", "query"),
                                ("search knowledge for ", "search_knowledge", "query"),
                                ("note decision: ", "update_project_notes", "text"),
@@ -233,6 +241,40 @@ def decide(body):
             + handoff(text)}
 
 
+VOCAB = ("amber birch cedar delta ember fjord grove harbor island jasper kettle lagoon meadow nectar orchard "
+         "pebble quarry ridge saffron timber umber valley willow yarrow zephyr anchor basalt canyon dune estuary "
+         "fallow glacier heath inlet juniper knoll ledge marsh nettle oasis prairie quill reef steppe thicket "
+         "upland vale wharf yew zenith arbor brook cairn dell eddy fen").split()
+
+
+def roundtable_turns(last):
+    """How many turns the talk in a roundtable prompt has so far (the ones that left the prompt included)."""
+    talk = last.split("(latest last):\n", 1)[-1].split("\n\nNow it is")[0].split("\n\nThis call you are not a seat")[0]
+    shown = 0 if "(nobody has spoken yet)" in talk else len([b for b in talk.split("\n\n") if b.strip()])
+    first = re.search(r"The talk from turn (\d+)", last)
+    return shown + (int(first.group(1)) - 1 if first else 0)
+
+
+def roundtable_turn(last):
+    """One turn of a roundtable, or its closing summary (2.46.0)."""
+    import random
+    n = roundtable_turns(last)
+    if "you write the closing summary" in last:
+        return f"Verdict: after {n} turns the table holds that a first test is worth running. Next: run that test."
+    name = re.search(r"Now it is (.+?)'s turn\.", last).group(1)
+    line = " ".join(random.Random(n * 7919 + 13).sample(VOCAB, 10))
+    if "parrot table" in last:
+        return "The impossibility is the only possibility, and that is all there is."
+    if "closes early" in last and "(From the app) Your last try was not kept" not in last:
+        return "There is no more to it, so this debate ends here."
+    if "chatty seats" in last:
+        other = "Pessimist" if name != "Pessimist" else "Optimist"
+        return f"{name}: I say {line}.\n{other}: and I answer with something nobody asked me for at all."
+    if "The host has just spoken" in last:
+        return f"To the host's point, {line}."
+    return f"I say {line}."
+
+
 def step_goal(last, said=None):
     """The agent's own task in a brief of a planned run ("Your task …") or a long-running task ("Your step …").
     In a later round of the same step the last message is the planner's objection: all of it counts then."""
@@ -288,6 +330,25 @@ def mission_move(body, users):
     if "Connected services the agents have tools for" in last:       # what the planner was told about connectors
         told = last.split("Connected services the agents have tools for (what each promises):\n", 1)[1].split("\n")[0]
         move["understanding"] += " The planner was told of these services: " + told[:200]
+    if "skilled relay" in users:                      # 2.46.0: steps that are given skills and tools by the planner
+        if n == 0:
+            move["steps"] = [step("Check", "show system prompt", agent="Checker", harness="reviewer",
+                                  use_skills=["closing-summary"], tools=["python", "web"])]
+        elif n == 1:
+            move["steps"] = [step("Count", "say hello and compute the average with Python and search the web",
+                                  agent="Counter", use_skills=["experiment-design"])]
+        else:
+            move["decision"] = "finish"
+        return move
+    if "panel first" in users:                        # 2.46.0: a step that is a roundtable, then one that builds on it
+        if n == 0:
+            move["steps"] = [step("Discuss", "Hold a roundtable of 4 turns on whether greetings should be short.",
+                                  agent="Panel", harness="roundtable")]
+        elif n == 1:
+            move["steps"] = [step("Write up", "say hello and write what the panel settled")]
+        else:
+            move["decision"] = "finish"
+        return move
     if "hits a blocker" in users:
         if n == 0:
             move["steps"] = [step("Fetch", "say hello and report a blocker")]
@@ -445,11 +506,28 @@ def structured(schema, body):
         return {"lines": lines}
     if "decision" in props and "steps" in props:      # a long-running task's next move (2.9.0)
         return mission_move(body, users)
+    if "topic" in props and "agenda" in props:        # a roundtable's table is set (2.46.0)
+        if "table that cannot be set" in users:
+            return None
+        out = {"topic": "Whether the plan in the request can work",
+               "agenda": ["What does the plan need?", "What could stop it?", "What should be done first?"]}
+        if "seats" in props:
+            known = props["seats"]["items"]["properties"].get("skills", {}).get("items", {}).get("enum", [])
+            out["seats"] = [{"name": "Optimist", "about": "argues that it can work", "skills": [k for k in known if k == "builder"]},
+                            {"name": "Pessimist", "about": "argues that it cannot", "skills": [k for k in known if k == "skeptic"]},
+                            {"name": "optimist", "about": "a double to be dropped"}]
+        return out
+    if "settled" in props and "avoid" in props:       # a roundtable's note-taker
+        n = roundtable_turns(text_of(body["messages"][-1].get("content")))
+        return {"settled": [f"After turn {n} the table agrees that a small test comes first."],
+                "open": ["Which test comes first?"], "avoid": []}
     if "team" in props and "limits" in props:         # the set-up of a task, with values to be repaired
         harnesses = props["team"]["items"]["properties"]["harness"]["enum"]
         out = {"name": "Greeting study", "goal": "Collect greetings and write them up, without asking anything.",
                "done_when": "a report of the greetings exists", "kind": "reply" if "single-reply-task" in users else "mission",
-               "team": [{"name": "Researcher", "harness": "agent", "role": "worker", "about": "finds greetings"},
+               "team": [{"name": "Researcher", "harness": "agent", "role": "worker", "about": "finds greetings",
+                         **({"skills": ["checking-results", "checking-results"], "tools": ["web", "files", "web"]}
+                            if "skills" in props["team"]["items"]["properties"] else {})},
                         {"name": "Writer", "harness": "writer" if "writer" in harnesses else "agent",
                          "about": "writes the report"},
                         {"name": "researcher", "harness": "agent", "about": "a duplicate to be dropped"}],

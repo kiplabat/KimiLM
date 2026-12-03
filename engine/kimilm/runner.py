@@ -470,7 +470,7 @@ class Turn:
             trained = rt.trained_ctx(self.model_id) or asked
             return {"ctx": max(2048, min(asked, trained)), "parallel": 1}
         need = self.rough_need()
-        if self.harness.get("mode", "agent") != "chat":
+        if self.harness.get("mode", "agent") not in ("chat", "roundtable"):
             steps = int(self.limits.get("max_steps") or self.harness.get("max_steps") or 10)
             need += min(steps * 900, 6000)
         need = max(need, self.ctx_need)
@@ -895,6 +895,9 @@ class Turn:
             parts.append("The folders you may use, and where new files go, are given with each request.")
         if self.harness.get("system_prompt"):
             parts.append(self.harness["system_prompt"].strip())
+        kit = self.preloaded_skills()
+        if kit:
+            parts.append(kit)
         if self.project and (self.project.get("instructions") or "").strip():
             parts.append(f"Project “{self.project['name']}” instructions:\n{self.project['instructions'].strip()}")
         # Memory, notes and knowledge passages chosen for this request are NOT here: they change from request to
@@ -929,6 +932,23 @@ class Turn:
             # 2.19.0: a model never retypes what a tool returned, and never works from a cut-off copy of it
             parts.append(SAVE_RULE)
         return "\n\n".join(parts)
+
+    def preloaded_skills(self):
+        """2.46.0: the skills a harness names ("skills") are part of its instructions: every agent with the harness
+        has them from its first word, with or without the tools to load skills. They sit in the system prompt, the
+        same for every chat with this harness, so a model reads them once and takes them from its cache."""
+        out = []
+        for name in dict.fromkeys(self.harness.get("skills") or []):
+            skill = self.app.skills.get(name)
+            if not skill or not skill.get("enabled"):
+                continue
+            if self.ctx is not None:
+                self.ctx.loaded_skills.add(skill["id"])
+            out.append(f"# Skill: {skill['name']}\n{(skill.get('body') or '').strip()[:4000]}")
+        if not out:
+            return ""
+        return "You work by these skills (they are loaded: follow them, no need to load them again):\n\n" + \
+            "\n\n".join(out)
 
     def history(self):
         rows = self.db.all("SELECT * FROM messages WHERE chat_id=? ORDER BY created, rowid", (self.chat["id"],))
@@ -1048,7 +1068,7 @@ class Turn:
         else:
             rows = self.db.all("SELECT content FROM messages WHERE chat_id=?", (self.chat["id"],))
             history = sum(estimate_tokens(r["content"]) for r in rows)
-        tools = 0 if self.harness.get("mode") == "chat" else 3000 + 4500
+        tools = 0 if self.harness.get("mode") in ("chat", "roundtable") else 3000 + 4500
         return int((history + tools + self.max_reply) * 1.2)
 
     def prefit(self):
@@ -1116,6 +1136,8 @@ class Turn:
                     await self.run_mission()
                 elif self.harness.get("mode") == "team":
                     await self.run_orchestra()
+                elif self.harness.get("mode") == "roundtable":
+                    await self.run_roundtable()
                 else:
                     await self.hold_model()
                     await self.run_loop()
@@ -1832,6 +1854,14 @@ class Turn:
             await mission.final(messages)
         finally:
             mission.close()
+
+    async def run_roundtable(self):
+        """A discussion the app runs turn by turn (2.46.0, roundtable.py). A chat has one table: a new message
+        goes on with it (the host speaking), as a stopped or cut-off one goes on where it was."""
+        from .roundtable import Roundtable
+        await self.hold_model()
+        self.new_ctx()
+        await Roundtable(self).run()
 
     async def agent_loop(self, messages, tools, max_steps):
         use_json = self.harness.get("tool_mode") == "json"

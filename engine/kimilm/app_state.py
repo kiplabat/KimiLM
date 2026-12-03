@@ -63,6 +63,9 @@ DEFAULT_SETTINGS = {
     # only the tool groups its goal calls for; escalate_models: a step that keeps failing moves to a stronger
     # model; check_model: "" (the planner's) | smallest | a model id; writing_budget_seconds: result length hint
     "resume_runs": "ask", "lean_tools": True, "escalate_models": True, "check_model": "",
+    # 2.46.0: assign_skills: a planner (and a task's set-up) gives agents the skills they work by; grant_tools: it
+    # says which tool groups each agent gets (a set-up's are a limit, a step's are the planner's choice inside it)
+    "assign_skills": True, "grant_tools": True,
     "writing_budget_seconds": 180,
     # 2.8.0: learned_model_choice: a step whose model nobody fixed runs on the model that did such steps best here
     "learned_model_choice": True, "runs_kept": 300,

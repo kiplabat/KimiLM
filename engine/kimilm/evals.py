@@ -553,7 +553,7 @@ class Evals:
     SETTINGS = ("agent_order", "team_mode", "step_rounds", "verify_results", "check_model", "lean_tools",
                 "escalate_models", "fit_context", "prompt_snapshots", "reading_budget_seconds",
                 "writing_budget_seconds", "learned_model_choice", "max_reply_tokens",
-                "choose_step_models", "planner_model")
+                "choose_step_models", "planner_model", "assign_skills", "grant_tools")
 
     def settings(self):
         return {k: self.db.setting(k) for k in self.SETTINGS}

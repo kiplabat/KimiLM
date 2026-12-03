@@ -12,7 +12,7 @@ import { BarList, Columns, delta, fmt, Legend, OTHER, Series, SLOTS, Tile, WeekH
 const PERIODS = [{ d: 1, label: "Today" }, { d: 7, label: "7 days" }, { d: 30, label: "30 days" }, { d: 90, label: "90 days" }, { d: 365, label: "1 year" }];
 const PURPOSE: Record<string, string> = {
   chat: "Chats", agent: "Agents of a team", planner: "The planner", check: "Checking results", schedule: "Scheduled tasks",
-  eval: "Evaluations", memory: "Memory and learning", snapshot: "Reading instructions once (snapshots)", other: "Other",
+  eval: "Evaluations", memory: "Memory and learning", snapshot: "Reading instructions once (snapshots)", roundtable: "Roundtables", other: "Other",
 };
 const TOP = 6;
 // each kind of work keeps its colour whatever its rank (colour follows the thing, never the order)

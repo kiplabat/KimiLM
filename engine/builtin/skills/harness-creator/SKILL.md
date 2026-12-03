@@ -15,9 +15,14 @@ Modes:
 Tool groups: `files`, `web`, `python`, `memory`, `skills`, `automation` (schedules and harnesses).
 Give only the groups the job needs: fewer tools = shorter prompts = faster and more reliable on a local model.
 
+Skills: a harness can name skills it always works by (`skills`, by name). Their instructions are then part of
+the harness from the first word, so put the method in a skill when several harnesses share it, and keep the
+harness's own instructions to its role. For a discussion between several voices, do not write a harness: the
+built-in Roundtable harness runs one for any question.
+
 ## Steps
 1. Clarify the job, the inputs it works from, and what a finished result looks like.
-2. Choose the mode, tool groups and a step limit (6-12 for agent, 12-20 for planner).
+2. Choose the mode, tool groups, a step limit (6-12 for agent, 12-20 for planner) and the skills it always has.
 3. Write instructions (Markdown, under ~40 lines): role, step-by-step method, quality rules, output format.
 4. Save with `save_harness`. Tell the user they can pick it from the harness menu in any chat, or use it in a
    scheduled task.

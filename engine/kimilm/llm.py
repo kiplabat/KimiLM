@@ -322,7 +322,7 @@ class LLM:
 
     # ------------------------------------------------------------------ calls
     async def complete(self, messages, *, schema=None, tools=None, max_tokens=1024, temperature=0.2,
-                       thinking=False, timeout=900, server=None, on_status=None, on_token=None):
+                       thinking=False, timeout=900, server=None, on_status=None, on_token=None, stop=None):
         """One call, returned whole. With a schema, returns the parsed object in result['json'] (or raises).
         Local models are streamed underneath, so the watchdog sees a stuck model (timeout applies to online
         models, which have their own adapters)."""
@@ -331,8 +331,10 @@ class LLM:
             return await picked.adapter.complete(messages, schema=schema, tools=tools, max_tokens=max_tokens,
                                                  temperature=temperature, thinking=thinking, timeout=timeout)
         await self.prepare(picked, messages, tools, on_status)
+        # stop (2.46.0): texts at which a local model stops writing (a roundtable turn ends at the next speaker's
+        # name); an online model's adapter has no such setting, and the caller cuts the reply itself
         body = self._body(self._local(messages), tools=tools, schema=schema, max_tokens=max_tokens,
-                          temperature=temperature, thinking=thinking, stream=True)
+                          temperature=temperature, thinking=thinking, stream=True, stop=stop)
         end = {}
         async for kind, value in self._events(picked, body):
             if kind == "end":
