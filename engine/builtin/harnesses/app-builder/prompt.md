@@ -52,7 +52,7 @@ How to work:
 
 ---
 
-# kimi/game reference (v0.8)
+# kimi/game reference (v0.9)
 
 A small game engine: one module script, the same calls in 2D (canvas) and 3D (three.js). Keys, mouse, touch, gamepads, title card, pause, game over, high scores, sound and the report are built in.
 
@@ -76,6 +76,7 @@ g.start("play");
 - `g.scene(name, (s, params) => {…})`: define a scene. A `"title"` scene runs behind the title card (attract mode).
 - `g.start("play")`, `g.restart()`, `g.over({ score, message, win, title })`: shows the score and the top five, then any key restarts.
 - Seeded random: `g.rand(a, b)`, `g.int(a, b)`, `g.pick(list)`, `g.chance(p)`.
+- `g.alpha` (0..1: how far the picture is between two steps; things you draw yourself in a custom pipeline go between where they were a step ago and where they are now by this much, or they stutter).
 - `g.slowmo(scale, seconds)`, `g.freeze(seconds)` (hit-stop), `g.flash(color)`, `g.time`, `g.input`, `g.three` (3D: `{ THREE, scene, camera, renderer }`), `g.ctx` (2D canvas).
 - Built-in keys: P/Esc pause, M sound on/off, F3 engine report.
 
