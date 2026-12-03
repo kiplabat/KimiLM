@@ -147,7 +147,21 @@ class RunFit:
 
 
 # ---------------------------------------------------------------------- schemas
-def _task_props(harness_ids, roles, agents=None, models=None, skills=None):
+# 2.46.0: the tool groups a planner (or a task's set-up) may give to one agent. Every agent keeps the tools to
+# install what it lacks; starting agents of its own is not for a planner to hand out.
+GRANTABLE = ("files", "web", "browser", "browsing", "python", "memory", "skills", "automation", "vision", "images",
+             "sound", "video", "devices")
+
+
+def clean_grant(raw, keep_files=False):
+    """Tool groups as a planner or a set-up names them → the ones that exist, each once; None when it named none."""
+    out = [g for g in dict.fromkeys(raw or []) if g in GRANTABLE] if isinstance(raw, (list, tuple)) else []
+    if out and keep_files and "files" not in out:
+        out.insert(0, "files")                # a step's agent always can read what it builds on and leave files
+    return out or None
+
+
+def _task_props(harness_ids, roles, agents=None, models=None, skills=None, use_skills=None, grant=None):
     props = {"id": {"type": "string", "maxLength": 12}, "name": {"type": "string", "maxLength": 40},
              "goal": {"type": "string", "maxLength": 900}, "done_when": {"type": "string", "maxLength": 240},
              "depends_on": {"type": "array", "maxItems": 6, "items": {"type": "string", "maxLength": 12}},
@@ -161,11 +175,15 @@ def _task_props(harness_ids, roles, agents=None, models=None, skills=None):
     if models:
         props["model"] = {"enum": list(models)}
         props["model_why"] = {"type": "string", "maxLength": 200}
+    if use_skills:    # 2.46.0: the skills (reusable instructions) a step's agent works by, and the tools it gets
+        props["use_skills"] = {"type": "array", "maxItems": 3, "items": {"enum": list(use_skills)}}
+    if grant:
+        props["tools"] = {"type": "array", "maxItems": len(grant), "items": {"enum": list(grant)}}
     return props
 
 
 def plan_schema(harness_ids, roles, max_tasks, allow_direct, agents=None, parts=False, models=None, skills=None,
-                planners=None):
+                planners=None, use_skills=None, grant=None):
     props = {"approach": {"enum": ["direct", "team"] if allow_direct else ["team"]},
              "reason": {"type": "string", "maxLength": 200}}
     if planners:  # 2.32.0: hand the planning of this request to a model that plans better
@@ -180,7 +198,8 @@ def plan_schema(harness_ids, roles, max_tasks, allow_direct, agents=None, parts=
         **props,
         "tasks": {"type": "array", "minItems": 0 if (allow_direct or planners) else 1, "maxItems": max_tasks,
                   "items": {"type": "object", "required": ["id", "name", "goal", "done_when"],
-                            "properties": _task_props(harness_ids, roles, agents, models, skills)}},
+                            "properties": _task_props(harness_ids, roles, agents, models, skills, use_skills,
+                                                      grant)}},
         "final": {"type": "string", "maxLength": 300}}}
 
 
@@ -305,7 +324,7 @@ def lean_kit(goal, harness_groups=None):
 
 # the fields of a step that are saved so a run can continue after a stop, a crash or a restart
 SAVED = ("id", "name", "goal", "done_when", "depends_on", "role", "harness", "agent", "model", "limits", "status",
-         "auto_model", "chosen", "kit", "started_at", "skill", "model_why", "model_by",
+         "auto_model", "chosen", "kit", "started_at", "skill", "model_why", "model_by", "use_skills", "may",
          "attempts", "output", "files", "loop", "expects", "rounds", "feedback", "partial", "note", "result_file",
          "chat_id", "used", "forecast", "brief_tokens", "kind", "best", "error", "result_state", "full_kit",
          "more_time", "tried_fresh")
@@ -459,7 +478,7 @@ class Orchestra:
         out = {k: t.get(k) for k in ("id", "name", "agent", "done_when", "depends_on", "role", "harness", "model",
                                      "status", "attempts", "chat_id", "progress", "note", "files", "wait_reason",
                                      "rounds", "loop", "partial", "forecast", "used", "result_file", "kind", "kit", "team",
-                                     "skill", "model_why", "model_by")}
+                                     "skill", "model_why", "model_by", "use_skills", "may")}
         out["goal"] = _clip(t.get("goal"), 400)
         out["output"] = _clip(t.get("output"), 700)
         if t.get("flag"):                     # how its latest round stopped, when it stopped fast (2.20.0)
@@ -513,13 +532,20 @@ class Orchestra:
             agent = (str(r.get("agent") or "").strip()[:40]) or None
             loop = bool(r.get("loop"))
             expects = [str(x).strip()[:80] for x in (r.get("expects") or []) if str(x).strip()][:4]
+            limits = dict(r.get("limits") or {})
+            given = clean_grant(r.get("tools"), keep_files=True) if self.grantable() else None
+            if given and not limits.get("tools"):
+                limits["tools"] = given        # 2.46.0: the planner said which tools this step's agent gets
             item = {"id": tid, "name": (str(r.get("name") or tid).strip() or tid)[:40], "goal": goal[:1500],
                     "done_when": (r.get("done_when") or "").strip()[:300], "depends_on": list(r.get("depends_on") or []),
                     "role": role, "harness": harness, "agent": agent, "model": r.get("model"),
                     "skill": r.get("skill") if r.get("skill") in SKILL_IDS else None,
                     "model_why": (str(r.get("model_why") or "").strip()[:200]) or None,
                     "model_by": r.get("model_by") or ("planner" if r.get("model") and r.get("model_why") else None),
-                    "limits": r.get("limits") or {}, "status": "waiting", "attempts": 0, "output": "", "files": [],
+                    "limits": limits, "status": "waiting", "attempts": 0, "output": "", "files": [],
+                    # 2.46.0: use_skills: skills whose instructions the agent starts with; may: the tool groups its
+                    # team member was given in the task's set-up (a limit no later step or recovery goes beyond)
+                    "use_skills": self.known_skills(r.get("use_skills")), "may": clean_grant(r.get("may")),
                     "loop": loop, "expects": expects, "rounds": self.rounds + 2 if loop else self.rounds,
                     "feedback": [], "_stated": bool(r.get("depends_on")),
                     # 2.31.0: an explicit [] says "needs nothing": it may run at once; left out says nothing
@@ -596,6 +622,42 @@ class Orchestra:
         for t in auto:
             t["auto_model"] = True             # nobody fixed its model: it may be chosen from measured results
         self.turn.assign_models(auto)
+
+    # ------------------------------------------------------------------ 2.46.0: skills and tools given by the planner
+    def skill_names(self):
+        """The skills a planner may give to a step's agent: the ones that are installed and switched on."""
+        if not self.db.setting("assign_skills", True):
+            return []
+        return [s["name"] for s in self.app.skills.enabled()][:40]
+
+    def grantable(self):
+        return list(GRANTABLE) if self.db.setting("grant_tools", True) else []
+
+    def known_skills(self, names):
+        known = set(self.skill_names())
+        return [n for n in dict.fromkeys(names or []) if n in known][:3] if isinstance(names, (list, tuple)) else []
+
+    def assign_text(self):
+        """What a planner reads about giving a step's agent its skills and its tools."""
+        names, groups = self.skill_names(), self.grantable()
+        return (("- use_skills: skills (reusable instructions) the step's agent starts with, when one fits its work: "
+                 + ", ".join(names) + ". Leave it out when none fits.\n" if names else "")
+                + ("- tools: the tool groups the step's agent gets, only the ones the step needs (a short tool list "
+                   "makes a small model faster and surer): " + ", ".join(groups) + ". Left out, the app chooses "
+                   "them from the goal. An agent never gets more than its harness has.\n" if groups else ""))
+
+    def skills_text(self, t):
+        """The instructions of the skills a step was given, for its agent's first message: it works by them from
+        its first word and does not have to find and load them."""
+        out = []
+        for name in t.get("use_skills") or []:
+            skill = self.app.skills.get(name)
+            if skill and skill.get("enabled"):
+                out.append(f"# Skill: {skill['name']}\n{(skill.get('body') or '').strip()[:3000]}")
+        if not out:
+            return ""
+        return "\n\nSkills for this step (they are loaded: work by them, no need to load them again):\n\n" + \
+            "\n\n".join(out)
 
     # ------------------------------------------------------------------ 2.32.0: models chosen by measured skill
     def model_choices(self):
@@ -747,7 +809,7 @@ class Orchestra:
             'both prices","harness":"agent"} then {"id":"t2","name":"Price changes","goal":"Using the table from t1, '
             'compute the percentage change per product with Python and save changes.csv.","done_when":"changes.csv '
             'exists and lists every product with its change","depends_on":["t1"],"loop":true,"expects":["changes.csv"]}.\n'
-            + self.models_text(allow_direct) +
+            + self.assign_text() + self.models_text(allow_direct) +
             "- 'final' says what the final answer must contain." + roster)
         # 2.32.0: a model that measured clearly better at planning may take the planning over (Settings → Teams)
         better = self.better_planners()
@@ -761,7 +823,8 @@ class Orchestra:
                        + "; ".join(f"{c['id']} ({why})" for c, why in better[:3]) + ".")
         schema = plan_schema(self.harness_ids, self.roles(), limit, allow_direct, self.agents(),
                              parts=not self.sequence, models=ids or None, skills=SKILL_IDS if ids else None,
-                             planners=[c["id"] for c, _ in better[:3]] if handoff else None)
+                             planners=[c["id"] for c, _ in better[:3]] if handoff else None,
+                             use_skills=self.skill_names() or None, grant=self.grantable() or None)
         out = None
         try:
             if better and (self.db.setting("planner_model", "decide") or "decide") == "best":
@@ -1177,8 +1240,12 @@ class Orchestra:
         if self.lean and not limits.get("tools") and (t.get("harness") or "agent") == "agent" and not t.get("full_kit"):
             groups = self.harness_of(t).get("tools")
             limits["tools"] = lean_kit(f"{t['goal']} {t.get('done_when') or ''}", groups)
+        if t.get("may"):
+            # what its team member was given in the set-up is a limit: the kit chosen for the step stays inside it
+            limits["tools"] = [g for g in (limits.get("tools") or t["may"]) if g in t["may"]] or list(t["may"])
         t["kit"] = limits.get("tools")
         if not chat_id:
+            message += self.skills_text(t)     # 2.46.0: a new agent starts with the skills its step was given
             name = t.get("agent") or t["name"]
             chat = self.app.create_chat(project_id=parent.get("project_id"), title=f"{name}: {t['goal'][:60]}",
                                         model=model, harness=t.get("harness") or "agent",
@@ -1587,6 +1654,8 @@ class Orchestra:
             return (everything | {x for x in g if x in ON_REQUEST}) if "*" in g else set(g)
         current = self.harness_of(t)
         kit = (t.get("limits") or {}).get("tools") or t.get("kit")
+        if t.get("may") and group not in t["may"]:
+            return None                        # 2.46.0: the set-up does not give this agent that tool: nobody adds it
         if group in groups_of(current) and kit and group not in kit:
             t["full_kit"] = True
             t["limits"] = {k: v for k, v in (t.get("limits") or {}).items() if k != "tools"}

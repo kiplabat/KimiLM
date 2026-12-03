@@ -4907,3 +4907,191 @@ def test_planner_gives_steps_to_the_model_that_measured_best_and_can_hand_planni
         for rid in ("eval_skill_a", "eval_skill_b"):
             c.delete(f"/api/evals/{rid}")
         c.delete(f"/api/models/{other}")
+
+
+# ---------------------------------------------------------------------------------------------- roundtables (2.46.0)
+def table_of(engine, chat_id, folder="roundtable"):
+    d = engine["tmp"] / "data" / "workspaces" / chat_id / folder
+    turns = [json.loads(line) for line in (d / "transcript.jsonl").read_text(encoding="utf-8").splitlines()]
+    return json.loads((d / "state.json").read_text(encoding="utf-8")), turns, d
+
+
+def run_table(c, text, timeout=120, **chat):
+    chat = c.post("/api/chats", json={"harness": "roundtable", **chat}).json()
+    job = c.post(f"/api/chats/{chat['id']}/messages", json={"text": text}).json()
+    assert wait_job(c, job["job_id"], timeout)["status"] == "done"
+    return chat["id"], last_assistant(c, chat["id"])
+
+
+def test_a_roundtable_is_run_by_the_app_turn_by_turn(engine):
+    """The app sets the table, gives the turns in order, takes notes, and ends the talk after the turns asked for.
+    The transcript is the app's own file: one line per kept turn."""
+    c = engine["client"]
+    ids = {h["id"]: h for h in c.get("/api/bootstrap").json()["harnesses"]}
+    assert ids["roundtable"]["mode"] == "roundtable" and {"reviewer", "experimenter"} <= set(ids)
+    chat_id, msg = run_table(c, "Hold a roundtable of 8 turns: can the plan work?")
+    state, turns, d = table_of(engine, chat_id)
+    assert [t["n"] for t in turns] == list(range(1, 9))
+    assert [t["speaker"] for t in turns] == ["Optimist", "Pessimist"] * 4      # seats take turns; the double was dropped
+    assert [t["phase"] for t in turns] == ["opening"] * 2 + ["exploring"] * 4 + ["closing"] * 2
+    assert len({t["text"] for t in turns}) == 8
+    assert state["status"] == "done" and state["topic"] == "Whether the plan in the request can work"
+    assert [s["skills"] for s in state["seats"]] == [["builder"], ["skeptic"]]   # skills chosen for the seats
+    assert state["limit"]["turns"] == 8 and len(state["agenda"]) == 3
+    assert state["notes"]["settled"] == ["After turn 8 the table agrees that a small test comes first."]
+    assert state["noted"] == 8 and state["window"] == 6                      # older turns left the prompt
+    text = msg["content"]
+    assert text.startswith("**Roundtable:** Whether the plan") and "**Agenda:**" in text and "ends after 8 turns" in text
+    assert text.count("**Optimist:**") == 4 and "**Summary**" in text and "Verdict: after 8 turns" in text
+    assert str(d / "transcript.md") in text and "## Summary after turn 8" in (d / "transcript.md").read_text(encoding="utf-8")
+    assert {"turn-taking", "builder", "skeptic", "claims-ledger", "closing-summary"} <= set(msg["meta"]["skills_loaded"])
+    # every call of a talk shares its beginning: the rules, how a turn is written and the seats' cards
+    assert msg["meta"]["stats"]["cached_tokens"] > msg["meta"]["stats"]["prompt_tokens"]
+
+
+def test_a_roundtable_keeps_no_repeats_no_early_endings_and_no_borrowed_voices(engine):
+    c = engine["client"]
+    # every turn is the same sentence: the first is kept, the rest are not, and the talk ends when two rounds
+    # passed with nothing new
+    chat_id, msg = run_table(c, "A roundtable of 20 turns at a parrot table: can it work?")
+    state, turns, _ = table_of(engine, chat_id)
+    assert len(turns) == 1 and state["passed"] == 4 and state["ended"] == "the seats had nothing new to add"
+    assert state["notes"]["avoid"] == ["The impossibility is the only possibility, and that is all there is."]
+    assert any(s["type"] == "note" and "ended early" in s["text"] for s in msg["meta"]["steps"])
+    assert "**Summary**" in msg["content"]
+    # a turn that closes the debate is asked for again, with the reason
+    chat_id, msg = run_table(c, "A roundtable of 4 turns where everyone closes early: can it work?")
+    state, turns, _ = table_of(engine, chat_id)
+    assert len(turns) == 4 and not any("ends here" in t["text"] for t in turns) and not state.get("passed")
+    # a model that goes on in another seat's name: only its own turn is kept
+    chat_id, msg = run_table(c, "A roundtable of 4 turns with chatty seats: can it work?")
+    _, turns, _ = table_of(engine, chat_id)
+    assert len(turns) == 4 and all(t["text"].startswith("I say ") and "nobody asked" not in t["text"] for t in turns)
+    # the table cannot be set by the model: the request is the topic and the usual seats sit down
+    chat_id, msg = run_table(c, "A table that cannot be set, for 3 turns: is tea better than coffee?")
+    state, turns, _ = table_of(engine, chat_id)
+    assert [s["name"] for s in state["seats"]] == ["Skeptic", "Builder", "Synthesizer"] and len(turns) == 3
+    assert state["topic"].startswith("A table that cannot be set") and state["seats"][0]["skills"] == ["skeptic"]
+
+
+def test_a_roundtable_hears_its_host_goes_on_after_a_stop_and_takes_another_stretch(engine):
+    c = engine["client"]
+    chat = c.post("/api/chats", json={"harness": "roundtable"}).json()
+    job = c.post(f"/api/chats/{chat['id']}/messages", json={"text": "An unhurried table of 10 turns: can it work?"}).json()
+    time.sleep(1.5)
+    r = c.post(f"/api/chats/{chat['id']}/messages", json={"text": "What would it cost?", "mode": "steer"}).json()
+    assert r["state"] == "steer"
+    for _ in range(100):                           # until a seat has answered the host
+        seen = table_of(engine, chat["id"])[1]
+        if any(t["speaker"] == "Host" for t in seen[:-1]):
+            break
+        time.sleep(0.1)
+    c.post(f"/api/chats/{chat['id']}/stop")
+    assert wait_job(c, job["job_id"])["status"] == "cancelled"
+    state, turns, _ = table_of(engine, chat["id"])
+    assert state["status"] == "running" and 2 <= len(turns) < 10
+    host = next(i for i, t in enumerate(turns) if t["speaker"] == "Host")
+    assert turns[host]["text"] == "What would it cost?" and turns[host + 1]["text"].startswith("To the host's point")
+    kept = [t["text"] for t in turns]
+    # going on: from where it was, with the limit it had, and nothing said before is written again
+    job = c.post(f"/api/chats/{chat['id']}/messages", json={"text": "continue"}).json()
+    assert wait_job(c, job["job_id"], 120)["status"] == "done"
+    state, turns, _ = table_of(engine, chat["id"])
+    assert state["status"] == "done" and [t["n"] for t in turns] == list(range(1, 12))     # ten turns and the host's
+    assert [t["text"] for t in turns][:len(kept)] == kept and sum(t["speaker"] == "Host" for t in turns) == 1
+    msg = last_assistant(c, chat["id"])
+    assert msg["content"].startswith("*The roundtable continues from turn") and "**Summary**" in msg["content"]
+    # a message after the end is the host again, and the table takes another stretch
+    job = c.post(f"/api/chats/{chat['id']}/messages", json={"text": "And who would pay? Take 4 turns."}).json()
+    assert wait_job(c, job["job_id"], 120)["status"] == "done"
+    state, turns, _ = table_of(engine, chat["id"])
+    assert len(turns) == 16 and turns[11]["speaker"] == "Host" and state["limit"]["from"] == 12
+    assert state["limit"]["turns"] == 16 and turns[12]["text"].startswith("To the host's point")
+
+
+def test_a_roundtable_runs_on_a_schedule_and_as_a_step_of_a_long_task(engine):
+    c = engine["client"]
+    s = c.post("/api/schedules", json={"name": "Weekly panel", "when": "every monday at 09:00", "harness": "roundtable",
+                                       "prompt": "A roundtable of 4 turns: what went well this week?"}).json()
+    run = c.post(f"/api/schedules/{s['id']}/run").json()
+    assert wait_job(c, run["job_id"], timeout=120)["status"] == "done"
+    chat = c.get(f"/api/chats/{run['chat_id']}").json()
+    assert chat["origin"] == "schedule" and chat["harness"] == "roundtable"
+    assert len(table_of(engine, run["chat_id"])[1]) == 4 and "**Summary**" in last_assistant(c, run["chat_id"])["content"]
+    c.delete(f"/api/schedules/{s['id']}")
+    # in a long-running task the planner gives a step to the roundtable like to any other harness; its reply is
+    # the summary, and the handoff the planner reads is built by the app from the notes
+    chat_id, status, msg = start_task(c, "Long task with a panel first: are short greetings better?")
+    assert status == "done", msg["content"]
+    team = team_of(msg)
+    assert [(t["name"], t["harness"], t["status"]) for t in team["tasks"]][0] == ("Discuss", "roundtable", "done")
+    first = team["mission"]["handoffs"][0]
+    assert first["done"].startswith("Verdict: after 4 turns") and "transcript.md" in first["done"]
+    assert first["found"] == "After turn 4 the table agrees that a small test comes first."
+    assert first["next"] == "Settle or test this open point: Which test comes first?"
+    panel = team["tasks"][0]["chat_id"]
+    state, turns, d = table_of(engine, chat_id, "team/roundtable-" + panel[-6:])
+    assert len(turns) == 4 and state["limit"]["seconds"] > 0          # a step's talk fits into the step's time
+    assert "### s1 Discuss (done)" in first_user_text(c, team["tasks"][1]["chat_id"])
+
+
+# ---------------------------------------------------------------------------------------------- skills and tools given to agents (2.46.0)
+def agent_reply(c, chat_id):
+    return next(m for m in c.get(f"/api/chats/{chat_id}").json()["messages"] if m["role"] == "assistant")
+
+
+def test_a_harness_brings_its_skills_and_a_planner_gives_each_step_skills_and_tools(engine):
+    c = engine["client"]
+    # the built-in skill whose description has a colon in it is read (it had no description, so nobody chose it)
+    listed = {s["name"]: s for s in c.get("/api/skills").json()["skills"]}
+    assert listed["data-analysis"]["description"].startswith("Use when analysing a data file")
+    assert {"turn-taking", "skeptic", "builder", "synthesizer", "claims-ledger", "experiment-design", "agenda-setting",
+            "closing-summary", "checking-results"} <= set(listed)
+    # a harness's own skills are in its instructions from the first word, with no tool to load them
+    h = c.post("/api/harnesses", json={"spec": {"name": "Plain summariser", "type": "loop", "mode": "chat",
+                                                "skills": ["closing-summary", "not-installed"]},
+                                       "prompt": "Sum things up."}).json()
+    assert h["skills"] == ["closing-summary", "not-installed"]
+    chat = c.post("/api/chats", json={"harness": h["id"]}).json()
+    msg = say(c, chat["id"], "show system prompt")
+    assert "You work by these skills" in msg["content"] and "# Skill: closing-summary" in msg["content"]
+    assert "not-installed" not in msg["content"] and msg["meta"]["skills_loaded"] == ["closing-summary"]
+    c.delete(f"/api/harnesses/{h['id']}/delete")
+    # a long-running task: the planner gives a step skills and tools (files always go with them)
+    chat_id, status, msg = start_task(c, "Long task: a skilled relay.")
+    assert status == "done", msg["content"]
+    team = team_of(msg)
+    check, count = team["tasks"]
+    assert (check["harness"], check["use_skills"], check["kit"]) == ("reviewer", ["closing-summary"], ["files", "python", "web"])
+    brief = first_user_text(c, check["chat_id"])
+    assert "Skills for this step" in brief and "# Skill: closing-summary" in brief
+    seen = agent_reply(c, check["chat_id"])["content"]
+    assert "# Skill: checking-results" in seen               # the Reviewer harness's own skill, in its system prompt
+    assert (count["harness"], count["use_skills"], count["kit"]) == ("agent", ["experiment-design"], ["files", "web", "python"])
+    members = {m["name"]: m for m in team["mission"]["team"]}
+    assert members["Checker"]["skills"] == ["closing-summary"] and members["Checker"]["harness"] == "reviewer"
+    # what the set-up gave a team member is a limit for every step it does, and its skills go with it
+    setup = {"team": [{"name": "Counter", "harness": "agent", "about": "counts", "skills": ["builder", "nope"],
+                       "tools": ["files", "memory", "nope"]}]}
+    chat_id, status, msg = start_task(c, "Long task: a skilled relay with a set-up.", setup=setup)
+    assert status == "done", msg["content"]
+    team = team_of(msg)
+    count = team["tasks"][1]
+    assert count["may"] == ["files", "memory"] and count["kit"] == ["files"], count      # python and web are not its to use
+    assert count["use_skills"] == ["builder", "experiment-design"]
+    brief = first_user_text(c, count["chat_id"])
+    assert "# Skill: builder" in brief and "# Skill: experiment-design" in brief
+    counter = next(m for m in team["mission"]["team"] if m["name"] == "Counter")
+    assert counter["skills"] == ["builder"] and counter["tools"] == ["files", "memory"]
+    # a planner writing a set-up names skills and tools per agent; code keeps what exists, once
+    s = c.post("/api/missions/plan", json={"text": "Study greetings and report on them."}).json()["setup"]
+    assert s["team"][0]["skills"] == ["checking-results"] and s["team"][0]["tools"] == ["web", "files"]
+    assert s["team"][1]["skills"] == [] and s["team"][1]["tools"] is None
+    # both can be switched off: the planner is then not asked, and nothing is given
+    c.put("/api/settings", json={"assign_skills": False, "grant_tools": False})
+    try:
+        chat_id, status, msg = start_task(c, "Long task: a skilled relay, switched off.")
+        check = team_of(msg)["tasks"][0]
+        assert status == "done" and check["use_skills"] == [] and "python" not in (check["kit"] or [])
+    finally:
+        c.put("/api/settings", json={"assign_skills": True, "grant_tools": True})

@@ -22,7 +22,14 @@ def parse_skill_md(text):
         try:
             meta = yaml.safe_load(m.group(1)) or {}
         except yaml.YAMLError:
+            # 2.46.0: a description with a colon in it ("…a dataset: profiling, cleaning…") is not valid YAML when
+            # it is not in quotes, and the skill then had no description at all, so no agent ever chose it (the
+            # built-in data-analysis skill was one). The lines are read as they are written instead.
             meta = {}
+            for line in m.group(1).splitlines():
+                key, sep, value = line.partition(":")
+                if sep and re.match(r"^[A-Za-z_][\w-]*$", key.strip()):
+                    meta[key.strip()] = value.strip().strip("\"'")
         body = m.group(2)
     return meta if isinstance(meta, dict) else {}, body.strip()
 

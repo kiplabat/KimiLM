@@ -1378,3 +1378,101 @@ def test_queued_messages_are_released_after_a_restart(tmp_path, monkeypatch):
     queued = app.db.get("messages", "u1")["meta"]
     assert queued.get("not_sent") == "restart" and "pending" not in queued
     app.db.conn.close()
+
+
+# ---------------------------------------------------------------------------------------------- roundtables (2.46.0)
+def test_a_roundtable_reads_its_length_from_the_request():
+    from kimilm import roundtable as rt
+    assert rt.limits_from("Debate this for 48 hours and keep it going") == {"turns": None, "minutes": 2880.0}
+    assert rt.limits_from("a roundtable of 30 turns") == {"turns": 30, "minutes": None}
+    assert rt.limits_from("five voices, 4 rounds, 90 minutes", seats=5) == {"turns": 20, "minutes": 90.0}
+    assert rt.limits_from("2.5 days of it")["minutes"] == 3600 and rt.limits_from("no length here") == {"turns": None, "minutes": None}
+    brief = ("The task as a whole (for context only): debate for 48 hours.\n\nYour step (s3 “Discuss”): hold a "
+             "roundtable of 6 turns on the cost.\n\nDone when: a summary")
+    assert rt.limits_from(rt.own_part(brief, agent=True)) == {"turns": 6, "minutes": None}     # the step's, not the task's
+    assert rt.own_part(brief, agent=False) == brief
+
+
+def test_a_roundtable_turn_is_cleaned_and_judged():
+    from kimilm import roundtable as rt
+    names = ["Skeptic", "Builder", "Host"]
+    assert rt.clean_turn("**Skeptic:** I doubt that.\n\nBuilder: Then test it.\nSkeptic: Fine.", "Skeptic", names) == "I doubt that."
+    assert rt.clean_turn("Builder — here is a plan.", "Builder", names) == "here is a plan."
+    assert rt.clean_turn("<think>hmm</think>Builder, that only holds on Mondays.", "Skeptic", names) == "Builder, that only holds on Mondays."
+    assert rt.clean_turn("Host: thank you all", "Skeptic", names) == ""                 # somebody else's line only
+    cut = "The first sentence is whole and says most of it. The second one was cut off in the mid"
+    assert rt.clean_turn(cut, "Skeptic", names, cut=True) == "The first sentence is whole and says most of it."
+    assert rt.clean_turn(cut, "Skeptic", names) == cut                                  # only a reply that ran out of length
+    assert rt.clean_turn("Short. " + "and then a long tail that never ends " * 3, "Skeptic", names, cut=True).startswith("Short. and")
+    said = [{"speaker": "Skeptic", "text": "The agent must exist before it creates itself. That is the bootstrap problem."},
+            {"speaker": "Builder", "text": "A model can change the prompt of a smaller model and measure the result."}]
+    assert rt.judge("Then let us measure it on the twelve checks first, with one change only.", said) is None
+    assert "few words" in rt.judge("Yes.", said)
+    assert "closes the discussion" in rt.judge("We have gone round enough and the debate ends here for all of us.", said)
+    assert "already said" in rt.judge("I agree in part. The agent must exist before it creates itself. So what now?", said)
+    again = "A model can change the prompt of a smaller model and then measure the result of that"
+    assert "repeats what Builder" in rt.judge(again, said)
+    assert rt.judge("The discussion is over.", said, min_words=3) is not None
+
+
+def test_a_roundtable_moves_through_phases_and_its_agenda():
+    from kimilm import roundtable as rt
+    assert rt.phase_of(0, 3, 0.0, False) == "opening" and rt.phase_of(2, 3, 0.1, False) == "opening"
+    assert rt.phase_of(3, 3, 0.2, False) == "exploring" and rt.phase_of(9, 3, 0.8, False) == "converging"
+    assert rt.phase_of(11, 3, 0.95, True) == "closing"
+    assert rt.phase_of(1, 3, 0.1, False, fresh=False) == "exploring"       # a talk that goes on does not open again
+    agenda = ["a", "b", "c"]
+    assert [rt.agenda_item(agenda, p) for p in (0.0, 0.2, 0.3, 0.6, 0.74)] == [0, 0, 1, 2, 2]
+    assert rt.agenda_item(agenda, 0.8) is None and rt.agenda_item([], 0.1) is None
+
+
+def test_a_roundtable_keeps_its_files_whole(tmp_path):
+    from kimilm import roundtable as rt
+    assert rt.read_state(tmp_path) is None and rt.read_turns(tmp_path) == []
+    rt.write_state(tmp_path, {"seats": [{"name": "A"}, {"name": "B"}], "count": 2})
+    assert rt.read_state(tmp_path)["count"] == 2 and not (tmp_path / "state.json.tmp").exists()
+    (tmp_path / "transcript.jsonl").write_text(
+        json.dumps({"n": 1, "speaker": "A", "text": "one"}) + "\n" + json.dumps({"n": 2, "speaker": "B", "text": "two"})
+        + "\n" + '{"n": 3, "speaker": "A", "te', encoding="utf-8")            # the app was cut off in the middle of a line
+    assert [t["n"] for t in rt.read_turns(tmp_path)] == [1, 2]
+    (tmp_path / "state.json").write_text("{not json", encoding="utf-8")
+    assert rt.read_state(tmp_path) is None
+    notes = rt.clean_notes({"settled": ["x ", "x", " y"], "open": [], "avoid": "no"}, {"open": ["kept"], "avoid": ["old"]})
+    assert notes["settled"] == ["x", "y"] and notes["open"] == ["kept"]      # an empty list keeps what was there
+
+
+def test_tool_grants_keep_what_exists():
+    from kimilm.orchestrator import clean_grant
+    assert clean_grant(["web", "nope", "web", "python"]) == ["web", "python"]
+    assert clean_grant(["python"], keep_files=True) == ["files", "python"]
+    assert clean_grant([]) is None and clean_grant(None) is None and clean_grant("files") is None
+    assert clean_grant(["agents", "setup"]) is None                         # not a planner's to hand out
+
+
+def test_skill_front_matter_with_a_colon_is_read():
+    from kimilm.skills import parse_skill_md
+    meta, body = parse_skill_md("---\nname: data-analysis\ndescription: Use when analysing a dataset: profiling, charts.\n---\n\nDo it.")
+    assert meta == {"name": "data-analysis", "description": "Use when analysing a dataset: profiling, charts."} and body == "Do it."
+    meta, _ = parse_skill_md('---\nname: x\ndescription: "Quoted: fine"\n---\nBody')
+    assert meta["description"] == "Quoted: fine"
+
+
+def test_a_roundtable_prompt_stays_inside_the_models_context():
+    from types import SimpleNamespace as NS
+    from kimilm import roundtable as rt
+    table = object.__new__(rt.Roundtable)
+    table.turn = NS(model_id="m", server=NS(plan={"ctx": 2048}), limits={}, chat={}, project=None)
+    table.app, table.h = NS(), {}
+    table.system, table.squeeze, table.crowded = "rules " * 100, 1.0, False
+    table.state = {"topic": "Can it work?", "request": "Can it work?", "agenda": ["What does it need?", "What next?"],
+                   "notes": {"settled": ["A test comes first."], "open": [], "avoid": []}, "noted": 0, "window": 0,
+                   "seats": [{"name": "A"}, {"name": "B"}]}
+    table.turns = [{"n": i, "speaker": "AB"[i % 2], "text": f"turn {i} " + "word " * 120} for i in range(1, 13)]
+    body = table.body()
+    assert table.crowded and "The talk from turn" in body and "turn 12 " in body and "turn 11 " in body
+    assert "turn 1 word" not in body and len(body) / 3 + len(table.system) / 3 < 2048      # it fits, with room for a reply
+    table.turn.server.plan["ctx"] = 32768
+    body = table.body()
+    assert not table.crowded and "turn 1 word" in body and "The talk (latest last)" in body
+    table.squeeze = 0.05                                   # a prompt that did not fit once: far less is carried
+    assert "turn 1 word" not in table.body() and table.crowded

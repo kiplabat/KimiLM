@@ -21,6 +21,7 @@ export function SetupCard({ setup, onChange, allowable, compact }: { setup: any;
   const limits = setup.limits || {};
   const allow: string[] = setup.allow || [];
   const setTeam = (i: number, patch: any) => onChange({ ...setup, team: team.map((m, j) => (j === i ? { ...m, ...patch } : m)) });
+  const list = (text: string) => text.split(",").map((x) => x.trim()).filter(Boolean);
   const setLimit = (key: string, value: string) => onChange({ ...setup, limits: { ...limits, [key]: value === "" ? "" : Number(value) } });
   return (
     <div className="setup-card">
@@ -33,6 +34,10 @@ export function SetupCard({ setup, onChange, allowable, compact }: { setup: any;
           </select>
           {!compact && <input className="input grow" value={m.about || ""} placeholder="What this agent is for" onChange={(e) => setTeam(i, { about: e.target.value })} />}
           <button className="icon-btn" title="Remove from the team" onClick={() => onChange({ ...setup, team: team.filter((_, j) => j !== i) })}><Trash2 size={14} /></button>
+          {!compact && <div className="row gap-s" style={{ flexBasis: "100%" }}>
+            <input className="input grow" value={(m.skills || []).join(", ")} placeholder="Skills it works by (names, with commas)" title="Skills whose instructions this agent has on every step" onChange={(e) => setTeam(i, { skills: list(e.target.value).slice(0, 3) })} />
+            <input className="input grow" value={(m.tools || []).join(", ")} placeholder="Tools it may use (empty: all its harness has)" title="files, web, browser, python, memory, skills, automation, vision, images, sound, video, devices" onChange={(e) => { const t = list(e.target.value); setTeam(i, { tools: t.length ? t : null }); }} />
+          </div>}
         </div>
       ))}
       {team.length === 0 && <div className="small muted">No team given: one general agent does every step.</div>}

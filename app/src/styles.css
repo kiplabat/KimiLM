@@ -384,7 +384,7 @@ label.menu-item { flex-direction: row; }
 .setup-card { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); margin: 6px 0 12px; }
 .setup-title { display: flex; gap: 8px; align-items: center; font-weight: 600; font-size: 13.5px; flex-wrap: wrap; }
 .setup-title .muted { font-weight: 400; }
-.setup-member { display: flex; gap: 8px; align-items: center; }
+.setup-member { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .setup-allow { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 6px 16px; }
 .setup-allow label { cursor: pointer; }
 .mission-row { display: flex; flex-direction: column; gap: 6px; }

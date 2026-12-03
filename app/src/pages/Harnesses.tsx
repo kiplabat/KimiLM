@@ -15,7 +15,9 @@ const GROUPS = [
   ["vision", "Look at images & videos (vision models)"], ["agents", "Start helper agents in parallel"],
 ];
 const MODES: any = { chat: "Chat — no tools, fastest", agent: "Agent — tools, step by step", planner: "Planner — plan first, then steps",
-  research: "Research — fixed stages: search, read, download, cited report (cannot loop)", team: "Team — splits the work between agents in parallel" };
+  research: "Research — fixed stages: search, read, download, cited report (cannot loop)", team: "Team — splits the work between agents in parallel",
+  mission: "Long-running task — a planner gives one step at a time", roundtable: "Roundtable — a discussion the app runs turn by turn" };
+const names = (text: string) => text.split(",").map((x) => x.trim()).filter(Boolean);
 
 function Editor({ h, onSaved, onCancel }: any) {
   const { toast } = useApp();
@@ -25,12 +27,21 @@ function Editor({ h, onSaved, onCancel }: any) {
     plan_max_steps: h?.plan_max_steps || 5, tool_mode: h?.tool_mode || "native",
     ...(h?.max_searches ? { max_searches: h.max_searches } : {}), ...(h?.time_limit_minutes ? { time_limit_minutes: h.time_limit_minutes } : {}),
     ...(h?.max_reply_tokens ? { max_reply_tokens: h.max_reply_tokens } : {}), ...(h?.queries ? { queries: h.queries } : {}),
-    ...(h?.pages ? { pages: h.pages } : {}), ...(h?.max_downloads !== undefined ? { max_downloads: h.max_downloads } : {}) });
+    ...(h?.pages ? { pages: h.pages } : {}), ...(h?.max_downloads !== undefined ? { max_downloads: h.max_downloads } : {}),
+    // 2.46.0: the skills a harness always works by; a roundtable's length and seats
+    skills: h?.skills || [], ...(h?.turns ? { turns: h.turns } : {}), ...(h?.minutes ? { minutes: h.minutes } : {}),
+    ...(h?.turn_words ? { turn_words: h.turn_words } : {}), ...(h?.seats ? { seats: h.seats } : {}) });
+  const [skills, setSkills] = useState<any[]>([]);
+  useEffect(() => { api.get("/skills").then((r) => setSkills((r.skills || []).filter((x: any) => x.enabled))).catch(() => {}); }, []);
+  const seats: any[] = s.seats || [];
+  const setSeat = (i: number, patch: any) => setS({ ...s, seats: seats.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
   const num = (k: string, v: string) => { const n = { ...s }; if (v === "") delete n[k]; else n[k] = Number(v); setS(n); };
   const [prompt, setPrompt] = useState(h?.system_prompt || "");
   const save = async () => {
     try {
-      const out = h?.editable ? await api.put(`/harnesses/${enc(h.id)}/spec`, { spec: s, prompt }) : await api.post("/harnesses", { spec: s, prompt });
+      const spec = { ...s, seats: seats.filter((x) => (x.name || "").trim().length > 1) };
+      if (!spec.seats.length || s.mode !== "roundtable") delete spec.seats;
+      const out = h?.editable ? await api.put(`/harnesses/${enc(h.id)}/spec`, { spec, prompt }) : await api.post("/harnesses", { spec, prompt });
       toast("Harness saved", "ok"); onSaved(out);
     } catch (e: any) { toast(e.message, "error"); }
   };
@@ -47,7 +58,24 @@ function Editor({ h, onSaved, onCancel }: any) {
         <Field label="Pages to read"><input className="input narrow" type="number" min={1} max={15} placeholder="6" value={s.pages ?? ""} onChange={(e) => num("pages", e.target.value)} /></Field>
         <Field label="Files to download"><input className="input narrow" type="number" min={0} max={20} placeholder="6" value={s.max_downloads ?? ""} onChange={(e) => num("max_downloads", e.target.value)} /></Field>
       </div>}
-      {!["chat", "research", "team"].includes(s.mode) && <>
+      {s.mode === "roundtable" && <>
+        <div className="row gap-m wrap">
+          <Field label="Turns" help="A request that says “20 turns” or “for 2 hours” decides for that talk."><input className="input narrow" type="number" min={2} max={5000} placeholder="12" value={s.turns ?? ""} onChange={(e) => num("turns", e.target.value)} /></Field>
+          <Field label="Minutes (empty = no clock)"><input className="input narrow" type="number" min={1} max={10080} value={s.minutes ?? ""} onChange={(e) => num("minutes", e.target.value)} /></Field>
+          <Field label="Words a turn"><input className="input narrow" type="number" min={30} max={400} placeholder="110" value={s.turn_words ?? ""} onChange={(e) => num("turn_words", e.target.value)} /></Field>
+        </div>
+        <Field label="Seats" help="Who sits at the table: a name, the stance it argues from, and the skills it works by (names, with commas). With no seats, the table is set for each request.">
+          {seats.map((x, i) => (
+            <div key={i} className="row gap-s" style={{ marginBottom: 4 }}>
+              <input className="input" style={{ width: 130 }} placeholder="Name" value={x.name || ""} onChange={(e) => setSeat(i, { name: e.target.value })} />
+              <input className="input grow" placeholder="Stance" value={x.about || ""} onChange={(e) => setSeat(i, { about: e.target.value })} />
+              <input className="input" style={{ width: 190 }} placeholder="Skills" value={(x.skills || []).join(", ")} onChange={(e) => setSeat(i, { skills: names(e.target.value).slice(0, 3) })} />
+              <button className="icon-btn" title="Remove the seat" onClick={() => setS({ ...s, seats: seats.filter((_, j) => j !== i) })}><Trash2 size={14} /></button>
+            </div>))}
+          <Button small kind="ghost" icon={<Plus size={13} />} onClick={() => setS({ ...s, seats: [...seats, { name: "", about: "", skills: [] }] })}>Add a seat</Button>
+        </Field>
+      </>}
+      {!["chat", "research", "team", "mission", "roundtable"].includes(s.mode) && <>
         <Field label="Tools">{GROUPS.map(([k, label]) => (
           <label key={k} className="check"><input type="checkbox" checked={s.tools.includes(k)} onChange={(e) => setS({ ...s, tools: e.target.checked ? [...s.tools, k] : s.tools.filter((x: string) => x !== k) })} /> {label}</label>
         ))}<Toggle checked={s.connectors} onChange={(v: boolean) => setS({ ...s, connectors: v })} label="Can use the chat's connectors" /></Field>
@@ -67,6 +95,10 @@ function Editor({ h, onSaved, onCancel }: any) {
         <Toggle checked={s.memory} onChange={(v: boolean) => setS({ ...s, memory: v })} label="Use memory" />
         <Toggle checked={s.learn} onChange={(v: boolean) => setS({ ...s, learn: v })} label="Learn from chats" />
       </div>
+      {skills.length > 0 && <Field label="Skills it always works by" help="Their instructions are part of this harness from the first word: no tool is needed to load them. In a roundtable, every seat has them.">
+        {skills.map((k: any) => (
+          <label key={k.id} className="check" title={k.description}><input type="checkbox" checked={(s.skills || []).includes(k.name)} onChange={(e) => setS({ ...s, skills: e.target.checked ? [...(s.skills || []), k.name].slice(0, 8) : (s.skills || []).filter((x: string) => x !== k.name) })} /> {k.name}</label>
+        ))}</Field>}
       <Field label="Instructions (Markdown)" help="Role, method, quality rules, output format. Short is better for local models.">
         <textarea className="input mono" rows={12} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
       </Field>
@@ -104,8 +136,11 @@ export default function Harnesses({ selected }: { selected?: string }) {
                 <p>{detail.description}</p>
                 <div className="kv">
                   <div>Type</div><div>{detail.type === "pipeline" ? "Pipeline (fixed steps in code)" : MODES[detail.mode || "agent"]}</div>
-                  {detail.type !== "pipeline" && <><div>Tools</div><div>{(detail.tools || []).join(", ") || "none"}{detail.connectors ? " + chat connectors" : ""}</div>
+                  {detail.type !== "pipeline" && detail.mode !== "roundtable" && <><div>Tools</div><div>{(detail.tools || []).join(", ") || "none"}{detail.connectors ? " + chat connectors" : ""}</div>
                     <div>Step limit</div><div>{detail.max_steps || "—"}</div></>}
+                  {detail.mode === "roundtable" && <><div>Seats</div><div>{(detail.seats || []).map((x: any) => x.name).join(", ") || "set for each request"}</div>
+                    <div>Length</div><div>{detail.turns || 12} turns{detail.minutes ? ` or ${detail.minutes} minutes` : ""}, unless the request says how long</div></>}
+                  {(detail.skills || []).length > 0 && <><div>Skills</div><div>{detail.skills.join(", ")}</div></>}
                   {detail.type === "pipeline" && <><div>Needs</div><div>{(detail.needs || []).join(", ") || "—"}</div><div>Time limit</div><div>{detail.timeout_minutes || 60} minutes</div></>}
                 </div>
                 {detail.system_prompt && <><div className="small muted mt">Instructions</div><pre className="prompt">{detail.system_prompt}</pre></>}

@@ -1,4 +1,4 @@
-/* kimi/game 0.8.0 — Apache-2.0 — https://github.com/kiplabat/kimi-game. Built on three.js (MIT). */
+/* kimi/game 0.9.0 — Apache-2.0 — https://github.com/kiplabat/kimi-game. Built on three.js (MIT). */
 
 // src/entity.ts
 var NEXT_ID = 1;
@@ -5506,7 +5506,7 @@ var Render3D = class {
 };
 
 // src/game.ts
-var VERSION = "0.8.0";
+var VERSION = "0.9.0";
 var STEP = 1 / 60;
 var Game = class {
   opts;
@@ -5525,6 +5525,12 @@ var Game = class {
   timeScale = 1;
   frameMs = 16.7;
   fps = 60;
+  /**
+   * How far the picture is between two steps, 0..1 (1: exactly on the last step). The steps are 1/60 s whatever the
+   * screen's rate, so a game that draws its own things (a custom pipeline) places them between where they were one
+   * step ago and where they are now by this much; without it movement stutters at any rate that is not 60.
+   */
+  alpha = 1;
   r;
   scenes = /* @__PURE__ */ new Map();
   playName = "play";
@@ -5873,6 +5879,7 @@ var Game = class {
       this.current.collisions = 0;
       if (this.collWin.length > 400) this.collWin.splice(0, 200);
     }
+    this.alpha = alpha;
     try {
       this.renderer.render(alpha, this.state === "paused" ? 0 : realDt * (this.frozen > 0 ? 0 : this.timeScale));
     } catch (err) {
@@ -6042,6 +6049,7 @@ var PLACEMENTS = {
   "car.sidepod": "Cars: on both sidepods",
   "car.nose": "Cars: the nose and the front wing",
   tyre: "The sidewalls of every tyre (one supplier at a time)",
+  wheel: "Cars: the wheel covers",
   helmet: "Drivers' helmets",
   vehicle: "Vans, buses and trucks in traffic",
   team: "A whole team: its name and its colours, on the cars, the garage and the timing screens"
@@ -6402,7 +6410,7 @@ function audience() {
   }
   return a;
 }
-var ALIAS = { boards: "board", billboards: "billboard", cars: "car.wing", vans: "vehicle", podium: "podium", helmets: "helmet", tyres: "tyre" };
+var ALIAS = { boards: "board", billboards: "billboard", cars: "car.wing", vans: "vehicle", podium: "podium", helmets: "helmet", tyres: "tyre", wheels: "wheel" };
 var store = {
   db: null,
   open() {
@@ -7539,7 +7547,7 @@ async function pumpFrames(media2, q, write, onTrouble) {
     if (cfg) break;
   }
   if (!cfg) throw new Error("this build cannot encode H.264 frame by frame");
-  let mkv = null, stopped = false, level = 0, t0 = -1, lastT = -1e12, lastKey = -1e12, held = null, lastIn = performance.now();
+  let mkv = null, stopped = false, level2 = 0, t0 = -1, lastT = -1e12, lastKey = -1e12, held = null, lastIn = performance.now();
   const n = { captured: 0, encoded: 0, busy: 0, bytes: 0 };
   let audioMs = 0, first = 0, node = null;
   const pending = [];
@@ -7586,7 +7594,7 @@ async function pumpFrames(media2, q, write, onTrouble) {
       log("no sound for this stream: " + (e?.message ?? e));
     }
   }
-  const interval = () => 1e6 / (q.fps * LEVELS[level]);
+  const interval = () => 1e6 / (q.fps * LEVELS[level2]);
   const push = (frame, ts) => {
     if (enc2.encodeQueueSize > 1) {
       n.busy++;
@@ -7661,12 +7669,12 @@ async function pumpFrames(media2, q, write, onTrouble) {
     was = { ...n };
     fps = frames / 2;
     frames = 0;
-    log(`game ${fps.toFixed(0)} fps \xB7 captured ${(d.captured / 2).toFixed(0)}/s \xB7 sent ${(d.encoded / 2).toFixed(0)}/s \xB7 skipped ${d.busy} \xB7 queue ${enc2.encodeQueueSize} \xB7 ${Math.round(d.bytes * 8 / 2e3)} kbps \xB7 lag ${Math.round(lag)} ms \xB7 level ${level}`);
+    log(`game ${fps.toFixed(0)} fps \xB7 captured ${(d.captured / 2).toFixed(0)}/s \xB7 sent ${(d.encoded / 2).toFixed(0)}/s \xB7 skipped ${d.busy} \xB7 queue ${enc2.encodeQueueSize} \xB7 ${Math.round(d.bytes * 8 / 2e3)} kbps \xB7 lag ${Math.round(lag)} ms \xB7 level ${level2}`);
     behind = d.busy > (d.encoded + d.busy) * 0.3 && d.busy > 4 ? behind + 1 : 0;
-    if (behind >= 2 && level < LEVELS.length - 1) {
-      level++;
+    if (behind >= 2 && level2 < LEVELS.length - 1) {
+      level2++;
       behind = 0;
-      const f = Math.round(q.fps * LEVELS[level]);
+      const f = Math.round(q.fps * LEVELS[level2]);
       log(`stepping down to ${f} frames a second`);
       onTrouble(false, `This computer is busy: sending ${f} frames a second so the game keeps running.`);
     }
@@ -7675,11 +7683,11 @@ async function pumpFrames(media2, q, write, onTrouble) {
     lag = 0;
     if (dead >= 4) onTrouble(true, "the video encoder produced nothing for eight seconds");
     else if (lagged >= 3) onTrouble(true, "the game stopped answering for several seconds at a time while streaming");
-    else if (behind >= 3 && level === LEVELS.length - 1) onTrouble(true, "the computer could not keep up even at the lowest frame rate");
+    else if (behind >= 3 && level2 === LEVELS.length - 1) onTrouble(true, "the computer could not keep up even at the lowest frame rate");
   }, 2e3);
   return {
     kind: "frames",
-    stats: () => ({ captured: n.captured, encoded: n.encoded, busy: n.busy, queue: enc2.encodeQueueSize, bytes: n.bytes, fps, lag, level, width: W, height: H, codec: cfg.codec }),
+    stats: () => ({ captured: n.captured, encoded: n.encoded, busy: n.busy, queue: enc2.encodeQueueSize, bytes: n.bytes, fps, lag, level: level2, width: W, height: H, codec: cfg.codec }),
     stop() {
       if (stopped) return;
       stopped = true;
@@ -8784,7 +8792,23 @@ function trim(pcm) {
   while (b > a && Math.abs(pcm[b - 1]) < lim) b--;
   a = Math.max(0, a - 400);
   b = Math.min(pcm.length, b + 900);
-  return a === 0 && b === pcm.length ? pcm : pcm.slice(a, b);
+  return level(a === 0 && b === pcm.length ? pcm : pcm.slice(a, b));
+}
+function level(pcm, target2 = 0.16) {
+  let sum = 0, n = 0, peak = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    const v = Math.abs(pcm[i]);
+    if (v > peak) peak = v;
+    if (v > 0.02) {
+      sum += v * v;
+      n++;
+    }
+  }
+  if (n < 200 || peak <= 0) return pcm;
+  const k = Math.min(target2 / Math.sqrt(sum / n), 0.97 / peak, 6);
+  if (Math.abs(k - 1) < 0.05) return pcm;
+  for (let i = 0; i < pcm.length; i++) pcm[i] *= k;
+  return pcm;
 }
 var voice = new Voice();
 
@@ -8844,6 +8868,7 @@ export {
   game,
   highScores,
   lerp,
+  level as levelSpeech,
   load,
   media,
   ordinal,
