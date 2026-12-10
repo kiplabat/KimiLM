@@ -475,6 +475,10 @@ export default function Settings({ section }: { section?: string }) {
         <div className="card stack-s">
           <h3>Safety</h3>
           <Toggle checked={s.allow_python} onChange={(v: boolean) => set({ allow_python: v })} label="Let the agent run code: Python and commands such as tests and git (always asks first unless auto-approve is on)" />
+          <Toggle checked={s.confine_code ?? true} onChange={(v: boolean) => set({ confine_code: v })} label="Confine code to the chat's folders: what an agent runs can read and change only the folders its chat may use (and read the system), nothing else on this computer" />
+          <div className="small muted">{s.code_confinement
+            ? "This computer can confine code (the Linux kernel enforces it, for the code and everything it starts). Confined code has its own home folder inside the chat's workspace, so programs that need your own settings or keys, such as git push, do not find them."
+            : "This computer cannot confine code (this needs Linux with Landlock, kernel 5.13 or later). Here code runs with everything you may do, as before; the question before each run, and the folders the file tools are held to, are what stand in front of it."}</div>
           <Field label="Longest a program an agent runs may take (seconds)" help="An agent may ask for less or more time for its code; never more than this. A program that runs longer is ended with every program it started.">
             <input className="input narrow" type="number" min={10} max={7200} value={s.code_timeout_max_seconds ?? 900} onChange={(e) => set({ code_timeout_max_seconds: Number(e.target.value) })} />
           </Field>

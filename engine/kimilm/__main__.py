@@ -33,6 +33,12 @@ def main():
     port = sock.getsockname()[1]
     os.environ["KIMILM_PORT"] = str(port)        # code run by run_python reaches its connectors here (2.19.0)
     app = create_app(args.data_dir, args.resources, os.environ["KIMILM_TOKEN"])
+    # 2.48.0: the engine never passes its token to what it starts, but on Linux any program of the user could read
+    # it from /proc/<engine>/environ. The copy that /proc shows is blanked (confine.hide_env); the engine keeps its own.
+    from . import confine
+    for name in ("KIMILM_TOKEN", "DVA_TOKEN"):
+        with contextlib.suppress(Exception):
+            confine.hide_env(name)
     config = uvicorn.Config(app, log_level="warning", access_log=False, timeout_graceful_shutdown=5)
     server = uvicorn.Server(config)
 
