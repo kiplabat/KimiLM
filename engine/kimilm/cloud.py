@@ -115,7 +115,7 @@ class Cloud:
             raise RuntimeError_(f"{row['name']} is turned off in Models → Online.")
         if not self.providers.ready(row["provider"]):
             raise RuntimeError_(f"{row['provider_name']} has no API key yet (or is turned off). Add it in Models → Online.")
-        if self.providers.over_budget():
+        if self.providers.over_budget() and not self.providers.on_this_computer(row["provider"]):
             raise BudgetExceeded(f"This month's budget for online models (${self.providers.budget():.2f}) is used up, "
                                  "so online models are paused until next month. Raise the budget in Models → Online, "
                                  "or choose a local model.")

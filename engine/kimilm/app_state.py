@@ -66,6 +66,11 @@ DEFAULT_SETTINGS = {
     # 2.46.0: assign_skills: a planner (and a task's set-up) gives agents the skills they work by; grant_tools: it
     # says which tool groups each agent gets (a set-up's are a limit, a step's are the planner's choice inside it)
     "assign_skills": True, "grant_tools": True,
+    # 2.47.0: size_steps: every step of a run is sized before it starts (reply room, tool steps, minutes: sizing.py);
+    # light_steps_think: light work thinks first too (off: it answers straight away, minutes saved on a slow
+    # computer); continue_replies: how many times a reply that reached its length limit is continued where it
+    # stopped; skills_any_time: every agent that has tools can load a skill, whatever its kit
+    "size_steps": True, "light_steps_think": False, "continue_replies": 3, "skills_any_time": True,
     "writing_budget_seconds": 180,
     # 2.8.0: learned_model_choice: a step whose model nobody fixed runs on the model that did such steps best here
     "learned_model_choice": True, "runs_kept": 300,

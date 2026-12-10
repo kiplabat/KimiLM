@@ -1814,7 +1814,7 @@ def test_failures_have_a_class_and_the_same_attempt_is_not_made_twice():
     assert "web_fetch ×2" in line and line.endswith("→ then: a fresh agent told to go another way")
     # more time after a timeout: twice as long, never past what the run has left
     run = SimpleNamespace(step_minutes=lambda t: float(t["limits"].get("time_limit_minutes") or 30),
-                          minutes_left=lambda: 100.0, harness_of=lambda t: {"max_steps": 10})
+                          minutes_left=lambda: 100.0, harness_of=lambda t: {"max_steps": 10}, sized=lambda t: {})
     step = {"limits": {"time_limit_minutes": 30}}
     assert Orchestra.more_time(run, step) == 60 and step["limits"] == {"time_limit_minutes": 60.0, "max_steps": 20}
     run.minutes_left = lambda: 35.0
@@ -5095,3 +5095,131 @@ def test_a_harness_brings_its_skills_and_a_planner_gives_each_step_skills_and_to
         assert status == "done" and check["use_skills"] == [] and "python" not in (check["kit"] or [])
     finally:
         c.put("/api/settings", json={"assign_skills": True, "grant_tools": True})
+
+
+# ---------------------------------------------------------------------------------------------- 2.47.0
+def test_an_agent_that_ends_without_a_word_is_asked_for_its_result(engine):
+    """It said "I will write the file now", wrote it, and stopped. Before 2.47.0 that sentence was its whole result:
+    the planner did not find the work in it and had the step done again."""
+    c = engine["client"]
+    chat_id, status, team = fail_fast_run(c, "write the note with a silent finish", auto_approve=True)
+    t1 = team["tasks"][0]
+    assert status == "done" and t1["status"] == "done" and t1["attempts"] == 1, t1
+    assert t1["output"].startswith("The result: the note says hello") and "I will write" not in t1["output"], t1
+    steps = agent_messages(c, t1["chat_id"])[-1]["meta"]["steps"]
+    assert any(s["type"] == "note" and "asked it for one" in s["text"] for s in steps), steps
+    assert sum(s["type"] == "tool" for s in steps) == 1                    # the file was written once
+    assert "1 file (note.txt" in t1["handed"] and any("handed back" in line["text"] for line in team["log"])
+
+
+def test_a_result_that_is_in_a_file_is_found_there_and_not_asked_for_again(engine):
+    c = engine["client"]
+    # a reply that only points at its file: the check reads what the file holds, and passes the step at once
+    chat_id, status, team = fail_fast_run(c, "write a thin reply", auto_approve=True)
+    t1 = team["tasks"][0]
+    assert status == "done" and t1["status"] == "done" and t1["attempts"] == 1 and not t1["partial"], t1
+    assert t1["output"] == "Saved to note.txt." and t1["files"] and t1["files"][0].endswith("note.txt")
+    assert any(line["text"].startswith("Accepted t1") for line in team["log"]), team["log"]
+    # an agent that writes no result even when asked: the app puts one together from what its tools did
+    chat_id, status, team = fail_fast_run(c, "write the note with a silent finish and stays silent", auto_approve=True)
+    t1 = team["tasks"][0]
+    assert status == "done" and t1["status"] == "done" and t1["attempts"] == 1, t1
+    assert "ended without writing a result" in t1["output"] and "Write file" in t1["output"], t1["output"]
+    assert "put together from what its tools did" in t1["handed"]
+
+
+def sized_run(c, text):
+    """A run whose agents may write without asking (a long step is told to write its text to a file)."""
+    made = c.post("/api/chats", json={"harness": "agent"}).json()
+    c.put(f"/api/chats/{made['id']}", json={"auto_approve": True})
+    job = c.post(f"/api/chats/{made['id']}/messages", json={"text": text}).json()
+    status = wait_job(c, job["job_id"], timeout=150)["status"]
+    return made, status, last_assistant(c, made["id"])
+
+
+def test_steps_are_sized_before_they_start(engine):
+    c = engine["client"]
+    chat, status, msg = sized_run(c, "As a team with a sized plan: look the greeting up, then report on it.")
+    assert status == "done", msg
+    tasks = {t["id"]: t for t in team_of(msg)["tasks"]}
+    look, report = tasks["t1"], tasks["t2"]
+    assert look["size"] == {"writes": "line", "work": "light"} and look["size_by"] == "planner"
+    assert report["size"] == {"writes": "long", "work": "heavy"}
+    a, b = (c.get(f"/api/chats/{t['chat_id']}").json() for t in (look, report))
+    # a one-line look-up: little room, few steps, a short time, and no thinking first
+    assert a["settings"]["max_reply_tokens"] == 1024 and a["settings"]["max_steps"] == 4 and not a["thinking"], a["settings"]
+    assert a["settings"]["time_limit_minutes"] <= 15
+    # a long write-up after heavy work: room for it, more steps, more time, thinking as the app is set
+    assert b["settings"]["max_reply_tokens"] == 6144 and b["settings"]["max_steps"] == 30 and b["thinking"], b["settings"]
+    assert b["settings"]["time_limit_minutes"] >= 60
+    brief = first_user_text(c, look["chat_id"])
+    assert "Reply in a line or two" in brief and "Budget for this step: up to 4 tool steps" in brief
+    assert "put it in a file" in first_user_text(c, report["chat_id"])
+    assert report["forecast"]["ctx"] > look["forecast"]["ctx"]            # the context follows the size too
+    # a planner that says nothing about size: the app reads it off each step's goal
+    chat, status, msg = run_team(c, "As a team: collect some greetings, then summarise them for me in one line.")
+    for t in team_of(msg)["tasks"]:
+        assert t["size"]["writes"] in ("line", "short", "page") and t["size_by"] == "app", t
+    # switched off: steps run as before 2.47.0
+    c.put("/api/settings", json={"size_steps": False})
+    try:
+        chat, status, msg = sized_run(c, "As a team with a sized plan: look the greeting up, then report on it.")
+        t1 = team_of(msg)["tasks"][0]
+        assert status == "done" and not t1.get("size")
+        assert "max_reply_tokens" not in c.get(f"/api/chats/{t1['chat_id']}").json()["settings"]
+    finally:
+        c.put("/api/settings", json={"size_steps": True})
+
+
+def test_a_reply_that_reaches_its_length_limit_goes_on_where_it_stopped(engine):
+    c = engine["client"]
+    chat = c.post("/api/chats", json={"harness": "chat", "thinking": False}).json()
+    c.put(f"/api/chats/{chat['id']}", json={"settings": {"max_reply_tokens": 25}})
+    msg = say(c, chat["id"], "recite the long list")
+    words = msg["content"].split()
+    assert words == [f"item-{i}" for i in range(1, 61)], msg["content"]      # all of it, once, in order
+    assert msg["meta"]["stats"]["continued"] == 2 and msg["meta"]["stats"]["model_calls"] == 3
+    assert [s["type"] for s in msg["meta"]["steps"]] == ["text"]             # one text, no note about a limit
+    # with continuing switched off the reply stays cut off and says so, as before
+    c.put("/api/settings", json={"continue_replies": 0})
+    try:
+        chat = c.post("/api/chats", json={"harness": "chat", "thinking": False}).json()
+        c.put(f"/api/chats/{chat['id']}", json={"settings": {"max_reply_tokens": 25}})
+        msg = say(c, chat["id"], "recite the long list")
+        assert len(msg["content"].split()) == 25
+        assert any(s["type"] == "note" and "length limit" in s["text"] for s in msg["meta"]["steps"])
+    finally:
+        c.put("/api/settings", json={"continue_replies": 3})
+
+
+def test_a_tool_call_cut_off_by_the_length_limit_is_written_again_with_room(engine):
+    c = engine["client"]
+    chat = c.post("/api/chats", json={"harness": "agent", "thinking": False}).json()
+    c.put(f"/api/chats/{chat['id']}", json={"settings": {"max_reply_tokens": 100}})
+    msg = say(c, chat["id"], "please write the big file")
+    steps = msg["meta"]["steps"]
+    assert any(s["type"] == "note" and "cut off by the reply's length limit" in s["text"] for s in steps), steps
+    tools = [s for s in steps if s["type"] == "tool"]
+    assert len(tools) == 1 and tools[0]["ok"] and len(tools[0]["arguments"]["content"].split()) == 250, tools
+
+
+def test_a_roundtable_stays_on_its_subject(engine):
+    c = engine["client"]
+    chat_id, msg = run_table(c, "A roundtable of 4 turns at a machine talk table: can a town library work?")
+    state, turns, _ = table_of(engine, chat_id)
+    # every seat's first try was about context windows and the loaded model: none of those was kept
+    assert len(turns) == 4 and not any("context window" in t["text"] for t in turns), turns
+    assert not state.get("passed")
+
+
+def test_every_agent_can_load_a_skill_whatever_its_tools(engine):
+    c = engine["client"]
+    chat = c.post("/api/chats", json={"harness": "reviewer"}).json()        # its harness has no skills group
+    prompt = say(c, chat["id"], "show system prompt")["content"]
+    assert "call load_skill first" in prompt and "checking-results" in prompt
+    c.put("/api/settings", json={"skills_any_time": False})
+    try:
+        chat = c.post("/api/chats", json={"harness": "reviewer"}).json()
+        assert "call load_skill first" not in say(c, chat["id"], "show system prompt")["content"]
+    finally:
+        c.put("/api/settings", json={"skills_any_time": True})

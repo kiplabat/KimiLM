@@ -59,8 +59,10 @@ class Forecaster:
             writes = writes or float(bench.get("predicted_per_second") or 0)
         return reads or 20.0, writes or 5.0
 
-    def step(self, harness, model_id, brief_tokens, max_reply=2048, exact=False, cached_fixed=False):
-        """Forecast for one step. Returns prompt, output, calls, peak, ctx (context to load), seconds, learned."""
+    def step(self, harness, model_id, brief_tokens, max_reply=2048, exact=False, cached_fixed=False, reserve=None):
+        """Forecast for one step. Returns prompt, output, calls, peak, ctx (context to load), seconds, learned.
+        reserve (2.47.0): tokens to keep free for one reply when the step is known to write a lot at once (a
+        report, a whole file in one tool call); otherwise the room follows what steps like it wrote before."""
         mode = (harness or {}).get("mode", "agent")
         fixed, calls, per_call, out = DEFAULTS.get(mode, DEFAULTS["agent"])
         if mode != "chat" and (harness or {}).get("tools") == []:
@@ -78,7 +80,11 @@ class Forecaster:
             growth = int(calls * per_call)
             out_total = int(calls * out)
         peak = int(fixed + brief_tokens + growth)
-        ctx = int((peak + min(max_reply, max(512, out_total))) * MARGIN)
+        room = min(max_reply, max(512, out_total))
+        if reserve:
+            room = max(room, min(int(reserve), max_reply))
+            out_total = max(out_total, int(reserve) // 2)      # it will write about that much: the time says so too
+        ctx = int((peak + room) * MARGIN)
         reads, writes = self.speeds(model_id, row)
         read_tokens = brief_tokens + growth + (0 if cached_fixed else fixed)
         seconds = read_tokens / reads + out_total / writes

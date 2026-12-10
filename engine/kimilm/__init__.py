@@ -8,7 +8,7 @@ import os
 # 2.46.1: this is the version the app shows (Settings → About), /api/health answers and every evaluation run is
 # recorded with. It stayed at 2.37.0 through nine releases because only app/package.json was raised. The two are
 # now compared by a test (tests/test_units.py) and by the Linux build before anything is built: raise both.
-VERSION = "2.46.1"
+VERSION = "2.47.0"
 OLD_PREFIX, PREFIX = "DVA_", "KIMILM_"
 
 
