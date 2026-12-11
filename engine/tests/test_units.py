@@ -2214,3 +2214,52 @@ def test_snapshots_of_models_with_several_slots_have_names_of_their_own():
     assert snaps.key(NS(plan={**plan, "parallel": 2, "ctx": 16384}), model, messages, None)[0] == two
     snaps.enabled = lambda: True
     assert snaps.usable(NS(plan={**plan, "parallel": 2}, slot_dir="/x", no_snapshots=False))
+
+
+# ---------------------------------------------------------------------------------------------- 2.52.0
+def test_a_sparse_model_larger_than_memory_runs_from_the_drive_and_a_dense_one_does_not():
+    from types import SimpleNamespace as NS
+    from kimilm.models import Models, sparse_share
+    GB = 2**30
+    models = object.__new__(Models)
+    models.db = NS(setting=lambda k, d=None: d)
+    hw = {"ram_mb": 31 * 1024, "gpus": []}
+    # what fits is judged as before
+    assert models.fit(int(5.4 * GB), None, None, hw)["cpu"] == "fits"
+    assert models.fit(21 * GB, None, None, hw)["cpu"] == "tight"
+    # 70 GB on 31 GB of memory: too big when every weight works for every token
+    dense = models.fit(70 * GB, None, None, hw)
+    assert dense["cpu"] == "too_big" and "drive" not in dense
+    # the same size as a mixture of experts with 5 % at work per token: it runs, from the drive
+    sparse = models.fit(70 * GB, None, None, hw, sparse=6 / 120)
+    assert sparse["cpu"] == "drive" and sparse["need_mb"] == dense["need_mb"], sparse
+    assert 0.1 < sparse["drive"]["in_memory"] < 0.3 and sparse["drive"]["at_work_mb"] == int(3.5 * 1024), sparse
+    # the part at work must itself fit with room to spare: 8 GB of memory is not enough for 3.5 GB at work and
+    # this context
+    assert models.fit(70 * GB, None, None, {"ram_mb": 8 * 1024, "gpus": []}, sparse=6 / 120)["cpu"] == "too_big"
+    # half or more at work is not sparse enough to live on a drive
+    assert models.fit(70 * GB, None, None, hw, sparse=0.5)["cpu"] == "too_big"
+    # the share: from a name, or from the file's own expert counts
+    assert abs(sparse_share(name="Qwen3.5-35B-A3B-GGUF") - 3 / 35) < 1e-9
+    assert sparse_share(name="Qwen3.5-9B-GGUF") is None and sparse_share() is None
+    assert abs(sparse_share({"expert_count": 128, "expert_used_count": 8}) - (0.15 + 0.85 / 16)) < 1e-9
+    assert sparse_share({"expert_count": 1}) is None and sparse_share({"expert_count": 8, "expert_used_count": 8}) is None
+    meta = {"expert_count": 64, "expert_used_count": 4}
+    assert models.fit(40 * GB, None, None, hw)["cpu"] == "too_big"
+    assert models.fit(40 * GB, None, 8192, hw, sparse=sparse_share(meta))["cpu"] == "drive"
+    # words for the list: slow, not "too big"
+    assert Models.speed_label(3.0, {"cpu": "drive", "gpu": None}, hw) == "slow"
+    assert Models.speed_label(3.0, {"cpu": "too_big", "gpu": None}, hw) == "too big"
+
+
+def test_virtual_memory_is_told_apart_as_compressed_and_on_the_drive():
+    from kimilm.hardware import snapshot, virtual_memory
+    swaps = ("Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+             "/dev/zram0                              partition\t8388604\t\t1024\t\t100\n"
+             "/var/swap/swapfile                      file\t\t32505852\t0\t\t10\n")
+    vm = virtual_memory(swaps)
+    assert vm["swap_compressed_mb"] == 8191 and vm["swap_drive_mb"] == 31743 and vm["swap_mb"] == 8191 + 31743
+    none = virtual_memory("Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n")
+    assert none["swap_mb"] == 0 and none["swap_drive_mb"] == 0 and none["swap_compressed_mb"] == 0
+    hw = snapshot()
+    assert {"swap_mb", "swap_free_mb", "swap_compressed_mb", "swap_drive_mb"} <= set(hw) and hw["ram_mb"] > 0

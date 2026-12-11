@@ -636,7 +636,7 @@ function Hardware() {
         <h3>This computer</h3>
         <div className="hw-grid">
           <div><Cpu size={16} /> <b>{hw.cpu}</b><div className="muted small">{hw.cores} cores / {hw.threads} threads</div></div>
-          <div><MemoryStick size={16} /> <b>{(hw.ram_mb / 1024).toFixed(1)} GB memory</b><div className="muted small">{(hw.ram_free_mb / 1024).toFixed(1)} GB free now</div></div>
+          <div><MemoryStick size={16} /> <b>{(hw.ram_mb / 1024).toFixed(1)} GB memory</b><div className="muted small">{(hw.ram_free_mb / 1024).toFixed(1)} GB free now{hw.swap_mb ? ` · virtual memory ${(hw.swap_mb / 1024).toFixed(0)} GB (${[hw.swap_compressed_mb ? `${(hw.swap_compressed_mb / 1024).toFixed(0)} GB compressed` : "", hw.swap_drive_mb ? `${(hw.swap_drive_mb / 1024).toFixed(0)} GB on the drive` : ""].filter(Boolean).join(", ")})` : " · no virtual memory"}</div></div>
           <div><HardDrive size={16} /> <b>{hw.disk_free_mb ? `${(hw.disk_free_mb / 1024).toFixed(0)} GB free` : "—"}</b><div className="muted small">on the home drive</div></div>
           {hw.gpus.map((g: any) => (
             <div key={g.name}><Zap size={16} /> <b>{g.name}</b>

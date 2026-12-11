@@ -245,6 +245,34 @@ def keep_fast(pid):
         return False
 
 
+def virtual_memory(swaps=None):
+    """Swap, in megabytes: all of it, what is free, and how much of it is compressed memory (zram) and how much
+    is on a drive (2.52.0). On Linux the kinds come from /proc/swaps; elsewhere all of it counts as on a drive
+    (Windows' page file, macOS's swap files)."""
+    try:
+        sw = psutil.swap_memory()
+        total, free = int(sw.total / 2**20), int(sw.free / 2**20)
+    except Exception:
+        total = free = 0
+    out = {"swap_mb": total, "swap_free_mb": free, "swap_compressed_mb": 0, "swap_drive_mb": total}
+    try:
+        text = swaps if swaps is not None else open("/proc/swaps", encoding="utf-8").read()
+    except OSError:
+        return out
+    zram = drive = 0
+    for line in text.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 3 and parts[2].isdigit():
+            if "zram" in parts[0]:
+                zram += int(parts[2]) // 1024
+            else:
+                drive += int(parts[2]) // 1024
+    out.update(swap_compressed_mb=zram, swap_drive_mb=drive)
+    if swaps is not None:
+        out["swap_mb"] = zram + drive
+    return out
+
+
 def snapshot():
     vm = psutil.virtual_memory()
     try:
@@ -257,6 +285,7 @@ def snapshot():
         "cpu": cpu_name(), "cores": psutil.cpu_count(logical=False) or 1, "threads": psutil.cpu_count() or 1,
         "performance_cores": performance_cores(),
         "ram_mb": int(vm.total / 2**20), "ram_free_mb": int(vm.available / 2**20),
+        **virtual_memory(),
         "disk_free_mb": int(disk_free / 2**20) if disk_free else None,
         "gpus": cards, "power": power(), "recommended_backend": recommend_backend(cards),
     }

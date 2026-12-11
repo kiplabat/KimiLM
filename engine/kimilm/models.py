@@ -97,6 +97,21 @@ def params_from_name(name):
     return total, active
 
 
+def sparse_share(meta=None, name=None):
+    """The share of a model's weights at work for one token, when it is a mixture of experts; None for a dense
+    model or when nothing says. From a name ('35B-A3B': 3 of 35) or from the file's expert counts (the experts
+    are taken as 85 % of the file, the rest is used by every token)."""
+    if name:
+        total, active = params_from_name(name)
+        if total and active and active < total:
+            return active / total
+    meta = meta or {}
+    count, used = int(meta.get("expert_count") or 0), int(meta.get("expert_used_count") or 0)
+    if count > 1 and 0 < used < count:
+        return 0.15 + 0.85 * used / count
+    return None
+
+
 def pick_mmproj(entries):
     """Best vision projector file from a repo listing: F16 first (what llama.cpp recommends)."""
     if not entries:
@@ -224,8 +239,15 @@ class Models:
         return best["path"] if best else None
 
     # ------------------------------------------------------------------ fit
-    def fit(self, size_bytes, meta=None, ctx=None, hw=None):
-        """'fits' | 'tight' | 'too_big' for CPU, and for the best GPU if any."""
+    def fit(self, size_bytes, meta=None, ctx=None, hw=None, sparse=None):
+        """'fits' | 'tight' | 'drive' | 'too_big' for CPU, and for the best GPU if any.
+
+        'drive' (2.52.0): a mixture-of-experts model whose file is larger than memory can hold, but whose part at
+        work for one token fits with room to spare. llama.cpp maps the file from the drive and the kernel reads
+        the experts as they are called for and drops the ones not used lately, so it runs, slower by as much as
+        the drive is slower than memory. `sparse` is the share of the weights at work per token (active over
+        total parameters); when it is not given it comes from the file's own expert counts. A dense model uses
+        every weight for every token and stays 'too_big'."""
         from .hardware import snapshot
         hw = hw or snapshot()
         ctx = ctx or int(self.db.setting("default_ctx", 8192))
@@ -235,11 +257,19 @@ class Models:
         need = size_bytes + kv + 0.5 * 2**30
         ram = hw["ram_mb"] * 2**20
         cpu = "fits" if need <= ram * 0.6 else ("tight" if need <= ram * 0.85 else "too_big")
+        out = {}
+        if cpu == "too_big":
+            share = sparse if sparse else sparse_share(meta)
+            if share and share < 0.5 and size_bytes * share + kv + 0.5 * 2**30 <= ram * 0.6:
+                cpu = "drive"
+                held = max(0.0, min(1.0, (ram * 0.6 - kv - 0.5 * 2**30) / max(1, size_bytes)))
+                out["drive"] = {"in_memory": round(held, 2),             # the share of the file memory can hold
+                                "at_work_mb": int(size_bytes * share / 2**20)}
         vram = max([g.get("vram_mb", 0) for g in hw["gpus"] if not g.get("integrated")] or [0]) * 2**20
         gpu = None
         if vram:
             gpu = "fits" if need <= vram * 0.92 else ("partial" if need <= vram + ram * 0.6 else "too_big")
-        return {"need_mb": int(need / 2**20), "cpu": cpu, "gpu": gpu}
+        return {"need_mb": int(need / 2**20), "cpu": cpu, "gpu": gpu, **out}
 
     # ------------------------------------------------------------------ Hugging Face
     async def catalog(self):
@@ -249,7 +279,8 @@ class Models:
         out = []
         for item in CATALOG:
             entry = dict(item)
-            entry["fit"] = self.fit(int(item["approx_gb"] * 2**30), None, None, hw)
+            entry["fit"] = self.fit(int(item["approx_gb"] * 2**30), None, None, hw,
+                                    sparse=sparse_share(name=item["repo"].split("/")[-1]))
             entry["installed"] = have.get(item["repo"])
             out.append(entry)
         return {"hardware": hw, "models": out}
@@ -286,7 +317,7 @@ class Models:
         files = sorted(groups.values(), key=lambda g: g["size"])
         for g in files:
             g["parts"].sort(key=lambda p: p["path"])
-            g["fit"] = self.fit(g["size"], None, None, hw)
+            g["fit"] = self.fit(g["size"], None, None, hw, sparse=sparse_share(name=repo.split("/")[-1]))
         rec = self.recommend_file(files, hw)
         if rec:
             rec["recommended"] = True
@@ -352,7 +383,7 @@ class Models:
             if category == "small" and total > 4.5:
                 continue
             size = int(total * 1e9 * QUANT_BYTES["Q4_K_M"])
-            fit = self.fit(size, None, None, hw)
+            fit = self.fit(size, None, None, hw, sparse=active / total if active < total else None)
             out.append({
                 "repo": repo, "name": repo.split("/")[-1].replace("-GGUF", "").replace("-gguf", ""),
                 "publisher": repo.split("/")[0], "params_b": round(total, 1), "active_b": round(active, 1),
@@ -376,6 +407,8 @@ class Models:
             return "fast"
         if fit.get("cpu") == "too_big":
             return "too big"
+        if fit.get("cpu") == "drive":
+            return "slow"                         # 2.52.0: parts of it are read from the drive as it works
         gb = active_b * QUANT_BYTES["Q4_K_M"]
         tps = 20 / max(gb, 0.1)
         return "fast" if tps >= 15 else ("ok" if tps >= 6 else "slow")
@@ -872,6 +905,10 @@ class Models:
             else:
                 out.update(ctx=8192, parallel=1)
                 why.append("Context 8,192 tokens and one reply at a time: anything larger does not fit in memory.")
+                if moe and out["compute"] == "cpu" and int(model.get("size") or 0) > budget:
+                    why.append("The model's file is larger than memory can hold. It is mapped from the drive: the "
+                               "experts at work are read as they are called for, so replies are slower than "
+                               "for a model that fits, by as much as the drive is slower than memory.")
         out["priority"] = "medium"
         why.append("Above-normal priority, so other programs slow the model down less.")
         if out["compute"] == "gpu" and dedicated:
