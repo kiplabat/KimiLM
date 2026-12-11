@@ -293,6 +293,21 @@ CHAT_WORDS = {      # how a person asks in a chat, beside the words of a step's 
                   r"each (day|week|morning)|daily|weekly|at \d{1,2}(:\d\d)? ?(am|pm)",
     "python": r"\d\s*[-+*/×÷^%]\s*\d|percent|how (many|much)|convert|table of|spreadsheet|\bpdf\b|\bdocx?\b|pptx?\b",
 }
+# 2.53.0: what a scheduled run is told about routines (with the request, never in the system prompt)
+ROUTINE_HINT = ("This is a scheduled task: this same request runs {when}. Your working folder is the task's own, "
+                "the same at every run: a file you keep there is there next time. If a run is the same steps every "
+                "time and needs no reading or judging by you (look something up, compute, add to a "
+                "file), do this whole run as ONE Python program in one step: run_python with routine=true. The "
+                "program does everything, look-ups included (`from kimilm import call`; "
+                "call('weather', places=['Nairobi'], as_json=True) returns a list with one dict of numbers per "
+                "place, already parsed), adds to its files "
+                "without erasing what earlier runs wrote, and prints a short report. When it succeeds it is kept, "
+                "and later runs execute it without you, in seconds. If every run needs your own reading and "
+                "judgement, work as usual and leave routine out.")
+ROUTINE_FAILED = ("This task keeps a program for its runs (a routine), and in this run it failed:\n{result}\n\nThe "
+                  "program:\n```python\n{code}\n```\nFind the cause. Then either run the corrected program with "
+                  "run_python and routine=true (it replaces the one kept), or, if a program cannot do this task, "
+                  "do this run yourself.")
 PLAN_SYSTEM = ("You plan work that you will then carry out yourself in this chat, one step at a time. For the steps "
                "you will have these tools: {names}. One tool call can cover several things of the same kind (weather "
                "takes several places), and several calls can go in one reply.")
@@ -411,7 +426,7 @@ class Turn:
         self.text = []
         self.stats = {"model_calls": 0, "prompt_tokens": 0, "output_tokens": 0, "seconds": 0, "cached_tokens": 0}
         self.tool_map = {}
-        self.workspace = app.paths.workspace(chat_id)
+        self.workspace = app.workspace(chat_id)       # a scheduled task's runs share the task's folder (2.53.0)
         team = app.team_of_chat.get(chat_id)
         if team:      # agents of one run share the run's folder, so their prompts start the same (and are cached)
             self.workspace = team[0].dir
@@ -1243,6 +1258,9 @@ class Turn:
             if self.harness.get("type") == "pipeline":
                 await self.run_pipeline()
             else:
+                if await self.run_routine():          # 2.53.0: the task's own program did this run: no model
+                    self.finish(time.monotonic() - started)
+                    return
                 if not self.model_id or self.model_id == "auto":
                     raise TurnStopped("No model is installed yet. Open Models and download one (the recommended "
                                       "one is marked).")
@@ -1275,7 +1293,80 @@ class Turn:
             self.finish(time.monotonic() - started, error=msg)
             raise
         await self._safe_drop()
+        self.keep_routine()
         self.finish(time.monotonic() - started)
+
+    # ------------------------------------------------------------------ a scheduled task's routine (2.53.0)
+    def routine_task(self):
+        """The scheduled task this turn is a plain run of, when such tasks may keep routines; else None."""
+        sid = self.job.get("schedule_id")
+        if not sid or self.job.get("kind") != "schedule" or self.chat.get("parent_chat_id") \
+                or self.harness.get("type") == "pipeline" or self.harness.get("mode", "agent") not in ("agent", "planner") \
+                or (self.job.get("payload") or {}).get("mission") or not self.app.scheduler.routines_on():
+            return None
+        return sid
+
+    async def run_routine(self):
+        """Do this run with the program the task keeps, when it has one. True: the run is done, and no model was
+        loaded. False: there is none, or it failed; the model then takes this run and is shown the failure."""
+        sid = self.routine_task()
+        if not sid or not (self.job.get("payload") or {}).get("routine"):
+            return False
+        routine = self.app.scheduler.routine(sid)
+        if not routine:
+            return False
+        self.new_ctx()
+        await self.build_tools()
+        if "run_python" not in self.tool_map:
+            return False
+        self.status("Running the task's routine…")
+        self.steps.append({"type": "note", "text": "This run is done by the task's routine: the program an earlier "
+                                                   "run wrote and proved. No model is loaded for it."})
+        began = time.monotonic()
+        result = await self.run_tool({"id": "routine", "name": "run_python", "arguments": {
+            "code": routine["code"], "description": routine.get("summary") or "The task's routine"}})
+        took = time.monotonic() - began
+        self.spent("tools", took)
+        ok = isinstance(result, str) and result.startswith("exit code 0")
+        self.app.scheduler.routine_ran(sid, ok, took, result)
+        if ok:
+            report = result[len("exit code 0"):].strip()
+            self.text = [report or "(the routine ran and printed nothing)"]
+            self.emit("token", text=self.text[0])
+            self.stats["routine"] = True
+            return True
+        self.routine_failure = {"code": routine["code"], "result": str(result)[-1500:]}
+        self.steps.append({"type": "note", "text": "The routine failed. The model takes this run and may repair it."})
+        self.ctx = None
+        self.tool_map = {}
+        return False
+
+    def offer_routine(self, code, summary=""):
+        """Called by run_python when a program that succeeded was marked routine=true. Returns what the model is
+        told. The program is kept when the run ends, and only if the run changed nothing else after it."""
+        if not self.routine_task():
+            return "(routine=true is for scheduled tasks: nothing was kept.)"
+        self.routine_candidate = {"code": code, "summary": summary, "at": time.monotonic()}
+        self.routine_spoiled = None
+        self._routine_call = True
+        return ("This program is now the task's routine: its later runs execute it without you. Reply with a short "
+                "report of this run and stop. Do not change anything else in this run: if you do, the program was "
+                "not the whole run and is not kept.")
+
+    def keep_routine(self):
+        """At the end of a scheduled run: keep the program the run proved (see offer_routine)."""
+        candidate = getattr(self, "routine_candidate", None)
+        sid = self.routine_task()
+        if not candidate or not sid or self.guard.stop_reason:
+            return
+        if getattr(self, "routine_spoiled", None):
+            self.steps.append({"type": "note", "text": (
+                f"The program was not kept as the task's routine: the run went on to change more "
+                f"({self.routine_spoiled}), so the program was not the whole run.")})
+            return
+        self.app.scheduler.save_routine(sid, candidate["code"], candidate.get("summary"), model=self.model_id)
+        self.steps.append({"type": "note", "text": "Kept as the task's routine: its later runs execute this program "
+                                                   "without a model. It is shown, and can be removed, in Schedules."})
 
     async def _safe_drop(self):
         try:
@@ -1303,7 +1394,8 @@ class Turn:
         self.db.update("chats", self.chat["id"], {"updated": now()})
         self.emit("assistant_end", content=content, meta=meta)
         if not error and not stopped and self.harness.get("learn", True) and self.harness.get("type") != "pipeline" \
-                and not self.chat.get("parent_chat_id") and self.chat.get("origin") != "eval":
+                and not self.chat.get("parent_chat_id") and self.chat.get("origin") != "eval" \
+                and not self.stats.get("routine"):      # 2.53.0: a routine's run has no conversation to learn from
             self.app.memory.schedule_learning(self.chat["id"])
 
     def new_ctx(self):
@@ -1351,6 +1443,19 @@ class Turn:
             parts.append("Folders you may use: " + ", ".join(dict.fromkeys(folders + [str(self.workspace)])) +
                          f"\nRelative paths start in {folders[0] if folders else self.workspace}. "
                          f"Files you create without a folder go to {self.workspace}.")
+        sid = self.routine_task() if "run_python" in self.tool_map else None
+        if sid:                                    # 2.53.0: a scheduled task may keep the program that does its runs
+            failure = getattr(self, "routine_failure", None)
+            if failure:
+                parts.append(ROUTINE_FAILED.format(result=failure["result"], code=failure["code"][:3000]))
+            elif not self.app.scheduler.routine(sid):
+                from .scheduler import describe
+                row = self.db.get("schedules", sid) or {}
+                try:
+                    when = describe(row.get("cron") or "").lower() or "again and again"
+                except Exception:
+                    when = "again and again"
+                parts.append(ROUTINE_HINT.format(when=when))
         if self.tool_map and getattr(self, "left_out", None):
             parts.append("Tools not loaded for this request: " + ", ".join(
                 f"{g} ({GROUPS[g].split(':')[0].split('(')[0].strip().lower()})" for g in self.left_out if g in GROUPS)
@@ -1769,6 +1874,10 @@ class Turn:
                     if lend:
                         await self.hold_model()
                 ok = True
+                if getattr(self, "_routine_call", False):         # the call that offered the routine itself
+                    self._routine_call = False
+                elif tool.changes and getattr(self, "routine_candidate", None) and not getattr(self, "routine_spoiled", None):
+                    self.routine_spoiled = tool.label or tool.name    # 2.53.0: the program was not the whole run
                 made = ctx.notes.pop("media", None)
                 if made:                             # pictures the tool made: the chat shows them in the step
                     step["media"] = made

@@ -4912,7 +4912,8 @@ def test_planner_gives_steps_to_the_model_that_measured_best_and_can_hand_planni
 
 # ---------------------------------------------------------------------------------------------- roundtables (2.46.0)
 def table_of(engine, chat_id, folder="roundtable"):
-    d = engine["tmp"] / "data" / "workspaces" / chat_id / folder
+    # the chat's own folder; a run of a scheduled task works in the task's folder (2.53.0)
+    d = Path(engine["client"].get(f"/api/chats/{chat_id}").json()["workspace"]) / folder
     turns = [json.loads(line) for line in (d / "transcript.jsonl").read_text(encoding="utf-8").splitlines()]
     return json.loads((d / "state.json").read_text(encoding="utf-8")), turns, d
 
@@ -5562,3 +5563,188 @@ def test_real_llama_server_serves_two_runs_on_slots_of_their_own():
     finally:
         c.post("/api/shutdown")
         proc.wait(timeout=20)
+
+
+# ---------------------------------------------------------------------------------------------- 2.53.0
+def tally_task(c, name, prompt="keep a tally of the runs", **more):
+    s = c.post("/api/schedules", json={"name": name, "when": "every day at 03:00", "prompt": prompt,
+                                       "harness": "agent", "auto_approve": True, **more}).json()
+    assert s.get("id"), s
+    return s
+
+
+def run_task(c, sid, timeout=120):
+    """One run of a scheduled task: (its reply, its chat)."""
+    run = c.post(f"/api/schedules/{sid}/run").json()
+    assert wait_job(c, run["job_id"], timeout=timeout)["status"] == "done", run
+    return last_assistant(c, run["chat_id"]), c.get(f"/api/chats/{run['chat_id']}").json()
+
+
+def task_row(c, sid):
+    return next(s for s in c.get("/api/schedules").json()["schedules"] if s["id"] == sid)
+
+
+def test_a_scheduled_task_keeps_the_program_that_did_its_run(engine):
+    """Reported on 11 December: a task that looks one thing up and adds a line to a file took a model 22 to 31
+    minutes at every run. Its first run now writes the run as a program; the runs after execute the program."""
+    c = engine["client"]
+    task = tally_task(c, "Tally")
+    sid = task["id"]
+    try:
+        assert task_row(c, sid)["routine"] is None
+        # the first run: the model does it as one program, marked as the routine, and the run proves it
+        first, chat1 = run_task(c, sid)
+        tool = next(s for s in first["meta"]["steps"] if s["type"] == "tool")
+        assert tool["name"] == "run_python" and tool["ok"] and tool["arguments"].get("routine") is True, tool
+        assert "now the task's routine" in tool["result"]
+        assert any(s["type"] == "note" and "Kept as the task's routine" in s["text"] for s in first["meta"]["steps"])
+        assert first["meta"]["stats"]["model_calls"] >= 2 and not first["meta"]["stats"].get("routine")
+        folder = Path(chat1["workspace"])
+        assert folder.name == f"schedule-{sid}" and (folder / "tally.txt").read_text() == "run 1\n"
+        row = task_row(c, sid)["routine"]
+        assert row["enabled"] and row["runs"] == 0 and row["summary"] == "Add this run to the tally" and "code" not in row
+        kept = c.get(f"/api/schedules/{sid}/routine").json()
+        assert "tally.txt" in kept["code"] and kept["by"]
+        # the second run: the program, in the same folder, and no model at all
+        unload_all(c)
+        second, chat2 = run_task(c, sid)
+        stats = second["meta"]["stats"]
+        assert stats["model_calls"] == 0 and stats["routine"] is True and stats["time"].get("tools", 0) >= 0, stats
+        assert second["content"].startswith("tally: 2 runs"), second["content"]
+        assert not loaded_models(c), "a model was loaded for a run its routine did"
+        assert chat2["id"] != chat1["id"] and chat2["workspace"] == chat1["workspace"]
+        assert (folder / "tally.txt").read_text() == "run 1\nrun 2\n"
+        assert any(s["type"] == "note" and "done by the task's routine" in s["text"] for s in second["meta"]["steps"])
+        row = task_row(c, sid)["routine"]
+        assert row["runs"] == 1 and row["failures"] == 0 and row["last_ok"] is True
+        # the program fails: the model takes that run, is shown the failure and the program, and repairs it
+        (folder / "break.flag").write_text("x")
+        third, _ = run_task(c, sid)
+        notes = [s["text"] for s in third["meta"]["steps"] if s["type"] == "note"]
+        assert any("The routine failed" in n for n in notes) and any("Kept as the task's routine" in n for n in notes), notes
+        assert third["meta"]["stats"]["model_calls"] >= 2 and not third["meta"]["stats"].get("routine")
+        assert (folder / "tally.txt").read_text() == "run 1\nrun 2\nrun 3\n"
+        kept = c.get(f"/api/schedules/{sid}/routine").json()
+        assert kept["code"].startswith("# repaired") and kept["failures"] == 0 and kept["runs"] == 0
+        fourth, _ = run_task(c, sid)                                    # the repaired program, with the flag still there
+        assert fourth["meta"]["stats"]["model_calls"] == 0 and fourth["content"].startswith("tally: 4 runs")
+        # switched off, the model does the run; switched on again, the program does
+        assert c.put(f"/api/schedules/{sid}/routine", json={"enabled": False}).json()["enabled"] is False
+        (folder / "break.flag").unlink()
+        fifth, _ = run_task(c, sid)
+        assert fifth["meta"]["stats"]["model_calls"] >= 2
+        # removed by the user: gone from the list, and asked for again from the next run by a model
+        assert c.delete(f"/api/schedules/{sid}/routine").json()["ok"]
+        assert task_row(c, sid)["routine"] is None and c.get(f"/api/schedules/{sid}/routine").status_code == 404
+    finally:
+        c.delete(f"/api/schedules/{sid}")
+
+
+def test_a_routine_is_only_kept_when_it_was_the_whole_run(engine):
+    c = engine["client"]
+    # the run went on to change something else after its program: the program was not the whole run
+    task = tally_task(c, "Spoiled tally", prompt="spoil the tally")
+    try:
+        msg, _ = run_task(c, task["id"])
+        assert [s["name"] for s in msg["meta"]["steps"] if s["type"] == "tool"] == ["run_python", "write_file"]
+        assert any(s["type"] == "note" and "was not kept" in s["text"] for s in msg["meta"]["steps"]), msg["meta"]["steps"]
+        assert task_row(c, task["id"])["routine"] is None
+    finally:
+        c.delete(f"/api/schedules/{task['id']}")
+    # a chat that is not a scheduled task keeps nothing, and is told so
+    chat = c.post("/api/chats", json={"harness": "agent", "thinking": False}).json()
+    job = c.post(f"/api/chats/{chat['id']}/messages", json={"text": "tally in a chat"}).json()
+    assert wait_job(c, job["job_id"], timeout=60, approve="allow")["status"] == "done"
+    tool = next(s for s in last_assistant(c, chat["id"])["meta"]["steps"] if s["type"] == "tool")
+    assert "routine=true is for scheduled tasks" in tool["result"], tool["result"]
+    # a task whose request changes forgets its routine; so does a deleted one
+    task = tally_task(c, "Changing tally")
+    try:
+        run_task(c, task["id"])
+        assert task_row(c, task["id"])["routine"]
+        c.put(f"/api/schedules/{task['id']}", json={"name": "Renamed tally"})            # a new name: still the same task
+        assert task_row(c, task["id"])["routine"]
+        c.put(f"/api/schedules/{task['id']}", json={"prompt": "keep a tally of the runs, please"})
+        assert task_row(c, task["id"])["routine"] is None
+        # switched off in Settings: the model is not told about routines, and nothing is kept
+        c.put("/api/settings", json={"schedule_routines": False})
+        msg, _ = run_task(c, task["id"])
+        tool = next(s for s in msg["meta"]["steps"] if s["type"] == "tool")
+        assert "routine" not in tool["arguments"] and task_row(c, task["id"])["routine"] is None
+    finally:
+        c.put("/api/settings", json={"schedule_routines": True})
+        c.delete(f"/api/schedules/{task['id']}")
+
+
+def weather_stand_in():
+    """A local stand-in for the weather service (place search and current conditions). Returns (server, base URL,
+    the readings it gives out in turn)."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import urlsplit
+    readings = [("2026-12-11T15:45", 22.8, 62, 17.6, 0.03), ("2026-12-11T16:00", 22.1, 65, 15.2, 0.0),
+                ("2026-12-11T16:15", 21.7, 66, 14.0, 0.0)]
+    asked = []
+
+    class Service(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            if path == "/v1/search":
+                out = {"results": [{"name": "Nairobi", "admin1": "Nairobi County", "country": "Kenya", "country_code": "KE",
+                                    "latitude": -1.28, "longitude": 36.82, "timezone": "Africa/Nairobi"}]}
+            else:
+                t, temp, hum, wind, rain = readings[min(len(asked), len(readings) - 1)]
+                asked.append(t)
+                out = {"timezone": "Africa/Nairobi", "current": {
+                    "time": t, "interval": 900, "temperature_2m": temp, "apparent_temperature": temp + 0.7,
+                    "relative_humidity_2m": hum, "precipitation": rain, "weather_code": 51, "wind_speed_10m": wind,
+                    "wind_direction_10m": 45}}
+            data = json.dumps(out).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Service)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}", asked
+
+
+def test_the_weather_tracker_of_the_report_runs_by_its_routine(engine):
+    """"Track the temperature, humidity, winspeed, and precipitation in Nairobi. I expect a time series. So update a
+    common file every time." Every 15 minutes; each run took 22 to 31 minutes and wrote to a folder of its own."""
+    c = engine["client"]
+    server, base, asked = weather_stand_in()
+    c.put("/api/settings", json={"weather_places_url": base + "/v1/search", "weather_api_url": base + "/v1/forecast"})
+    task = c.post("/api/schedules", json={"name": "Temperature tracker", "when": "every 15 minutes", "harness": "planner",
+                                          "auto_approve": True, "prompt": "track the weather in Nairobi in a common file"}).json()
+    sid = task["id"]
+    try:
+        first, chat = run_task(c, sid)
+        tool = next(s for s in first["meta"]["steps"] if s["type"] == "tool")
+        assert tool["ok"] and tool["result"].startswith("exit code 0"), tool["result"]
+        assert any(s["type"] == "note" and "Kept as the task's routine" in s["text"] for s in first["meta"]["steps"]), \
+            [s for s in first["meta"]["steps"] if s["type"] != "tool"]
+        unload_all(c)
+        began = time.time()
+        second, _ = run_task(c, sid)
+        third, _ = run_task(c, sid)
+        took = (time.time() - began) / 2
+        for msg in (second, third):
+            assert msg["meta"]["stats"]["model_calls"] == 0 and msg["meta"]["stats"]["routine"] is True
+        assert not loaded_models(c)
+        assert third["content"].startswith("Nairobi, Nairobi County, Kenya: 21.7 °C at 2026-12-11T16:15"), third["content"]
+        rows = (Path(chat["workspace"]) / "nairobi_weather.csv").read_text().splitlines()
+        assert rows == ["time,temperature,humidity_percent,wind_speed,precipitation_mm",
+                        "2026-12-11T15:45,22.8,62,17.6,0.03", "2026-12-11T16:00,22.1,65,15.2,0.0",
+                        "2026-12-11T16:15,21.7,66,14.0,0.0"], rows                # one file, one line a run
+        assert len(asked) == 3
+        row = task_row(c, sid)
+        assert row["routine"]["runs"] == 2 and row["routine"]["seconds"] < 30 and took < 30, (row["routine"], took)
+    finally:
+        c.delete(f"/api/schedules/{sid}")
+        c.put("/api/settings", json={"weather_places_url": "", "weather_api_url": ""})
+        server.shutdown()

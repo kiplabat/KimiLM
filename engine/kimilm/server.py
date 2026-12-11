@@ -1683,7 +1683,7 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         except Exception as exc:
             a.log(f"effective settings for {chat_id}: {type(exc).__name__}: {exc}")
             chat["effective"] = None
-        chat["workspace"] = str(a.paths.workspace(chat_id))
+        chat["workspace"] = str(a.workspace(chat_id))
         chat["agents"] = a.db.all("SELECT id, title, agent_name, model, harness, updated FROM chats "
                                   "WHERE parent_chat_id=? ORDER BY created", (chat_id,))
         for ag in chat["agents"]:
@@ -1797,7 +1797,7 @@ def create_app(data_dir=None, resources_dir=None, token=None):
     @api.post("/api/chats/{chat_id}/upload")
     async def chat_upload(chat_id: str, file: UploadFile = File(...)):
         a = A()
-        folder = a.paths.workspace(chat_id) / "uploads"
+        folder = a.workspace(chat_id) / "uploads"
         folder.mkdir(exist_ok=True)
         name = Path(file.filename or "file").name
         dest = folder / name
@@ -1818,7 +1818,7 @@ def create_app(data_dir=None, resources_dir=None, token=None):
 
     @api.get("/api/chats/{chat_id}/files")
     async def chat_files(chat_id: str):
-        root = A().paths.workspace(chat_id)
+        root = A().workspace(chat_id)
         files = [{"path": str(p), "name": str(p.relative_to(root)), "size": p.stat().st_size}
                  for p in sorted(root.rglob("*")) if p.is_file() and not any(x.startswith(".") for x in p.relative_to(root).parts)]
         return {"root": str(root), "files": files[:500]}
@@ -2168,6 +2168,23 @@ def create_app(data_dir=None, resources_dir=None, token=None):
     @api.delete("/api/schedules/{sid}")
     async def schedule_delete(sid: str):
         A().scheduler.delete(sid)
+        return {"ok": True}
+
+    # 2.53.0: the program a scheduled task keeps for its runs (Scheduler.routine)
+    @api.get("/api/schedules/{sid}/routine")
+    async def schedule_routine(sid: str):
+        routine = A().scheduler.routine(sid, any_state=True)
+        if not routine:
+            raise KeyError(sid)
+        return routine
+
+    @api.put("/api/schedules/{sid}/routine")
+    async def schedule_routine_set(sid: str, request: Request):
+        return A().scheduler.enable_routine(sid, bool((await body(request)).get("enabled", True))) or {}
+
+    @api.delete("/api/schedules/{sid}/routine")
+    async def schedule_routine_forget(sid: str):
+        A().scheduler.forget_routine(sid, "removed by the user")
         return {"ok": True}
 
     @api.post("/api/schedules/{sid}/run")

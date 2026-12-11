@@ -327,15 +327,17 @@ def compass(degrees):
     return COMPASS[int((float(degrees) % 360) / 22.5 + 0.5) % 16]
 
 
-async def _weather_of(http, place, days, imperial, places_url, api_url):
-    """One place: its coordinates by name, then the conditions there. Returns the lines for that place."""
+async def _weather_of(http, place, days, imperial, places_url, api_url, raw=False):
+    """One place: its coordinates by name, then the conditions there. Returns the lines for that place, or with
+    `raw` the readings themselves (a dict; an error is {"place", "error"})."""
     name, _, where = str(place).partition(",")
     where = where.strip().lower()
     r = await http.get(places_url, params={"name": name.strip(), "count": 5, "language": "en", "format": "json"})
     r.raise_for_status()
     found = (r.json() or {}).get("results") or []
     if not found:
-        return f"{place}: no place of that name was found (check the spelling, or add the country: 'Paris, France')."
+        text = f"{place}: no place of that name was found (check the spelling, or add the country: 'Paris, France')."
+        return {"place": str(place), "error": text} if raw else text
     spot = next((f for f in found if where and where in " ".join(
         str(f.get(k) or "") for k in ("country", "country_code", "admin1")).lower()), found[0])
     params = {"latitude": spot["latitude"], "longitude": spot["longitude"], "timezone": "auto",
@@ -353,7 +355,22 @@ async def _weather_of(http, place, days, imperial, places_url, api_url):
     deg, speed = ("°F", "mph") if imperial else ("°C", "km/h")
     label = ", ".join(dict.fromkeys(x for x in (spot.get("name"), spot.get("admin1"), spot.get("country")) if x))
     if "temperature_2m" not in now:
-        return f"{label}: the weather service gave no current conditions for this place."
+        text = f"{label}: the weather service gave no current conditions for this place."
+        return {"place": label, "error": text} if raw else text
+    if raw:
+        # 2.53.0: for code (a scheduled task's routine): the numbers themselves, with their units in the names
+        code = int(now.get("weather_code") or 0)
+        daily = data.get("daily") or {}
+        return {"place": label, "time": now.get("time"), "timezone": data.get("timezone"),
+                "temperature": now.get("temperature_2m"), "feels_like": now.get("apparent_temperature"),
+                "humidity_percent": now.get("relative_humidity_2m"), "wind_speed": now.get("wind_speed_10m"),
+                "wind_direction_degrees": now.get("wind_direction_10m"), "precipitation_mm": now.get("precipitation"),
+                "conditions": WMO.get(code, "conditions not named"), "weather_code": code,
+                "units": {"temperature": deg, "wind_speed": speed},
+                "days": [{"date": d, "low": daily["temperature_2m_min"][i], "high": daily["temperature_2m_max"][i],
+                          "conditions": WMO.get(int(daily["weather_code"][i] or 0), "conditions not named"),
+                          "precipitation_chance_percent": (daily.get("precipitation_probability_max") or [None] * 99)[i]}
+                         for i, d in enumerate(daily.get("time") or [])]}
     wet = float(now.get("precipitation") or 0)
     line = (f"{label}: {now['temperature_2m']} {deg} (feels like {now.get('apparent_temperature', '?')} {deg}), "
             f"{WMO.get(int(now.get('weather_code') or 0), 'conditions not named')}, humidity "
@@ -370,7 +387,7 @@ async def _weather_of(http, place, days, imperial, places_url, api_url):
     return line
 
 
-async def weather(ctx, places, days=0, units="metric"):
+async def weather(ctx, places, days=0, units="metric", as_json=False):
     """The weather now (and for up to 7 days) in one or several places, from Open-Meteo: one call, all the places
     at the same time, numbers with the time they are for. Open-Meteo's free service is for non-commercial use and
     needs no key; the two addresses are settings (`weather_api_url`, `weather_places_url`) for a server of one's
@@ -385,14 +402,19 @@ async def weather(ctx, places, days=0, units="metric"):
     places_url = setting("weather_places_url", "") or WEATHER_PLACES
     api_url = setting("weather_api_url", "") or WEATHER_API
 
+    raw = bool(as_json) and str(as_json).lower() not in ("false", "0", "no")
+
     async def one(http, place):
         try:
-            return await _weather_of(http, place, days, str(units).lower().startswith("imp"), places_url, api_url)
+            return await _weather_of(http, place, days, str(units).lower().startswith("imp"), places_url, api_url, raw)
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
-            return f"{place}: the weather service could not be read ({type(exc).__name__}: {str(exc)[:120]})."
+            text = f"{place}: the weather service could not be read ({type(exc).__name__}: {str(exc)[:120]})."
+            return {"place": str(place), "error": text} if raw else text
     ctx.progress(f"Asking the weather service about {len(places)} place{'s' if len(places) != 1 else ''}")
     async with _client(20) as http:
         lines = await asyncio.gather(*(one(http, p) for p in places))
+    if raw:                 # one object per place, in the order asked
+        return json.dumps(list(lines), ensure_ascii=False)
     return "\n".join(lines) + "\nSource: Open-Meteo (open-meteo.com), weather models of the national services."
 
 
@@ -528,7 +550,11 @@ TOOLS = [
                         "description": "names of cities or towns, e.g. ['Nairobi', 'Tokyo', 'Paris, France']"},
              "days": {"type": "integer", "minimum": 0, "maximum": 7,
                       "description": "days of forecast to add (0: only the weather now)"},
-             "units": {"enum": ["metric", "imperial"]}}, "required": ["places"]},
+             "units": {"enum": ["metric", "imperial"]},
+             "as_json": {"type": "boolean", "description": "for code: the readings as numbers. "
+                         "call('weather', places=[...], as_json=True) returns a list, one dict per place "
+                         "(place, time, temperature, humidity_percent, wind_speed, precipitation_mm, conditions)"}},
+             "required": ["places"]},
          weather, "web", label="Weather",
          summary=lambda a: "Weather in " + ", ".join(str(p) for p in (a.get("places") or [])[:10])
          if isinstance(a.get("places"), list) else f"Weather in {a.get('places')}"),
