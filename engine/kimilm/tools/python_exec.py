@@ -122,7 +122,7 @@ def waiting(ctx):
     return said
 
 
-async def run_python(ctx, code, timeout=None, description=""):
+async def run_python(ctx, code, timeout=None, description="", routine=False):
     timeout = limit_of(ctx, timeout)
     runs = ctx.workspace / ".runs"
     runs.mkdir(parents=True, exist_ok=True)
@@ -162,7 +162,12 @@ async def run_python(ctx, code, timeout=None, description=""):
         return (f"FAILED (exit code {code_})\n{out.strip() or '(no output)'}{where_it_failed(out, script, code)}"
                 f"{hint}{files}\nRead the error, fix the cause in your code, and run it again (do not repeat the "
                 "same code).")
-    return f"exit code 0\n{out.strip() or '(no output)'}{files}"
+    kept = ""
+    turn = getattr(ctx, "turn", None)
+    if routine and turn is not None and hasattr(turn, "offer_routine"):
+        # 2.53.0: in a scheduled task, a program that did the whole run is kept, and later runs execute it
+        kept = "\n" + turn.offer_routine(code, said)
+    return f"exit code 0\n{out.strip() or '(no output)'}{files}{kept}"
 
 
 TRACE_LINE = re.compile(r'File "([^"]+)", line (\d+)')
@@ -274,7 +279,11 @@ TOOLS = [
          "call_many([('web_fetch', {'url': u}) for u in urls]) runs many at the same time and returns the answers "
          "in order (for many look-ups in one run).",
          {"type": "object", "properties": {"code": {"type": "string"}, "timeout": {"type": "integer"},
-                                           "description": WHAT_FOR},
+                                           "description": WHAT_FOR,
+                                           "routine": {"type": "boolean", "description": (
+                                               "Only in a scheduled task: true when this one program does the "
+                                               "whole run. If it succeeds it is kept, and the task's later runs "
+                                               "execute it without you.")}},
           "required": ["code"]},
          run_python, "python", changes=True, label="Run Python",
          summary=lambda a: (f"{a['description']}\n" if a.get("description") else "") + "Run Python:\n"

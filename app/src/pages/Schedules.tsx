@@ -97,6 +97,7 @@ export default function Schedules() {
   const { toast } = useApp();
   const [list, setList] = useState<any[] | null>(null);
   const [edit, setEdit] = useState<any>(null);
+  const [routine, setRoutine] = useState<any>(null);   // 2.53.0: the routine being looked at
   const load = () => api.get("/schedules").then((r) => setList(r.schedules));
   useEffect(() => { load(); }, []);
   useEvent((e) => { if (["schedules_changed", "schedules_tick", "job"].includes(e.kind)) load(); });
@@ -113,6 +114,15 @@ export default function Schedules() {
             <div className="muted small">{s.when} · next {s.enabled ? fmtTime(s.next_run) : "—"}{s.last_run ? ` · last ${fmtTime(s.last_run)}` : ""} · {s.harness || "default harness"}{s.model ? ` · ${s.model}` : ""}{s.typical_seconds ? ` · a run takes about ${Math.max(1, Math.round(s.typical_seconds / 60))} min` : ""}</div>
             {s.typical_seconds && s.interval_seconds && s.typical_seconds > s.interval_seconds ? <div className="small" style={{ color: "var(--warn, #d9a441)" }}>Its runs take about {Math.round(s.typical_seconds / 60)} min, longer than the {Math.round(s.interval_seconds / 60)} min between them: a run that is due while the one before is still going starts when that one ends, and the times in between are merged into it. A longer interval, a smaller model or a simpler harness brings it back on time.</div> : null}
             <div className="small clamp">{s.prompt}</div>
+            {s.routine && (
+              <div className="small row gap-s" style={{ flexWrap: "wrap", alignItems: "center" }}>
+                <Badge kind={s.routine.enabled ? "ok" : "warn"} title="A program an earlier run of this task wrote and proved. Its runs execute the program; no model is loaded. If it fails, the model takes that run and may repair it.">{s.routine.enabled ? "runs by its routine" : "routine switched off"}</Badge>
+                <span className="muted">{s.routine.summary || "A program an earlier run wrote"} · {s.routine.runs || 0} run{s.routine.runs === 1 ? "" : "s"} by it{s.routine.seconds ? `, about ${s.routine.seconds < 60 ? `${Math.max(1, Math.round(s.routine.seconds))} s` : `${Math.round(s.routine.seconds / 60)} min`} each` : ""}{s.routine.by ? ` · written by ${s.routine.by}` : ""}{s.routine.why_off ? ` · off because ${s.routine.why_off}` : ""}{s.routine.failures ? ` · failed ${s.routine.failures} time${s.routine.failures === 1 ? "" : "s"} in a row` : ""}</span>
+                <Button small onClick={async () => { try { setRoutine({ ...(await api.get(`/schedules/${s.id}/routine`)), name: s.name, id: s.id }); } catch (e: any) { toast(e.message, "error"); } }}>View</Button>
+                <Button small onClick={async () => { await api.put(`/schedules/${s.id}/routine`, { enabled: !s.routine.enabled }); load(); }}>{s.routine.enabled ? "Switch off" : "Switch on"}</Button>
+                <ConfirmButton small onConfirm={async () => { await api.del(`/schedules/${s.id}/routine`); load(); }}>Remove</ConfirmButton>
+              </div>
+            )}
             {s.setup?.kind === "mission" && <div className="small muted">Team: {(s.setup.team || []).map((a: any) => a.name).join(", ")} · {limitsText(s.setup.limits)}</div>}
             {s.setup?.allow?.length > 0 && !s.auto_approve && <div className="small muted">Without asking: {s.setup.allow.join(", ")}</div>}
           </div>
@@ -125,6 +135,14 @@ export default function Schedules() {
         </div>
       ))}
       {edit && <Editor s={edit.id ? edit : null} onClose={() => setEdit(null)} onDone={load} />}
+      {routine && (
+        <Modal title={`The routine of ${routine.name}`} onClose={() => setRoutine(null)}>
+          <p className="small muted">A run of this task wrote this program and proved it by running it. The task's runs now execute it in the task's own folder, without loading a model. If it fails, the model takes that run and may repair it; after three failures in a row it is switched off. Changing the task's request removes it.</p>
+          <p className="small">{routine.summary}{routine.saved ? ` · kept ${fmtTime(routine.saved)}` : ""}{routine.by ? ` · written by ${routine.by}` : ""}</p>
+          <pre className="code small" style={{ maxHeight: 360, overflow: "auto", whiteSpace: "pre-wrap" }}>{routine.code}</pre>
+          {routine.last_output ? <><div className="small muted">What its last run printed{routine.last_ok === false ? " (it failed)" : ""}:</div><pre className="code small" style={{ maxHeight: 160, overflow: "auto", whiteSpace: "pre-wrap" }}>{routine.last_output}</pre></> : null}
+        </Modal>
+      )}
     </div>
   );
 }

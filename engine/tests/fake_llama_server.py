@@ -61,7 +61,14 @@ Side by side (2.51.0). The server knows its number of reply slots (-np). "which 
 id_slot the request carried. A saved slot remembers the number of slots of the server that saved it and does
 not load into a server with another number, as measured on llama.cpp b12207. A model whose file name holds
 "slowload" takes three seconds to start. "take your time" answers after three seconds without holding up other
-requests."""
+requests.
+
+Routines (2.53.0). "keep a tally" runs a program that adds a line to tally.txt and prints the count; it stops with
+an error when the folder holds break.flag. Told about routines (the request says "routine=true") it marks the
+program as the task's routine; shown a routine that failed, it runs a repaired one (without the flag check).
+"spoil the tally" marks its program as the routine and then writes another file. "tally in a chat" marks a
+program as a routine where there is no scheduled task. "track the weather" writes the routine of the report: it
+asks the weather tool for Nairobi's readings as JSON and adds a line to nairobi_weather.csv."""
 import argparse
 import asyncio
 import json
@@ -155,6 +162,35 @@ def decide(body):
     after_tool = msgs and msgs[-1]["role"] == "tool"
     text = text_of(last_user.get("content"))
     said = " ".join(text_of(m.get("content")) for m in msgs if m["role"] == "user")
+    if ("keep a tally" in text or "spoil the tally" in text or "tally in a chat" in text) and "run_python" in tools:
+        made = [m for m in msgs if m["role"] == "assistant" and m.get("tool_calls")]      # 2.53.0: routines
+        tally = ("import os\n{check}n = len(open('tally.txt').read().splitlines()) if os.path.exists('tally.txt') "
+                 "else 0\nopen('tally.txt', 'a').write(f'run {{n + 1}}\\n')\nprint(f'tally: {{n + 1}} runs')\n")
+        broken = "if os.path.exists('break.flag'):\n    raise SystemExit('the tally is broken')\n"
+        if not made:
+            if "in this run it failed" in text:
+                return {"tool": ("run_python", {"code": "# repaired\n" + tally.format(check=""), "routine": True,
+                                                "description": "Add this run to the tally (repaired)"})}
+            marked = "routine=true" in text or "tally in a chat" in text
+            return {"tool": ("run_python", {"code": tally.format(check=broken), "description": "Add this run to the tally",
+                                            **({"routine": True} if marked else {})})}
+        if "spoil the tally" in text and len(made) == 1 and "write_file" in tools:
+            return {"tool": ("write_file", {"path": "extra.txt", "content": "one more thing"})}
+        return {"text": "Tallied."}
+    if "track the weather" in said and ("track the weather" in text or "Now do step" in text) and "run_python" in tools:
+        # 2.53.0: the tracker of the report, as a routine (in planner mode: the one step of its plan)
+        if after_tool:
+            return {"text": "The reading is in nairobi_weather.csv."}
+        return {"tool": ("run_python", {"routine": True, "description": "Add Nairobi's weather to the file", "code": (
+            "import csv, os\nfrom kimilm import call\n"
+            "w = call('weather', places=['Nairobi'], as_json=True)[0]\n"
+            "new = not os.path.exists('nairobi_weather.csv')\n"
+            "with open('nairobi_weather.csv', 'a', newline='') as f:\n"
+            "    out = csv.writer(f)\n"
+            "    if new:\n"
+            "        out.writerow(['time', 'temperature', 'humidity_percent', 'wind_speed', 'precipitation_mm'])\n"
+            "    out.writerow([w['time'], w['temperature'], w['humidity_percent'], w['wind_speed'], w['precipitation_mm']])\n"
+            "print(f\"{w['place']}: {w['temperature']} {w['units']['temperature']} at {w['time']}\")\n")})}
     if "which reply slot" in text and not after_tool:          # 2.51.0: the slot the app chose for this lease
         return {"text": f"reply slot {body.get('id_slot')} of {SLOTS}"}
     if ("name your tools" in text or ("name your tools" in said and "Now do step" in text)) and not after_tool:
@@ -552,6 +588,8 @@ def structured(schema, body):
     """Planner answers for the orchestrator; everything else gets a minimal valid object."""
     props = schema.get("properties", {})
     users = " ".join(text_of(m.get("content")) for m in body["messages"] if m["role"] == "user").lower()
+    if "track the weather" in users and set(props) == {"steps"}:     # 2.53.0: the whole run is one program
+        return {"steps": [{"title": "Write the tracker as one program and run it", "detail": "run_python with routine=true"}]}
     if "plan prompt check" in users and set(props) == {"steps"}:     # 2.50.0: which prompt the plan call had
         system = text_of(body["messages"][0].get("content")) if body["messages"][0]["role"] == "system" else ""
         return {"steps": [{"title": ("lean" if system.startswith("You plan work") else "whole") + " prompt, "

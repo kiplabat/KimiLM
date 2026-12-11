@@ -1,6 +1,7 @@
 """The engine's services wired together (one instance per running app)."""
 import asyncio
 import os
+import re
 import time
 from datetime import datetime
 
@@ -85,6 +86,10 @@ DEFAULT_SETTINGS = {
     # 2.51.0: spare_slots: reply slots a local model is loaded with beyond what the request needs, when memory
     # allows, so that a second run starts on a loaded model at once (0: as before, the second run waits or queues)
     "spare_slots": 1,
+    # 2.53.0: schedule_routines: a scheduled task whose run is the same steps every time may keep the program
+    # that did it; later runs execute the program without a model (Scheduler.routine). schedule_shared_folder:
+    # every run of a scheduled task works in the task's own folder, so a file kept there is there next time
+    "schedule_routines": True, "schedule_shared_folder": True,
     "writing_budget_seconds": 180,
     # 2.8.0: learned_model_choice: a step whose model nobody fixed runs on the model that did such steps best here
     "learned_model_choice": True, "runs_kept": 300,
@@ -532,6 +537,14 @@ class App:
             "created": now(), "updated": now()})
         self.bus.publish("chats_changed", project_id=project_id)
         return self.db.get("chats", chat_id)
+
+    def workspace(self, chat_id):
+        """The chat's working folder. A run of a scheduled task works in the task's folder (2.53.0: the scheduler
+        names it when it makes the run's chat), every other chat in a folder of its own."""
+        name = self.db.setting(f"chat_workspace:{chat_id}", None)
+        if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", name):
+            return self.paths.workspace(name)
+        return self.paths.workspace(chat_id)
 
     def start_turn(self, chat_id, text, attachments=None, kind="chat", schedule_id=None, notify=False, payload=None,
                    message_id=None):

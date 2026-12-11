@@ -2263,3 +2263,117 @@ def test_virtual_memory_is_told_apart_as_compressed_and_on_the_drive():
     assert none["swap_mb"] == 0 and none["swap_drive_mb"] == 0 and none["swap_compressed_mb"] == 0
     hw = snapshot()
     assert {"swap_mb", "swap_free_mb", "swap_compressed_mb", "swap_drive_mb"} <= set(hw) and hw["ram_mb"] > 0
+
+
+# ---------------------------------------------------------------------------------------------- 2.53.0
+def test_a_routine_that_keeps_failing_is_switched_off_and_a_changed_task_forgets_it(tmp_path):
+    from types import SimpleNamespace as NS
+    from kimilm.db import DB
+    from kimilm.scheduler import Scheduler
+    db = DB(tmp_path / "s.db")
+    logs = []
+    app = NS(db=db, jobs=NS(tasks={}), bus=NS(publish=lambda *a, **k: None), log=logs.append)
+    sch = Scheduler(app)
+    sid = sch.create({"name": "Tracker", "cron": "*/15 * * * *", "prompt": "track", "harness": "planner"})["id"]
+    assert sch.routine(sid) is None and sch.save_routine(sid, "   ") is None          # nothing to keep
+    kept = sch.save_routine(sid, "print('one')\n", "Print one", model="qwen-9b")
+    assert kept["enabled"] and kept["runs"] == 0 and sch.routine(sid)["code"] == "print('one')\n"
+    assert sch.list()[0]["routine"]["summary"] == "Print one" and "code" not in sch.list()[0]["routine"]
+    sch.routine_ran(sid, True, 2.4, "exit code 0\none")
+    assert sch.routine(sid)["runs"] == 1 and sch.routine(sid)["seconds"] == 2.4
+    # two failures: still tried (the model repairs in between, or the cause passes)
+    for n in (1, 2):
+        assert sch.routine_ran(sid, False, 1.0, "FAILED (exit code 1)")["failures"] == n
+        assert sch.routine(sid) is not None
+    sch.routine_ran(sid, True, 2.0, "exit code 0")                                    # a good run clears the count
+    assert sch.routine(sid)["failures"] == 0
+    for _ in range(3):
+        sch.routine_ran(sid, False, 1.0, "FAILED (exit code 1)")
+    assert sch.routine(sid) is None                                                   # three in a row: not tried again
+    off = sch.routine(sid, any_state=True)
+    assert off["enabled"] is False and "three runs in a row" in off["why_off"] and sch.list()[0]["routine"]["why_off"]
+    assert sch.enable_routine(sid, True)["failures"] == 0 and sch.routine(sid)        # the user switches it on again
+    # switched off for all tasks in Settings: kept, not used, not replaced
+    db.set_setting("schedule_routines", False)
+    assert sch.routine(sid) is None and sch.routine(sid, any_state=True) and sch.save_routine(sid, "print(2)") is None
+    db.set_setting("schedule_routines", True)
+    # a new name or time is the same task; a new request or harness is another task
+    sch.update(sid, {"name": "Weather tracker", "when": "every 30 minutes"})
+    assert sch.routine(sid)
+    sch.update(sid, {"prompt": "track"})                                              # the same words: still kept
+    assert sch.routine(sid)
+    sch.update(sid, {"prompt": "track something else"})
+    assert sch.routine(sid, any_state=True) is None and any("forgotten" in line for line in logs)
+    sch.save_routine(sid, "print(3)")
+    sch.update(sid, {"harness": "agent"})
+    assert sch.routine(sid, any_state=True) is None
+    sch.save_routine(sid, "print(4)")
+    sch.delete(sid)
+    assert db.setting(f"schedule_routine:{sid}", None) is None
+
+
+def test_runs_of_a_scheduled_task_share_the_tasks_folder(tmp_path):
+    from types import SimpleNamespace as NS
+    from kimilm.app_state import App
+    app = object.__new__(App)
+    settings = {}
+    app.db = NS(setting=lambda k, d=None: settings.get(k, d))
+    app.paths = NS(workspace=lambda name: tmp_path / "workspaces" / name)
+    assert app.workspace("chat_1") == tmp_path / "workspaces" / "chat_1"              # a chat: a folder of its own
+    settings["chat_workspace:chat_1"] = "schedule-sch_9"
+    settings["chat_workspace:chat_2"] = "schedule-sch_9"
+    assert app.workspace("chat_1") == app.workspace("chat_2") == tmp_path / "workspaces" / "schedule-sch_9"
+    for bad in ("../outside", "a/b", "", "x" * 81, 7):                                # never a path out of the store
+        settings["chat_workspace:chat_3"] = bad
+        assert app.workspace("chat_3") == tmp_path / "workspaces" / "chat_3", bad
+
+
+def test_the_weather_tool_gives_code_the_numbers():
+    import json as js
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from types import SimpleNamespace as NS
+    from urllib.parse import urlsplit
+    from kimilm.tools import web
+
+    class Service(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if urlsplit(self.path).path == "/v1/search":
+                found = "name=Atlantis" not in self.path
+                out = {"results": [{"name": "Nairobi", "admin1": "Nairobi County", "country": "Kenya", "latitude": -1.28,
+                                    "longitude": 36.82}]} if found else {}
+            else:
+                out = {"timezone": "Africa/Nairobi", "current": {
+                    "time": "2026-12-11T15:45", "temperature_2m": 22.8, "apparent_temperature": 23.5,
+                    "relative_humidity_2m": 62, "precipitation": 0.03, "weather_code": 51, "wind_speed_10m": 17.6,
+                    "wind_direction_10m": 45},
+                    "daily": {"time": ["2026-12-11"], "weather_code": [61], "temperature_2m_max": [24.0],
+                              "temperature_2m_min": [15.1], "precipitation_probability_max": [80]}}
+            data = js.dumps(out).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Service)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    settings = {"weather_places_url": base + "/v1/search", "weather_api_url": base + "/v1/forecast"}
+    ctx = NS(app=NS(db=NS(setting=lambda k, d=None: settings.get(k, d))), progress=lambda *a, **k: None)
+    try:
+        rows = js.loads(asyncio.run(web.weather(ctx, ["Nairobi", "Atlantis"], days=1, as_json=True)))
+        assert rows[0] == {"place": "Nairobi, Nairobi County, Kenya", "time": "2026-12-11T15:45", "timezone": "Africa/Nairobi",
+                           "temperature": 22.8, "feels_like": 23.5, "humidity_percent": 62, "wind_speed": 17.6,
+                           "wind_direction_degrees": 45, "precipitation_mm": 0.03, "conditions": "light drizzle",
+                           "weather_code": 51, "units": {"temperature": "°C", "wind_speed": "km/h"},
+                           "days": [{"date": "2026-12-11", "low": 15.1, "high": 24.0, "conditions": "slight rain",
+                                     "precipitation_chance_percent": 80}]}, rows[0]
+        assert rows[1]["place"] == "Atlantis" and "no place of that name" in rows[1]["error"]      # in its place
+        text = asyncio.run(web.weather(ctx, ["Nairobi"]))                                          # as before for a model
+        assert text.startswith("Nairobi, Nairobi County, Kenya: 22.8 °C") and "Source: Open-Meteo" in text
+        assert asyncio.run(web.weather(ctx, ["Nairobi"], as_json="false")).startswith("Nairobi, ")
+    finally:
+        server.shutdown()

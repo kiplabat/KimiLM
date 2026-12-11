@@ -9,7 +9,15 @@ longer the only way to run unattended.
 2.51.0: a run that is due while the task's previous run is still going is no longer dropped. One late run is kept
 (not one per missed time: a task that takes 30 minutes and is due every 15 would pile up without end) and it
 starts as soon as the previous run ends. The list says so, with how long the task's runs take, so that a task
-whose runs outlast its interval is seen for what it is."""
+whose runs outlast its interval is seen for what it is.
+
+2.53.0: routines. A task that does the same steps at every run (look something up, compute, add to a file) took a
+model 22 to 31 minutes a run on a slow laptop, every time from nothing. Such a task can now keep the program that
+did a run (the model writes it with run_python and `routine=true`, and the run itself proves it). Later runs
+execute the program, without loading a model; if it fails, the model takes that run and may repair it. The
+routine is kept with the task (setting `schedule_routine:<id>`), shown and removable in Schedules, switched off
+after three failures in a row, and forgotten when the task's request or harness changes. Every run of a task works
+in the task's own folder (`workspaces/schedule-<id>`), so a file a run keeps is there for the next."""
 import asyncio
 import re
 from datetime import datetime, timedelta, timezone
@@ -129,7 +137,71 @@ class Scheduler:
             r["merged"] = int(late.get("merged") or 0)   # due times that the waiting run stands for
             r["typical_seconds"] = self.typical_seconds(r["id"])
             r["interval_seconds"] = interval_seconds(r["cron"])
+            routine = self.routine(r["id"], any_state=True)       # without the code: the list is asked for often
+            r["routine"] = {k: routine.get(k) for k in ("summary", "saved", "by", "runs", "failures", "enabled",
+                                                        "seconds", "last_run", "last_ok", "why_off")} \
+                if routine else None
         return rows
+
+    # ------------------------------------------------------------------ routines (2.53.0)
+    def routines_on(self):
+        return bool(self.db.setting("schedule_routines", True))
+
+    def routine(self, sid, any_state=False):
+        """The program this task keeps for its runs, or None. any_state: also one that is switched off."""
+        r = self.db.setting(f"schedule_routine:{sid}", None)
+        if not isinstance(r, dict) or not r.get("code"):
+            return None
+        return r if any_state or (r.get("enabled", True) and self.routines_on()) else None
+
+    def save_routine(self, sid, code, summary="", model=None, seconds=0.0):
+        row = self.db.get("schedules", sid)
+        if not row or not self.routines_on() or not str(code or "").strip():
+            return None
+        r = {"code": code, "summary": " ".join(str(summary or "").split())[:200], "saved": now(), "by": model,
+             "runs": 0, "failures": 0, "enabled": True, "seconds": round(float(seconds or 0), 1)}
+        self.db.set_setting(f"schedule_routine:{sid}", r)
+        self.app.log(f"schedule {row['name']}: kept a routine ({len(code.splitlines())} lines)")
+        self.app.bus.publish("schedules_changed")
+        return r
+
+    def routine_ran(self, sid, ok, seconds, output=""):
+        r = self.routine(sid, any_state=True)
+        if not r:
+            return None
+        r["last_run"], r["last_ok"] = now(), bool(ok)
+        r["last_output"] = str(output or "")[-1200:]
+        if ok:
+            r["runs"] = int(r.get("runs") or 0) + 1
+            r["failures"] = 0
+            r["seconds"] = round(float(seconds or 0), 1)
+        else:
+            r["failures"] = int(r.get("failures") or 0) + 1
+            if r["failures"] >= 3:                 # three runs in a row: stop trying it (a model's run can save a new one)
+                r["enabled"] = False
+                r["why_off"] = "it failed three runs in a row"
+        self.db.set_setting(f"schedule_routine:{sid}", r)
+        self.app.bus.publish("schedules_changed")
+        return r
+
+    def enable_routine(self, sid, enabled=True):
+        r = self.routine(sid, any_state=True)
+        if not r:
+            return None
+        r["enabled"] = bool(enabled)
+        if enabled:
+            r["failures"] = 0
+            r.pop("why_off", None)
+        self.db.set_setting(f"schedule_routine:{sid}", r)
+        self.app.bus.publish("schedules_changed")
+        return r
+
+    def forget_routine(self, sid, why=""):
+        if self.db.setting(f"schedule_routine:{sid}", None):
+            self.db.set_setting(f"schedule_routine:{sid}", None)
+            row = self.db.get("schedules", sid) or {}
+            self.app.log(f"schedule {row.get('name') or sid}: its routine was forgotten" + (f" ({why})" if why else ""))
+            self.app.bus.publish("schedules_changed")
 
     def running(self, sid):
         return any((self.db.get("jobs", jid) or {}).get("schedule_id") == sid for jid in self.app.jobs.tasks)
@@ -195,12 +267,16 @@ class Scheduler:
         values["updated"] = now()
         if "enabled" in values and not values["enabled"]:
             self.db.set_setting(f"schedule_late:{sid}", None)       # switched off: no run is waiting any more
+        if any(k in values and values[k] != row.get(k) for k in ("prompt", "harness")) or (
+                "setup" in values and (values["setup"] or {}).get("kind") == "mission"):
+            self.forget_routine(sid, "the task was changed")        # 2.53.0: it was the program of another task
         self.db.update("schedules", sid, values)
         self.app.bus.publish("schedules_changed")
         return self.db.get("schedules", sid)
 
     def delete(self, sid):
         self.db.set_setting(f"schedule_late:{sid}", None)
+        self.db.set_setting(f"schedule_routine:{sid}", None)
         self.db.delete("schedules", sid)
         self.app.bus.publish("schedules_changed")
 
@@ -227,6 +303,10 @@ class Scheduler:
                                         harness=s.get("harness") or None, connectors=connectors,
                                         origin="schedule", schedule_id=sid)
             chat_id = chat["id"]
+            if self.db.setting("schedule_shared_folder", True):
+                # 2.53.0: every run of this task works in the task's folder (App.workspace). Before, each run's
+                # chat had a folder of its own, so "add to the file every time" made a new file every time.
+                self.db.set_setting(f"chat_workspace:{chat_id}", f"schedule-{sid}")
             if s["chat_mode"] == "same":
                 self.db.update("schedules", sid, {"chat_id": chat_id})
         elif not (self.db.get("chats", chat_id) or {}).get("connectors"):
@@ -242,7 +322,9 @@ class Scheduler:
         else:
             job = self.app.start_turn(chat_id, prompt, kind="schedule", schedule_id=sid, notify=True,
                                       payload={"auto_approve": bool(s["auto_approve"]), "policy": policy,
-                                               "inputs": s.get("inputs") or {}, "reason": reason})
+                                               "inputs": s.get("inputs") or {}, "reason": reason,
+                                               # 2.53.0: the task keeps a program for its runs: this run executes it
+                                               "routine": bool(self.routine(sid))})
         self.db.update("schedules", sid, {"last_run": now()})
         return job
 
