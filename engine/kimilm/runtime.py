@@ -436,6 +436,18 @@ class Runtime:
                 "priority": settings.get("priority") if settings.get("priority") in PRIORITY else "normal",
                 "ubatch": int(settings.get("ubatch") or 0) or None, "spec": spec, "draft": draft,
                 "hybrid": gguf.is_hybrid(meta)}
+        # 2.52.0: a model larger than the memory that is free runs from the drive (its file is mapped, the kernel
+        # reads what is used): say so where the loaded model is shown, so that a slow reply has its reason
+        if not note and compute == "cpu":
+            try:
+                import psutil
+                size = int(model.get("size") or 0)
+                if size > psutil.virtual_memory().total * 0.7:
+                    plan["note"] = ("Larger than memory can hold: parts of the model are read from the drive as "
+                                    "they are needed. Expect slower replies.")
+            except Exception:
+                pass
+        note = plan["note"]
         # prompt caches: a stated amount of memory for prompts already read, and snapshots on disk
         if not note:
             from .hardware import power

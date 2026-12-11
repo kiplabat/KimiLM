@@ -132,7 +132,11 @@ export function fitBadge(fit: any, prefer: "cpu" | "gpu" = "cpu") {
   const v = prefer === "gpu" && fit.gpu ? fit.gpu : fit.cpu;
   const map: any = {
     fits: ["ok", "Runs well"], tight: ["warn", "Tight fit"], too_big: ["bad", "Too big"], partial: ["warn", "Partly on GPU"],
+    drive: ["warn", "Runs from the drive"],     // 2.52.0: a mixture-of-experts model larger than memory
   };
   const [kind, label] = map[v] || ["neutral", v];
-  return <Badge kind={kind} title={`Needs about ${(fit.need_mb / 1024).toFixed(1)} GB of memory`}>{label}{prefer === "gpu" && fit.gpu ? " (GPU)" : ""}</Badge>;
+  const title = v === "drive" && fit.drive
+    ? `Larger than memory (${(fit.need_mb / 1024).toFixed(0)} GB): about ${Math.round(fit.drive.in_memory * 100)} % of it fits in memory at a time. It is a mixture of experts, so each word needs only about ${(fit.drive.at_work_mb / 1024).toFixed(1)} GB of it; the rest is read from the drive when it is called for. Slower than a model that fits, most of all from a slow drive.`
+    : `Needs about ${(fit.need_mb / 1024).toFixed(1)} GB of memory`;
+  return <Badge kind={kind} title={title}>{label}{prefer === "gpu" && fit.gpu ? " (GPU)" : ""}</Badge>;
 }
