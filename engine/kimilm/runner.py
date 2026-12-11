@@ -269,7 +269,16 @@ EXTRACT_SCHEMA = {"type": "object", "required": ["relevant", "facts"], "properti
 
 
 WHOLE_RESULT = 8_000_000      # characters of a connector's answer kept for saving (the model reads far less)
+TOGETHER_RULE = ("Speed: every reply of yours costs time, so make few of them. Calls that do not depend on each "
+                 "other go in ONE reply (three look-ups: three tool calls in the same reply; they run at the same "
+                 "time). Do not make a call to plan, to check what tools exist, or to repeat a result: use a tool "
+                 "that gives the fact directly (weather for weather), then answer.")
+CODE_LOOKUPS = (" For many look-ups (more than about five, or one per row of a table) write one run_python "
+                "program: `from kimilm import call, call_many`; call_many([('web_search', {'query': q}) for q in "
+                "queries]) runs them together and returns the answers in order.")
 SKILL_READERS = ("load_skill", "read_skill_file")
+# look-ups: they change nothing and keep nothing between calls, so several may run at once and code may call them
+LOOKUPS = ("web_search", "web_fetch", "weather", "read_file", "list_files", "search_files")
 CONTINUE_RULE = ("(From the app) Your reply was cut off at its length limit. Continue exactly where it stopped, with "
                  "the next words: repeat nothing, do not start over, and do not comment on being cut off.")
 ASK_RESULT = ("(From the app) You stopped without writing your result. Write it now, from what you have found and "
@@ -944,6 +953,8 @@ class Turn:
                          + ("\nFor many calls (paging through all results, one call per item), do them in one "
                             "run_python program with `from kimilm import call` instead of one turn each."
                             if "run_python" in self.tool_map else ""))
+        if len(self.tool_map) > 1 and self.harness.get("mode", "agent") in ("agent", "planner", "mission"):
+            parts.append(TOGETHER_RULE + (CODE_LOOKUPS if "run_python" in self.tool_map else ""))
         if self.tool_map:
             # 2.19.0: a model never retypes what a tool returned, and never works from a cut-off copy of it
             parts.append(SAVE_RULE)
@@ -1322,6 +1333,21 @@ class Turn:
             await self.agent_loop(messages, tools, steps)
 
     # ---- one model call, streaming text, collecting tool calls
+    def think_budget(self):
+        """Tokens one reply may spend thinking (2.49.0): what this model writes in `thinking_seconds` on this
+        computer, and never more than `thinking_tokens`. None: no limit by time (an online model, or the setting
+        is 0). 0: not worth thinking at all at this speed (under about fifty tokens).
+
+        A fast computer keeps its 2,048 tokens. One that writes five tokens a second thinks for 150 tokens
+        instead of up to seven minutes; one that writes two thinks for 60."""
+        seconds = float(self.db.setting("thinking_seconds", 30) or 0)
+        if seconds <= 0 or is_cloud(self.model_id):
+            return None
+        cap = int(self.db.setting("thinking_tokens", 2048) or 0)
+        _, writes = self.app.forecaster.speeds(self.model_id)
+        tokens = int(writes * seconds)
+        return 0 if tokens < 48 else min(cap, tokens) if cap else tokens
+
     def result_limit(self):
         """How much of a tool result this model is given. Reading costs time in proportion to speed, so the
         limit follows the reading speed measured on this computer: about `reading_budget_seconds` of reading
@@ -1412,17 +1438,24 @@ class Turn:
         end = None
         thinking = (thinking or (self.route_role == "strategist" and is_cloud(self.model_id))) and not _no_think
         allowance = int(_room or max_tokens or self.max_reply)
+        # 2.49.0: thinking is given time, not a fixed 2,048 tokens: what this model writes in `thinking_seconds`
+        # (think_budget). On a computer that writes two tokens a second 2,048 tokens were a quarter of an hour
+        # before every tool call.
+        budget = self.think_budget() if thinking else None
+        if budget == 0:
+            thinking = False
         if thinking and not is_cloud(self.model_id) and not _room:
             # 2.29.0: a local model's thinking is written inside the reply's tokens: it gets room of its own
-            allowance += int(self.db.setting("thinking_tokens", 2048) or 0)
+            allowance += int(self.db.setting("thinking_tokens", 2048) or 0) if budget is None else budget
         again = dict(final=final, max_tokens=max_tokens, _room=_room, _lead=_lead, _part=_part)
-        thought = False
+        thought, thought_n, over = False, 0, False
+        calls_at_once = bool(tools) and not is_cloud(self.model_id) and bool(self.db.setting("parallel_tool_calls", True))
+        replies = self.app.llm.stream(messages, on_status=self.status,
+                                      tools=[t.schema() for t in tools] if tools else None, max_tokens=allowance,
+                                      temperature=self.temperature, thinking=thinking, server=self.server,
+                                      think_tokens=budget if thinking else None, parallel_tools=calls_at_once)
         try:
-            async for kind, value in self.app.llm.stream(messages, on_status=self.status,
-                                                         tools=[t.schema() for t in tools] if tools else None,
-                                                         max_tokens=allowance,
-                                                         temperature=self.temperature, thinking=thinking,
-                                                         server=self.server):
+            async for kind, value in replies:
                 if kind == "token":
                     if _lead and not buffer and value[:1].isalnum() and _lead[-1:].isalnum():
                         value = " " + value         # a continued reply starts a new word
@@ -1430,10 +1463,22 @@ class Turn:
                     self.emit("token", text=value)
                 elif kind == "reasoning":
                     thought = True
+                    thought_n += 1
                     self.reasoning.append(value)
                     self.emit("reasoning", text=value)
+                    if budget and not buffer and thought_n > budget * 1.5 + 64:
+                        over = True               # the model server did not hold it to its budget: the app does
+                        break
                 elif kind == "end":
                     end = value
+            self.stats["think_tokens"] = int(self.stats.get("think_tokens") or 0) + thought_n
+            if over:
+                await replies.aclose()            # the model stops writing when nobody listens
+                self.stats["output_tokens"] += thought_n
+                self.status("It thought past its time; asking for the answer now…")
+                self.note(f"Thinking was cut after about {thought_n:,} tokens (its time is "
+                          f"{float(self.db.setting('thinking_seconds', 30) or 0):g} seconds: Settings → Speed).")
+                return await self.stream_text(messages, tools, _no_think=True, **again)
         except CloudError as exc:
             if not (self.auto and is_cloud(self.model_id)) or buffer:
                 raise
@@ -1566,7 +1611,10 @@ class Turn:
             self.note(f"A snapshot of your home folder was taken first ({snap['id']}): Activity → Undo shows what "
                       "changed since and puts files back.")
 
-    async def run_tool(self, call):
+    async def run_tool(self, call, ctx=None):
+        """Run one tool call and return what the model is given back. ctx (2.49.0): a context of its own when
+        several calls of one reply run at the same time, so that what each tool reports stays with its own step."""
+        ctx = ctx or self.ctx
         # `save_to` (2.19.0) is the app's, not the tool's: taken off before the call is checked
         args = call["arguments"] if isinstance(call["arguments"], dict) else {}
         save_to = args.pop("save_to", None) if "save_to" not in self.params_of(call["name"]) else None
@@ -1582,8 +1630,8 @@ class Turn:
         self.emit("tool_call", call={**step, "description": described})
         self.app.jobs.trail(self.job["id"], f"{step['label']}: {described}" if described else step["label"], "step",
                             tool=call["name"])
-        self.ctx.notes["call_id"] = call["id"]            # what the tool reports is shown inside this step
-        self.ctx.notes.pop("log", None)
+        ctx.notes["call_id"] = call["id"]            # what the tool reports is shown inside this step
+        ctx.notes.pop("log", None)
         blocked = self.guard.check(call["name"], call["arguments"]) if tool else None
         if blocked:
             result, ok = blocked, False
@@ -1601,7 +1649,7 @@ class Turn:
                     self.private.add("files")        # the tool sends the picture itself: ask first
                     await self.before_model_call([])
                 self.app.jobs.progress(self.job["id"], f"{tool.label or tool.name}")
-                self.ctx.notes.pop("media", None)
+                ctx.notes.pop("media", None)
                 # a picture made on this computer needs memory: this turn's text model is given back meanwhile
                 # (it is unloaded only if the image model does not fit beside it) and taken again afterwards
                 lend = not is_cloud(self.model_id) and (
@@ -1612,12 +1660,12 @@ class Turn:
                 if lend:
                     await self.drop_model()
                 try:
-                    result = await tool.func(self.ctx, **(call["arguments"] or {}))
+                    result = await tool.func(ctx, **(call["arguments"] or {}))
                 finally:
                     if lend:
                         await self.hold_model()
                 ok = True
-                made = self.ctx.notes.pop("media", None)
+                made = ctx.notes.pop("media", None)
                 if made:                             # pictures the tool made: the chat shows them in the step
                     step["media"] = made
                 if tool.group in ("files", "vision", "python"):
@@ -1637,10 +1685,10 @@ class Turn:
         if fixed["notes"] and not fixed["error"]:         # the model sees the right form of its call once
             result += "\n(Note from the app about your call: " + " ".join(fixed["notes"]) + ")"
             step["repaired"] = fixed["notes"]
-        log = self.ctx.notes.pop("log", None)
+        log = ctx.notes.pop("log", None)
         if log:                                           # what the tool said it was doing, kept with the step
             step["trail"] = log
-        self.ctx.notes.pop("call_id", None)
+        ctx.notes.pop("call_id", None)
         self.app.jobs.trail(self.job["id"], ("Done: " if ok else "Did not work: ") + step["label"]
                             + ("" if ok else " (" + result.splitlines()[0][:200] + ")" if result else ""), "note", ok=ok)
         # what the tripwire needs to know (2.20.0): a decline, a web page, a service, a tool that is not in the kit
@@ -1787,13 +1835,19 @@ class Turn:
         self.emit("file_changed", path=str(dest), action="written")
         return dest
 
+    def bridge_pool(self):
+        """The tools code may call (kimilm.call): the connected services' tools and, since 2.49.0, this agent's own
+        look-ups (LOOKUPS: web_search, web_fetch, weather, reading files). A model that wrote one program to look
+        three things up was told "There is no tool called 'web_search'" and fell back to one turn per look-up."""
+        return [t for t in list(self.tool_map.values()) + list(getattr(self, "connector_index", None) or [])
+                if (t.source or "").startswith("connector:") or (t.name in LOOKUPS and t.source == "builtin")]
+
     async def bridge_call(self, name, arguments):
         """A connected service's tool, called by code that run_python runs (kimilm.call): the same tools, the same
         approvals as a call by the agent itself; written in the task's trail and shown in the step."""
-        pool = {t.name: t for t in list(self.tool_map.values()) + list(getattr(self, "connector_index", None) or [])
-                if (t.source or "").startswith("connector:")}
+        pool = {t.name: t for t in self.bridge_pool()}
         if not pool:
-            raise ToolError("This agent has no connected services")
+            raise ToolError("This agent has no tools that code may call")
         # code names a tool as the service does ("list_items"); inside KimiLM it carries the service's prefix
         plain = [k for k in pool if k.endswith("__" + name)]
         if name not in pool and len(plain) == 1:
@@ -1806,14 +1860,14 @@ class Turn:
             raise ToolDenied("The user declined this action.")
         self.ctx.progress(f"From the code: {tool.label or tool.name}")
         self.app.jobs.trail(self.job["id"], f"From code: {tool.label or tool.name}", "note")
-        result = await tool.func(self.ctx, **fixed["args"])
+        # several calls may arrive at once (kimilm.call_many): each look-up gets notes of its own
+        result = await tool.func(self.own_ctx() if tool.name in LOOKUPS else self.ctx, **fixed["args"])
         return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
 
     def bridge_tools(self):
         """The tools code may call, by the names the services give them (with the prefix only where two
         services use the same name)."""
-        tools = [t for t in list(self.tool_map.values()) + list(getattr(self, "connector_index", None) or [])
-                 if (t.source or "").startswith("connector:")]
+        tools = self.bridge_pool()
         short = [t.name.rsplit("__", 1)[-1] for t in tools]
         return {(s if short.count(s) == 1 else t.name): t.description[:300] for s, t in zip(short, tools)}
 
@@ -1979,6 +2033,16 @@ class Turn:
                              "tool_calls": [{"id": c["id"], "type": "function",
                                              "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}}
                                             for c in calls]})
+            if self.together(calls):
+                # 2.49.0: look-ups that do not depend on each other run at the same time: the wait is the
+                # slowest one's, not the sum, and the model reads all the answers in its next reply
+                self.status(f"Running {len(calls)} look-ups at the same time…")
+                self.ctx.notes.setdefault("searches", [])
+                results = await asyncio.gather(*(self.run_tool(c, self.own_ctx()) for c in calls))
+                self.stats["at_once"] = int(self.stats.get("at_once") or 0) + len(calls)
+                for call, result in zip(calls, results):
+                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                calls = []
             for call in calls:
                 if self.flagged:                  # the calls after a stop are not made
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": "Not run: you stopped."})
@@ -1993,7 +2057,23 @@ class Turn:
             return self.fast_end()
         await self.write_up(messages, f"it used all {max_steps} steps this harness allows")
 
+    def together(self, calls):
+        """May these calls of one reply run at the same time? Only look-ups that keep nothing between calls and
+        change nothing (LOOKUPS: a search, a page, the weather, a file read), all of them, and more than one."""
+        if len(calls) < 2 or self.flagged or not self.db.setting("parallel_tool_calls", True):
+            return False
+        return all(c.get("name") in LOOKUPS and c.get("name") in self.tool_map
+                   and isinstance(c.get("arguments"), dict) and "_unparsed" not in c["arguments"] for c in calls)
+
+    def own_ctx(self):
+        """The tool context for one of several calls that run together: the same chat, folders and approvals, and
+        its own notes, so that progress lines land in the right step (lists such as the searches are shared)."""
+        import dataclasses
+        notes = {k: v for k, v in self.ctx.notes.items() if k not in ("call_id", "log", "media")}
+        return dataclasses.replace(self.ctx, notes=notes)
+
     async def write_up(self, messages, reason):
+        self.wrote_up = True                      # run_planner: this is the answer, it is not asked for again
         self.status("Writing up what was found…")
         self.note(f"Stopped using tools because {reason}.")
         messages.append({"role": "user", "content": f"Stop using tools now ({reason}). Using only what you have "
@@ -2032,7 +2112,11 @@ class Turn:
         try:
             plan = (await self.complete(
                 messages + [{"role": "user", "content": f"Before doing anything, break this request into at most {n} "
-                                                         "concrete steps (fewer is better). JSON only."}],
+                                                         "concrete steps (fewer is better; one step is fine). A "
+                                                         "step is work that needs tools. Do not make steps for "
+                                                         "choosing a tool, combining results or presenting them: "
+                                                         "the final answer does that. Things to look up that do "
+                                                         "not depend on each other are ONE step. JSON only."}],
                 schema=schema, max_tokens=600))["json"]["steps"]
         except LLMError:
             plan = [{"title": "Do the task", "detail": ""}]
@@ -2051,13 +2135,21 @@ class Turn:
             s["state"] = "doing"
             self.emit("plan", steps=self.plan, current=i - 1)
             self.steps.append({"type": "plan_step", "index": i, "title": s["title"]})
-            messages.append({"role": "user", "content": f"Now do step {i}: {s['title']}. {s['detail']}\n"
-                                                         "When this step is done, reply with a short result."})
+            messages.append({"role": "user", "content": f"Now do step {i}: {s['title']}. {s['detail']}\n" + (
+                "It is the whole plan: when it is done, reply with the answer to my request (the results "
+                "themselves, files created, anything left open)." if len(self.plan) == 1 else
+                "When this step is done, reply with a short result.")})
             await self.agent_loop(messages, tools, per_step)
             messages.append({"role": "assistant", "content": "".join(self.text)[-1500:] or "(done)"})
             s["state"] = "done"
         self.emit("plan", steps=self.plan, current=len(self.plan))
         stopped = self.guard.stop_reason
+        last = "".join(self.text).strip()
+        if last and ((stopped and getattr(self, "wrote_up", False)) or len(self.plan) == 1):
+            # 2.49.0: no second answer. Work that was stopped has just been written up (what was done, what was
+            # found, what is missing), and a plan of one step ends with its result: asking for "the final answer"
+            # after either made the model write the same thing again, a whole reply of its time.
+            return
         messages.append({"role": "user", "content": ("Some steps were skipped because " + stopped + ". " if stopped else "")
                          + "Give me the final answer now: results, files created, and anything left open."})
         self.text = []

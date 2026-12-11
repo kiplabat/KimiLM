@@ -369,6 +369,9 @@ export default function Settings({ section }: { section?: string }) {
             <Field label="Reading time per tool result (seconds)" help="How much of a web page, file or command output a model is given follows its measured reading speed: about this many seconds of reading. 0 = always 6,000 characters.">
               <input className="input narrow" type="number" min={0} step={10} value={s.reading_budget_seconds ?? 60} onChange={(e) => set({ reading_budget_seconds: Number(e.target.value) })} />
             </Field>
+            <Field label="Thinking time per reply (seconds)" help="A model that thinks before it answers may think for as long as it writes in this many seconds on this computer: about 60 tokens at 2 tokens a second, 600 at 20, and never more than the thinking limit in tokens. Under about 50 tokens it answers straight away. 0 = no limit by time.">
+              <input className="input narrow" type="number" min={0} step={5} value={s.thinking_seconds ?? 30} onChange={(e) => set({ thinking_seconds: Number(e.target.value) })} />
+            </Field>
           </div>
         </div>
     </>,
@@ -416,6 +419,7 @@ export default function Settings({ section }: { section?: string }) {
           <Toggle checked={s.lean_tools ?? true} onChange={(v: boolean) => set({ lean_tools: v })} label="Give each step only the tools its goal calls for (all of them on a fresh attempt)" />
           <Toggle checked={s.size_steps ?? true} onChange={(v: boolean) => set({ size_steps: v })} label="Size every step before it starts: the planner says how much it writes and how much work it is (or the app reads it off the goal), and the step gets the reply room, tool steps and time that fit, instead of the same for all" />
           <Toggle checked={s.light_steps_think ?? false} onChange={(v: boolean) => set({ light_steps_think: v })} label="Light steps think first too (off: a step sized as light work answers straight away, which saves minutes on a slow computer)" />
+          <Toggle checked={s.parallel_tool_calls ?? true} onChange={(v: boolean) => set({ parallel_tool_calls: v })} label="Several tool calls in one reply: look-ups that do not depend on each other (searches, pages, files, the weather) are asked for together and run at the same time" />
           <Toggle checked={s.skills_any_time ?? true} onChange={(v: boolean) => set({ skills_any_time: v })} label="Every agent can load a skill at any time, whatever tools its step was given" />
           <Field label="Continue a reply that reached its length limit" help="A reply that is cut off at its length limit goes on where it stopped, this many times at most (0: it stays cut off, as before 2.47.0). A tool call that is cut off is always written again once with more room.">
             <input className="input narrow" type="number" min={0} max={8} value={s.continue_replies ?? 3} onChange={(e) => set({ continue_replies: Number(e.target.value) })} />

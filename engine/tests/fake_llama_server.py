@@ -44,7 +44,13 @@ only when the content of the file reached it. "sized plan" gives two steps with 
 heavy long one). "recite the long list" answers with item-1 … item-60 and honours max_tokens (one word is one
 token), ending with finish_reason "length" until the list is through; "write the big file" calls write_file with
 250 words and is cut off in the middle of the call's arguments when max_tokens is smaller. "machine talk table"
-makes a roundtable's first try of every turn a turn about context windows and loaded models."""
+makes a roundtable's first try of every turn a turn about context windows and loaded models.
+
+Fewer and shorter calls (2.49.0). "ponder at length" thinks for 400 pieces before it answers; when the request
+carries reasoning_budget_tokens and says "keeps to its budget" it stops thinking at the budget, as a model server
+that knows the field does. "three look-ups at once" reads a.txt, b.txt and c.txt: in one reply with three tool
+calls when the request allows several (parallel_tool_calls), else one call per reply. "look up by code" runs a
+Python program that reads the same files with kimilm.call_many."""
 import argparse
 import asyncio
 import json
@@ -202,6 +208,20 @@ def decide(body):
         return {"tool": ("list_files", {"path": "."}), "delay": 1.5}
     if "Message from me while you were working" in text:
         return {"text": "Noted your new message: " + text.split(":)")[-1].strip()[:60]}
+    if "three look-ups at once" in users and "read_file" in tools:         # 2.49.0: several calls in one reply
+        asked = [m for m in msgs if m["role"] == "assistant" and m.get("tool_calls")]
+        names = ["a.txt", "b.txt", "c.txt"]
+        if body.get("parallel_tool_calls") and not asked:
+            return {"tools": [("read_file", {"path": n}) for n in names]}
+        if not body.get("parallel_tool_calls") and len(asked) < 3:
+            return {"tool": ("read_file", {"path": names[len(asked)]})}
+        return {"text": "All three files are read."}
+    if "look up by code" in text and "run_python" in tools and not after_tool:
+        return {"tool": ("run_python", {"description": "Read the three files at once", "code": (
+            "from kimilm import call_many, tools\n"
+            "answers = call_many([('read_file', {'path': n}) for n in ('a.txt', 'b.txt', 'c.txt')])\n"
+            "print(len(answers), sorted(tools())[:3])\n"
+            "for a in answers:\n    print(str(a).strip()[-12:])\n")})}
     if "You stopped without writing your result" in text:        # 2.47.0: the app asks for the missing result
         return {"text": "" if "stays silent" in users else "The result: the note says hello."}
     if "recite the long list" in users:                          # a reply longer than its room (2.47.0)
@@ -510,6 +530,8 @@ def structured(schema, body):
     """Planner answers for the orchestrator; everything else gets a minimal valid object."""
     props = schema.get("properties", {})
     users = " ".join(text_of(m.get("content")) for m in body["messages"] if m["role"] == "user").lower()
+    if "one-step plan" in users and set(props) == {"steps"}:         # 2.49.0: planner mode, a plan of one step
+        return {"steps": [{"title": "Say hello", "detail": ""}]}
     raw = " ".join(text_of(m.get("content")) for m in body["messages"] if m["role"] == "user")
     if "scenes" in props and "title" in props:        # video (2.14.0): the scenes of a short video
         n = int(re.search(r"as (\d+) scenes", raw).group(1))
@@ -724,6 +746,10 @@ async def chat(request: Request):
         time.sleep(d["delay"])
     if not body.get("stream"):
         msg = {"role": "assistant", "content": d.get("text", "")}
+        if "tools" in d:
+            msg["tool_calls"] = [{"id": f"call_{i}", "type": "function",
+                                  "function": {"name": n, "arguments": json.dumps(a)}}
+                                 for i, (n, a) in enumerate(d["tools"], 1)]
         if "tool" in d:
             msg["tool_calls"] = [{"id": "call_1", "type": "function", "function": {"name": d["tool"][0], "arguments": json.dumps(d["tool"][1])}}]
         return {"choices": [{"message": msg, "finish_reason": d.get("finish", "stop")}], "timings": timings(body)}
@@ -733,8 +759,20 @@ async def chat(request: Request):
             return "data: " + json.dumps({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}) + "\n\n"
         yield chunk({"role": "assistant", "content": None})
         if body.get("chat_template_kwargs", {}).get("enable_thinking"):
-            yield chunk({"reasoning_content": "thinking…"})
-        if "tool" in d:
+            said = " ".join(text_of(m.get("content")) for m in body["messages"] if m["role"] == "user").lower()
+            pieces = 1
+            if "ponder at length" in said:           # 2.49.0: a model that thinks for a long time
+                pieces = 400
+                if "keeps to its budget" in said and body.get("reasoning_budget_tokens") is not None:
+                    pieces = min(pieces, int(body["reasoning_budget_tokens"]))
+            for _ in range(pieces):
+                yield chunk({"reasoning_content": "thinking…"})
+        if "tools" in d:                             # several tool calls in one reply
+            for i, (name, a) in enumerate(d["tools"]):
+                yield chunk({"tool_calls": [{"index": i, "id": f"call_{i + 1}", "function": {"name": name, "arguments": ""}}]})
+                yield chunk({"tool_calls": [{"index": i, "function": {"arguments": json.dumps(a)}}]})
+            yield chunk({}, "tool_calls")
+        elif "tool" in d:
             name, a = d["tool"]
             if d.get("say"):                        # words before the call, as models often write them
                 yield chunk({"content": d["say"]})

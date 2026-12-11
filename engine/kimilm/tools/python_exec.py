@@ -269,8 +269,10 @@ TOOLS = [
     Tool("run_python", "Run a Python script (pandas, numpy, scipy, scikit-learn, matplotlib, seaborn, requests, "
          "openpyxl, python-docx, python-pptx and lxml are there) in the chat's main "
          "folder and return its printed output. Save charts/files to disk; print results you need. In the code, "
-         "`from kimilm import call` calls a connected service's tool: call('tool_name', arg=value) returns its "
-         "answer (for paging through many results in one run).",
+         "`from kimilm import call, call_many` calls your look-up tools (web_search, web_fetch, weather, read_file, "
+         "…) and a connected service's tools from the code: call('tool_name', arg=value) returns the answer; "
+         "call_many([('web_fetch', {'url': u}) for u in urls]) runs many at the same time and returns the answers "
+         "in order (for many look-ups in one run).",
          {"type": "object", "properties": {"code": {"type": "string"}, "timeout": {"type": "integer"},
                                            "description": WHAT_FOR},
           "required": ["code"]},

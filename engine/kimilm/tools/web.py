@@ -3,7 +3,13 @@
 Search engines often answer automated requests with generic pages (sign-in links, trending items) instead of
 results. So every result is scored against the query's words and unrelated ones are dropped; several engines are
 tried; if none gives relevant results, the browser helper (a real Edge window) is used; and if that fails too, the
-agent is told plainly that nothing relevant was found, so it changes approach instead of searching again."""
+agent is told plainly that nothing relevant was found, so it changes approach instead of searching again.
+
+2.49.0. Results are tidied before a model reads them (tidy): a results page read by the fallback parser gave
+titles that were the page's address written out ("https://www.accuweather.com › en › ke › nairobi …"), the same
+text again as the snippet, and six links of one site; all of it tokens a slow computer reads for nothing. And the
+weather has a tool of its own (weather): a fact that changes by the hour is asked of a service that answers with
+numbers, in one call for several places, instead of being looked for on pages."""
 import asyncio
 import base64
 import io
@@ -90,6 +96,33 @@ def score(row, terms):
     bonus = 0.5 if AUTHORITATIVE.search(host_of(row.get("url", ""))) else 0.0
     bonus += 0.3 if DATA_EXT.search(row.get("url", "")) or DOC_EXT.search(row.get("url", "")) else 0.0
     return hits / len(terms) + bonus
+
+
+CRUMB = re.compile(r"https?://\S+(?:\s*›\s*\S+)*")
+TWICE = re.compile(r"^(\w[\w .&'-]{3,30}?)\1")
+
+
+def tidy(rows, per_host=2):
+    """Search results as a model should read them: an address written out is not a title, a snippet that only
+    repeats the title is dropped, a word doubled by the page's markup ("TomorrowTomorrow") is written once, and
+    one site gets at most `per_host` places, so that the list holds several sources."""
+    out, hosts = [], {}
+    for row in rows:
+        title = " ".join(CRUMB.sub(" ", row.get("title") or "").split())
+        snippet = " ".join(CRUMB.sub(" ", row.get("snippet") or "").split())
+        title, snippet = TWICE.sub(r"\1", title), TWICE.sub(r"\1", snippet)
+        if not title:
+            title, snippet = snippet[:120], ""
+        if snippet and (snippet in title or (snippet.startswith(title) and len(snippet) - len(title) < 12)):
+            snippet = ""
+        elif title and snippet.startswith(title):
+            snippet = snippet[len(title):].strip(" -–:|")
+        host = host_of(row.get("url", ""))
+        if hosts.get(host, 0) >= per_host:
+            continue
+        hosts[host] = hosts.get(host, 0) + 1
+        out.append({**row, "title": title or host, "snippet": snippet})
+    return out
 
 
 # ---------------------------------------------------------------------- engines
@@ -260,7 +293,7 @@ async def search(query, limit=8, app=None, use_browser=True):
         except Exception as exc:
             report["engines"].append(f"browser: unavailable ({type(exc).__name__})")
     kept.sort(key=lambda r: -r["score"])
-    return kept[:limit], report
+    return tidy(kept)[:limit], report
 
 
 async def web_search(ctx, query, limit=8):
@@ -271,9 +304,96 @@ async def web_search(ctx, query, limit=8):
                 f"{report['dropped']} unrelated results were discarded. Do not run this search again. Instead: use "
                 "2-4 different words, open a known official source directly with web_fetch (e.g. the website of the "
                 "statistics office or organisation that publishes this), or answer with what you already have.")
-    lines = [f"[{i}] {r['title']}\n{r['url']}\n{r['snippet'][:240]}" for i, r in enumerate(rows, 1)]
+    lines = [f"[{i}] {r['title']}\n{r['url']}" + (f"\n{r['snippet'][:240]}" if r.get("snippet") else "")
+             for i, r in enumerate(rows, 1)]
     note = f"\n({report['dropped']} unrelated results discarded)" if report["dropped"] else ""
     return "\n\n".join(lines) + note
+
+
+# ---------------------------------------------------------------------- the weather (2.49.0)
+WEATHER_PLACES = "https://geocoding-api.open-meteo.com/v1/search"
+WEATHER_API = "https://api.open-meteo.com/v1/forecast"
+WMO = {0: "clear sky", 1: "mainly clear", 2: "partly cloudy", 3: "overcast", 45: "fog", 48: "depositing rime fog",
+       51: "light drizzle", 53: "moderate drizzle", 55: "dense drizzle", 56: "light freezing drizzle",
+       57: "dense freezing drizzle", 61: "slight rain", 63: "moderate rain", 65: "heavy rain",
+       66: "light freezing rain", 67: "heavy freezing rain", 71: "slight snowfall", 73: "moderate snowfall",
+       75: "heavy snowfall", 77: "snow grains", 80: "slight rain showers", 81: "moderate rain showers",
+       82: "violent rain showers", 85: "slight snow showers", 86: "heavy snow showers", 95: "thunderstorm",
+       96: "thunderstorm with slight hail", 99: "thunderstorm with heavy hail"}
+COMPASS = ("N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW")
+
+
+def compass(degrees):
+    return COMPASS[int((float(degrees) % 360) / 22.5 + 0.5) % 16]
+
+
+async def _weather_of(http, place, days, imperial, places_url, api_url):
+    """One place: its coordinates by name, then the conditions there. Returns the lines for that place."""
+    name, _, where = str(place).partition(",")
+    where = where.strip().lower()
+    r = await http.get(places_url, params={"name": name.strip(), "count": 5, "language": "en", "format": "json"})
+    r.raise_for_status()
+    found = (r.json() or {}).get("results") or []
+    if not found:
+        return f"{place}: no place of that name was found (check the spelling, or add the country: 'Paris, France')."
+    spot = next((f for f in found if where and where in " ".join(
+        str(f.get(k) or "") for k in ("country", "country_code", "admin1")).lower()), found[0])
+    params = {"latitude": spot["latitude"], "longitude": spot["longitude"], "timezone": "auto",
+              "current": "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,"
+                         "wind_speed_10m,wind_direction_10m"}
+    if imperial:
+        params.update(temperature_unit="fahrenheit", wind_speed_unit="mph")
+    if days:
+        params.update(daily="weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                      forecast_days=days)
+    r = await http.get(api_url, params=params)
+    r.raise_for_status()
+    data = r.json() or {}
+    now = data.get("current") or {}
+    deg, speed = ("°F", "mph") if imperial else ("°C", "km/h")
+    label = ", ".join(dict.fromkeys(x for x in (spot.get("name"), spot.get("admin1"), spot.get("country")) if x))
+    if "temperature_2m" not in now:
+        return f"{label}: the weather service gave no current conditions for this place."
+    wet = float(now.get("precipitation") or 0)
+    line = (f"{label}: {now['temperature_2m']} {deg} (feels like {now.get('apparent_temperature', '?')} {deg}), "
+            f"{WMO.get(int(now.get('weather_code') or 0), 'conditions not named')}, humidity "
+            f"{now.get('relative_humidity_2m', '?')} %, wind {now.get('wind_speed_10m', '?')} {speed}"
+            + (f" from the {compass(now['wind_direction_10m'])}" if now.get("wind_direction_10m") is not None else "")
+            + (f", {wet:g} mm of precipitation in the last quarter hour" if wet else ", no precipitation")
+            + f". As of {now.get('time', '?')} local time ({data.get('timezone') or 'time zone not given'}).")
+    daily = data.get("daily") or {}
+    for i, day in enumerate(daily.get("time") or []):
+        chance = (daily.get("precipitation_probability_max") or [None] * 99)[i]
+        line += (f"\n  {day}: {daily['temperature_2m_min'][i]} to {daily['temperature_2m_max'][i]} {deg}, "
+                 f"{WMO.get(int(daily['weather_code'][i] or 0), 'conditions not named')}"
+                 + (f", {chance} % chance of precipitation" if chance is not None else ""))
+    return line
+
+
+async def weather(ctx, places, days=0, units="metric"):
+    """The weather now (and for up to 7 days) in one or several places, from Open-Meteo: one call, all the places
+    at the same time, numbers with the time they are for. Open-Meteo's free service is for non-commercial use and
+    needs no key; the two addresses are settings (`weather_api_url`, `weather_places_url`) for a server of one's
+    own or a paid one."""
+    if isinstance(places, str):
+        places = [p for p in re.split(r"\s*[;\n]\s*", places) if p.strip()]
+    places = [str(p).strip() for p in (places or []) if str(p).strip()][:10]
+    if not places:
+        raise ToolError("Give at least one place: places=['Nairobi', 'Tokyo']")
+    days = max(0, min(7, int(days or 0)))
+    setting = ctx.app.db.setting
+    places_url = setting("weather_places_url", "") or WEATHER_PLACES
+    api_url = setting("weather_api_url", "") or WEATHER_API
+
+    async def one(http, place):
+        try:
+            return await _weather_of(http, place, days, str(units).lower().startswith("imp"), places_url, api_url)
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+            return f"{place}: the weather service could not be read ({type(exc).__name__}: {str(exc)[:120]})."
+    ctx.progress(f"Asking the weather service about {len(places)} place{'s' if len(places) != 1 else ''}")
+    async with _client(20) as http:
+        lines = await asyncio.gather(*(one(http, p) for p in places))
+    return "\n".join(lines) + "\nSource: Open-Meteo (open-meteo.com), weather models of the national services."
 
 
 # ---------------------------------------------------------------------- reading pages
@@ -401,6 +521,17 @@ TOOLS = [
          "If it says NO RELEVANT RESULTS, change approach instead of searching again.",
          S({"query": {"type": "string", "description": "3-8 plain words"}, "limit": {"type": "integer"}}, ["query"]),
          web_search, "web", label="Search the web", summary=lambda a: f"Search: {a.get('query')}"),
+    Tool("weather", "The weather now, and the forecast for up to 7 days, in one or several places: one call for all "
+         "of them. Use this for any question about the weather instead of searching the web.",
+         {"type": "object", "properties": {
+             "places": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "string"},
+                        "description": "names of cities or towns, e.g. ['Nairobi', 'Tokyo', 'Paris, France']"},
+             "days": {"type": "integer", "minimum": 0, "maximum": 7,
+                      "description": "days of forecast to add (0: only the weather now)"},
+             "units": {"enum": ["metric", "imperial"]}}, "required": ["places"]},
+         weather, "web", label="Weather",
+         summary=lambda a: "Weather in " + ", ".join(str(p) for p in (a.get("places") or [])[:10])
+         if isinstance(a.get("places"), list) else f"Weather in {a.get('places')}"),
     Tool("web_fetch", "Read a web page or PDF as text (also lists data/document file links on the page).",
          S({"url": {"type": "string"}, "start": {"type": "integer"}}, ["url"]), web_fetch, "web",
          label="Read page", summary=lambda a: f"Read {a.get('url')}"),
