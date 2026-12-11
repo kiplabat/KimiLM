@@ -32,6 +32,12 @@ when its steps are all settled, `over_limit` decides when it has to stop, `extra
 and restore what a subclass adds, and agents inherit the turn's unattended policy (what they may do without
 asking).
 
+2.47.0: what a step hands back is put together by code (handover.py): the agent's closing text, or what it wrote
+before its last tool call, and the content of the files it left, read from the disk. The check and the next
+steps read that, so work that was done is not asked for again because its reply was one line. Every step is
+sized before it starts (sizing.py): the planner says how much it writes and how much work it is, or the app reads
+that off its goal; from it come the reply room, the tool steps, the time and whether the agent thinks first.
+
 Agents can read the board and ask the planner a question. Chats, projects and scheduled tasks use this
 automatically when a request looks multi-step; team harnesses, the team builder and `delegate` always use it."""
 import asyncio
@@ -40,7 +46,7 @@ import re
 import time
 from pathlib import Path
 
-from . import recovery
+from . import handover, recovery, sizing
 from .meter import purpose as usage_purpose
 from .db import new_id, now
 from .forecast import pretty_seconds, pretty_tokens
@@ -161,7 +167,7 @@ def clean_grant(raw, keep_files=False):
     return out or None
 
 
-def _task_props(harness_ids, roles, agents=None, models=None, skills=None, use_skills=None, grant=None):
+def _task_props(harness_ids, roles, agents=None, models=None, skills=None, use_skills=None, grant=None, sized=False):
     props = {"id": {"type": "string", "maxLength": 12}, "name": {"type": "string", "maxLength": 40},
              "goal": {"type": "string", "maxLength": 900}, "done_when": {"type": "string", "maxLength": 240},
              "depends_on": {"type": "array", "maxItems": 6, "items": {"type": "string", "maxLength": 12}},
@@ -179,11 +185,14 @@ def _task_props(harness_ids, roles, agents=None, models=None, skills=None, use_s
         props["use_skills"] = {"type": "array", "maxItems": 3, "items": {"enum": list(use_skills)}}
     if grant:
         props["tools"] = {"type": "array", "maxItems": len(grant), "items": {"enum": list(grant)}}
+    if sized:         # 2.47.0: how much the step writes in one go, and how much doing it is (sizing.py)
+        props["writes"] = {"enum": list(sizing.WRITES)}
+        props["work"] = {"enum": list(sizing.WORK)}
     return props
 
 
 def plan_schema(harness_ids, roles, max_tasks, allow_direct, agents=None, parts=False, models=None, skills=None,
-                planners=None, use_skills=None, grant=None):
+                planners=None, use_skills=None, grant=None, sized=False):
     props = {"approach": {"enum": ["direct", "team"] if allow_direct else ["team"]},
              "reason": {"type": "string", "maxLength": 200}}
     if planners:  # 2.32.0: hand the planning of this request to a model that plans better
@@ -199,7 +208,7 @@ def plan_schema(harness_ids, roles, max_tasks, allow_direct, agents=None, parts=
         "tasks": {"type": "array", "minItems": 0 if (allow_direct or planners) else 1, "maxItems": max_tasks,
                   "items": {"type": "object", "required": ["id", "name", "goal", "done_when"],
                             "properties": _task_props(harness_ids, roles, agents, models, skills, use_skills,
-                                                      grant)}},
+                                                      grant, sized)}},
         "final": {"type": "string", "maxLength": 300}}}
 
 
@@ -218,9 +227,11 @@ VERIFY_SCHEMA = {"type": "object", "required": ["reason", "met"], "properties": 
     "reason": {"type": "string", "maxLength": 300}, "met": {"type": "boolean"}}}
 VERIFY_SYSTEM = ("You check one result against its acceptance test. Be strict and literal: the result must really "
                  "contain what the test asks for (the facts, numbers, sources, files, or code that was actually "
-                 "run). A result that says something is missing, could not be found or could not be done does not "
-                 "pass. Do not judge style. Answer in JSON: 'reason' = in one or two sentences what is missing or "
-                 "wrong (or 'complete'), then 'met' = true or false.")
+                 "run). What is in the files the step left counts as part of the result: their content is shown "
+                 "as the app read it, and a reply that only points to such a file passes when the file holds what "
+                 "the test asks for. A result that says something is missing, could not be found or could not be "
+                 "done does not pass. Do not judge style. Answer in JSON: 'reason' = in one or two sentences what "
+                 "is missing or wrong (or 'complete'), then 'met' = true or false.")
 
 
 def _clip(text, n):
@@ -327,7 +338,7 @@ SAVED = ("id", "name", "goal", "done_when", "depends_on", "role", "harness", "ag
          "auto_model", "chosen", "kit", "started_at", "skill", "model_why", "model_by", "use_skills", "may",
          "attempts", "output", "files", "loop", "expects", "rounds", "feedback", "partial", "note", "result_file",
          "chat_id", "used", "forecast", "brief_tokens", "kind", "best", "error", "result_state", "full_kit",
-         "more_time", "tried_fresh")
+         "more_time", "tried_fresh", "size", "size_by", "handed", "thin", "evidence")
 
 
 class Orchestra:
@@ -384,6 +395,7 @@ class Orchestra:
         # stops it; the planner is woken by it and decides by rule where the answer is clear (fast_review)
         self.register = []
         self.target = float(s("fail_fast_target_seconds", 10) or 10)
+        self.size_steps = bool(s("size_steps", True))      # 2.47.0: steps are sized before they start (sizing.py)
 
     # ------------------------------------------------------------------ saved state: a run can continue later
     def save(self, status="running"):
@@ -478,7 +490,8 @@ class Orchestra:
         out = {k: t.get(k) for k in ("id", "name", "agent", "done_when", "depends_on", "role", "harness", "model",
                                      "status", "attempts", "chat_id", "progress", "note", "files", "wait_reason",
                                      "rounds", "loop", "partial", "forecast", "used", "result_file", "kind", "kit", "team",
-                                     "skill", "model_why", "model_by", "use_skills", "may")}
+                                     "skill", "model_why", "model_by", "use_skills", "may", "size", "size_by",
+                                     "handed")}
         out["goal"] = _clip(t.get("goal"), 400)
         out["output"] = _clip(t.get("output"), 700)
         if t.get("flag"):                     # how its latest round stopped, when it stopped fast (2.20.0)
@@ -546,6 +559,9 @@ class Orchestra:
                     # 2.46.0: use_skills: skills whose instructions the agent starts with; may: the tool groups its
                     # team member was given in the task's set-up (a limit no later step or recovery goes beyond)
                     "use_skills": self.known_skills(r.get("use_skills")), "may": clean_grant(r.get("may")),
+                    # 2.47.0: how much it writes and how much work it is, as the planner said (add() fills in
+                    # what it did not say)
+                    "size": sizing.clean(r) if self.size_steps else None,
                     "loop": loop, "expects": expects, "rounds": self.rounds + 2 if loop else self.rounds,
                     "feedback": [], "_stated": bool(r.get("depends_on")),
                     # 2.31.0: an explicit [] says "needs nothing": it may run at once; left out says nothing
@@ -616,12 +632,51 @@ class Orchestra:
             self.tasks[t["id"]] = t
             self.settled[t["id"]] = asyncio.Event()
         self._order()
+        self.size_new()
         self.assign_by_skill([t for t in self.tasks.values() if t["status"] == "waiting" and not t.get("model")])
         auto = [t for t in self.tasks.values() if t["status"] == "waiting" and
                 (not t.get("model") or str(t["model"]).startswith("role:") or t["model"] == "auto")]
         for t in auto:
             t["auto_model"] = True             # nobody fixed its model: it may be chosen from measured results
         self.turn.assign_models(auto)
+
+    # ------------------------------------------------------------------ 2.47.0: every step is sized before it starts
+    def size_new(self):
+        """Steps that are not sized yet get their size: what the planner said, completed from the step's own
+        words where it said nothing (or only half)."""
+        if not self.size_steps:
+            return
+        for t in self.tasks.values():
+            if t.get("size_by") or t["status"] != "waiting":
+                continue
+            said = t.get("size") or {}
+            kit = lean_kit(f"{t['goal']} {t.get('done_when') or ''}")
+            guessed = sizing.guess(t["goal"], t.get("done_when"), t.get("expects"), t.get("loop"), kit)
+            t["size"] = {**guessed, **said}
+            t["size_by"] = "planner" if len(said) == 2 else "planner and app" if said else "app"
+
+    def resize(self, t):
+        """A step that did not pass and had run out of its tool steps or its room to write was sized too small:
+        its next round gets one size up."""
+        grown = sizing.grow(t.get("size"), t.get("outgrew"))
+        if not grown:
+            return
+        was = sizing.describe(t["size"])
+        t["size"], t["size_by"] = grown, "app, after it ran out"
+        self.logline(f"{t['id']} was sized too small ({was}): its next round is sized {sizing.describe(grown)}.")
+
+    def sized(self, t):
+        """The limits a step's size gives it (reply room, tool steps, minutes): {} for a step that has none,
+        and never a limit somebody set on purpose (those are in the step's own limits and win)."""
+        if not t.get("size") or t.get("team"):
+            return {}
+        h = self.harness_of(t)
+        base = float(h.get("time_limit_minutes") or self.db.setting("turn_time_limit_minutes", 30) or 30)
+        out = sizing.limits_for(t["size"], int(h.get("max_steps") or 10), base,
+                                (t.get("forecast") or {}).get("seconds", 0),
+                                has_tools=h.get("mode", "agent") != "chat" and h.get("tools") != [])
+        own = t.get("limits") or {}
+        return {k: v for k, v in out.items() if not own.get(k)}
 
     # ------------------------------------------------------------------ 2.46.0: skills and tools given by the planner
     def skill_names(self):
@@ -707,7 +762,9 @@ class Orchestra:
                 "one model on this computer is loaded at a time, so steps that run at the same time do best on "
                 "the same local model, and a model that is not loaded takes a while to load. An online model "
                 "costs money: give it the steps the local models fail at. Steps on a model not tested for their "
-                "skill are a guess: say so in model_why.\n"
+                "skill are a guess: say so in model_why. These facts about models are for choosing only: never "
+                "write them (sizes, speeds, what is loaded, context) into a step's goal or your notes; the app "
+                "looks after models and memory, and an agent told about them talks about them instead of working.\n"
                 + ("  With approach 'direct', 'model' (top level) is the model that does the whole request.\n"
                    if allow_direct else "")
                 + "  Models you can use (Check this setup ran small tasks of each kind on them; passed/tried):\n"
@@ -809,6 +866,7 @@ class Orchestra:
             'both prices","harness":"agent"} then {"id":"t2","name":"Price changes","goal":"Using the table from t1, '
             'compute the percentage change per product with Python and save changes.csv.","done_when":"changes.csv '
             'exists and lists every product with its change","depends_on":["t1"],"loop":true,"expects":["changes.csv"]}.\n'
+            + (sizing.planner_text() if self.size_steps else "")
             + self.assign_text() + self.models_text(allow_direct) +
             "- 'final' says what the final answer must contain." + roster)
         # 2.32.0: a model that measured clearly better at planning may take the planning over (Settings → Teams)
@@ -824,7 +882,8 @@ class Orchestra:
         schema = plan_schema(self.harness_ids, self.roles(), limit, allow_direct, self.agents(),
                              parts=not self.sequence, models=ids or None, skills=SKILL_IDS if ids else None,
                              planners=[c["id"] for c, _ in better[:3]] if handoff else None,
-                             use_skills=self.skill_names() or None, grant=self.grantable() or None)
+                             use_skills=self.skill_names() or None, grant=self.grantable() or None,
+                             sized=self.size_steps)
         out = None
         try:
             if better and (self.db.setting("planner_model", "decide") or "decide") == "best":
@@ -918,8 +977,10 @@ class Orchestra:
         return self.app.harnesses.get(t.get("harness") or "agent") or {"id": "agent", "mode": "agent"}
 
     def reply_limit(self, t):
-        return int((t.get("limits") or {}).get("max_reply_tokens") or self.harness_of(t).get("max_reply_tokens")
-                   or self.db.setting("max_reply_tokens", 2048))
+        """Room for one reply of this step: a limit set on purpose, else what its size gives (2.47.0), else the
+        harness's, else the app's setting."""
+        return int((t.get("limits") or {}).get("max_reply_tokens") or self.sized(t).get("max_reply_tokens")
+                   or self.harness_of(t).get("max_reply_tokens") or self.db.setting("max_reply_tokens", 2048))
 
     def dep_budget(self, t):
         """Characters of each earlier result a step is given, so its brief fits the model's context."""
@@ -941,7 +1002,9 @@ class Orchestra:
         snaps = self.app.runtime.snapshots       # a saved snapshot means the system prompt and tools are not read
         saved = not is_cloud(model) and snaps.enabled() and any(snaps.folder(model).glob("*.bin"))
         f = fc.step(self.harness_of(t), model, tokens, self.reply_limit(t), exact=exact,
-                    cached_fixed=saved or (model, t.get("harness")) in self.warm)
+                    cached_fixed=saved or (model, t.get("harness")) in self.warm,
+                    reserve=sizing.reserve(t.get("size")) if not (t.get("limits") or {}).get("max_reply_tokens")
+                    else None)
         t["forecast"] = f
         t["brief_tokens"] = tokens
         if self.fit is not None and not is_cloud(model):
@@ -1153,11 +1216,14 @@ class Orchestra:
             budget = self.dep_budget(t)
             parts.append("Results you build on (accepted by the planner):\n\n" + "\n\n".join(
                 f"### {d['id']} {d['name']}" + (" (incomplete: " + _clip(d.get('note'), 200) + ")" if d.get("partial") else "")
-                + f"\n{_clip(d['output'], budget)}"
+                + f"\n{handover.with_evidence(d['output'], d['evidence'], budget) if d.get('thin') and d.get('evidence') else _clip(d['output'], budget)}"
                 + (f"\nFull text: {d['result_file']}" if d.get("result_file") and len(d["output"] or "") > budget else "")
                 + (f"\nFiles: {', '.join(d['files'][:12])}" if d.get("files") else "") for d in deps))
         if redo:
             parts.append(redo)
+        budget = sizing.budget_text(self.sized(t)) if not planned else ""
+        if budget:
+            parts.append(budget)
         parts.append(f"Shared team folder: {self.dir} — save files other agents or the final answer need there.\n"
                      "Use only the results above and what you find or compute with your tools. If something you need "
                      "is not there, say exactly what is missing and stop: never rebuild it from memory or from "
@@ -1175,10 +1241,16 @@ class Orchestra:
         no longer: about `writing_budget_seconds` of writing at this computer's speed, long material in a file."""
         budget = float(self.db.setting("writing_budget_seconds", 180) or 0)
         model = t.get("model") or self.turn.model_id
-        if budget <= 0 or is_cloud(model):
+        local = budget > 0 and not is_cloud(model)
+        words = None
+        if local:
+            _, writes = self.app.forecaster.speeds(model)
+            words = int(max(120, min(700, writes * budget * 0.7)) // 10 * 10)
+        if t.get("size") and not (t.get("limits") or {}).get("max_reply_tokens"):
+            # 2.47.0: as long as the step's size says, and never longer than this computer writes in its time
+            return sizing.length_text(t["size"], words)
+        if not local:
             return ""
-        _, writes = self.app.forecaster.speeds(model)
-        words = int(max(120, min(700, writes * budget * 0.7)) // 10 * 10)
         return (f" Keep the reply under about {words} words; put anything longer (full texts, tables, code) in a "
                 "file in the shared team folder and give its path.")
 
@@ -1244,6 +1316,13 @@ class Orchestra:
             # what its team member was given in the set-up is a limit: the kit chosen for the step stays inside it
             limits["tools"] = [g for g in (limits.get("tools") or t["may"]) if g in t["may"]] or list(t["may"])
         t["kit"] = limits.get("tools")
+        # 2.47.0: the step's size gives the limits nobody set on purpose (reply room, tool steps, minutes), and
+        # light work does not think first (Settings: "Light steps think first" turns that back on)
+        limits.update(self.sized(t))
+        think = sizing.thinks(t.get("size"), bool(self.db.setting("light_steps_think", False))) \
+            if self.size_steps and not t.get("team") else None
+        if think is None and t.get("chat_id"):
+            think = bool(self.db.setting("thinking_default", True))       # the same agent's next step may be heavier
         if not chat_id:
             message += self.skills_text(t)     # 2.46.0: a new agent starts with the skills its step was given
             name = t.get("agent") or t["name"]
@@ -1252,14 +1331,16 @@ class Orchestra:
                                         connectors=parent.get("connectors"),
                                         folders=self.turn.folders() + [str(self.dir)], origin="agent",
                                         settings=clean_limits(limits), parent_chat_id=parent["id"],
-                                        agent_name=name)
+                                        agent_name=name, thinking=think)
             chat_id = chat["id"]
             if t.get("agent"):
                 self.agent_chats[t["agent"]] = chat_id
             await self.forecast(t, message)
         else:
-            self.db.update("chats", chat_id, {"model": model, "harness": t.get("harness") or "agent",
-                                              "settings": clean_limits(limits)})
+            row = {"model": model, "harness": t.get("harness") or "agent", "settings": clean_limits(limits)}
+            if think is not None:
+                row["thinking"] = int(bool(think))
+            self.db.update("chats", chat_id, row)
         await self.admit(t, model)
         t["chat_id"] = chat_id
         self.app.team_of_chat[chat_id] = (self, t["id"])
@@ -1273,8 +1354,7 @@ class Orchestra:
         t["timed_out"] = False
         t.pop("flag", None)                    # a new round starts with a clean slate (2.20.0)
         # a step may run this long before it is stopped: generous against the forecast and the reply time limit
-        minutes = float((t.get("limits") or {}).get("time_limit_minutes") or self.harness_of(t).get("time_limit_minutes")
-                        or self.db.setting("turn_time_limit_minutes", 30) or 30)
+        minutes = self.step_minutes(t)
         if t.get("team"):                      # a sub-team runs a plan of its own
             minutes = max(minutes, float(self.db.setting("team_time_limit_minutes", 120) or 120) / 2)
         t["deadline"] = time.monotonic() + max((minutes + 10) * 60, (t.get("forecast") or {}).get("seconds", 0) * 4)
@@ -1307,9 +1387,26 @@ class Orchestra:
                           "ORDER BY created DESC, rowid DESC LIMIT 1", (t["chat_id"],)) or {}
         meta = msg.get("meta") or {}
         error = meta.get("error") or (job.get("error") if job.get("status") != "done" else None)
-        t["output"] = msg.get("content") or ""
         t["error"] = error
         t["files"] = self._files_since(t.get("started_at") or 0)
+        # 2.47.0: what the step hands back is put together by code (handover.py): its closing text, or what it
+        # wrote before its last tool call, and the content of the files it left as read from the disk
+        try:
+            pk = handover.packet(msg.get("content"), meta.get("steps"), t["files"],
+                                 [str(self.expected_path(n)) for n in t.get("expects") or [] if self.has_output(n)],
+                                 bases=[str(self.dir)] + list(self.turn.folders()))
+        except Exception as exc:               # reading the result must never lose it
+            self.app.log(f"reading what {t['id']} handed back: {type(exc).__name__}: {exc}")
+            pk = {"result": msg.get("content") or "", "evidence": "", "files": [], "thin": False, "handed": "",
+                  "source": "reply"}
+        t["output"], t["evidence"], t["thin"], t["handed"] = pk["result"], pk["evidence"], pk["thin"], pk["handed"]
+        t["files"] = list(dict.fromkeys(pk["files"] + t["files"]))[:30]
+        if pk["handed"] and not meta.get("fail_fast"):
+            self.logline(f"{t['id']}" + (f" ({t['agent']})" if t.get("agent") else "") + f" {pk['handed']}.")
+        # 2.47.0: a step that used up its tool steps or its room to write was sized too small (review: one size up)
+        notes = " ".join(str(s.get("text") or "") for s in meta.get("steps") or [] if s.get("type") == "note")
+        t["outgrew"] = [k for k, mark in (("work", "steps this harness allows"), ("writes", "reached its length limit"))
+                        if mark in notes]
         t["failures"] = recovery.tool_failures(meta.get("steps"))     # what its tools reported as failed
         t["guard"] = meta.get("guard")                                # why it stopped using tools, if the app made it
         if meta.get("fail_fast") and not t.get("flag"):              # (live, flag() has already set it)
@@ -1420,7 +1517,7 @@ class Orchestra:
             ctx = int(turn.server.plan.get("ctx") or 8192)
         room = max(1500, min(9000, (ctx - 1200) * 3))
         user = (f"Task: {_clip(t['goal'], 600)}\n\nAcceptance test (done when): {t['done_when']}\n\n"
-                f"Result:\n{_clip(t['output'], room)}"
+                f"Result:\n{handover.with_evidence(t['output'], t.get('evidence'), room)}"
                 + (f"\n\nFiles saved: {', '.join(t['files'][:12])}" if t.get("files") else ""))
         checker = self.check_model()
         try:
@@ -1476,7 +1573,8 @@ class Orchestra:
         best = t.get("best")
         if not best or score > best["score"]:
             t["best"] = {"score": score, "output": t.get("output") or "", "files": list(t.get("files") or []),
-                         "problems": list(problems), "hard": hard}
+                         "problems": list(problems), "hard": hard, "evidence": t.get("evidence") or "",
+                         "thin": bool(t.get("thin"))}
 
     async def review(self, t):
         """A step's agent finished: accept it, send it round again, or stop the loop with the best attempt."""
@@ -1509,6 +1607,7 @@ class Orchestra:
                 return
             problems = [reason or "it does not meet its 'done when'"]
         self.keep_best(t, problems, hard)
+        self.resize(t)
         why = "; ".join(problems)
         repeated = bool(t["feedback"]) and same_objection(t["feedback"][-1], why)
         # what kind of failure this was decides what the next round changes (recovery.py)
@@ -1583,6 +1682,7 @@ class Orchestra:
             await self.start(t, self.brief(t, redo=(
                 f"An earlier attempt at this task did not pass: {_clip(why, 500)}\n"
                 + (f"What failed in it (do not do these again the same way): {avoid}\n" if avoid else "")
+                + self.left_text(t)
                 + "Take a different approach this time" +
                 (", and keep it short: work in smaller pieces and read less at once." if kind in ("timeout", "context", "memory") else "."))),
                 fresh=True)
@@ -1623,6 +1723,15 @@ class Orchestra:
         line = f"{t['id']}: decided in {secs:.1f} s — {text}."
         self.logline(line)
         self.app.jobs.trail(self.turn.job["id"], line, "note")
+
+    def left_text(self, t):
+        """What an earlier attempt at a step left behind, for the fresh agent that takes it over (2.47.0): it
+        checks and keeps what is right instead of doing all of it again."""
+        files = [f for f in (t.get("files") or []) if Path(f).is_file()][:8]
+        if not files:
+            return ""
+        return ("It left these files. Read them first and keep what is right: redo only what is wrong or "
+                "missing, not the whole task:\n" + "\n".join(f"- {f}" for f in files) + "\n")
 
     def redo_text(self, flag, hint=""):
         """What a fresh agent is told about the attempt that stopped before it."""
@@ -1770,7 +1879,8 @@ class Orchestra:
 
     def step_minutes(self, t):
         """The minutes one attempt at this step may take."""
-        return float((t.get("limits") or {}).get("time_limit_minutes") or self.harness_of(t).get("time_limit_minutes")
+        return float((t.get("limits") or {}).get("time_limit_minutes") or self.sized(t).get("time_limit_minutes")
+                     or self.harness_of(t).get("time_limit_minutes")
                      or self.db.setting("turn_time_limit_minutes", 30) or 30)
 
     def minutes_left(self):
@@ -1787,7 +1897,8 @@ class Orchestra:
         more = float(int(more))
         limits = dict(t.get("limits") or {})
         limits["time_limit_minutes"] = more
-        steps = int(limits.get("max_steps") or self.harness_of(t).get("max_steps") or 10)
+        steps = int(limits.get("max_steps") or self.sized(t).get("max_steps") or self.harness_of(t).get("max_steps")
+                    or 10)
         limits["max_steps"] = min(60, steps * 2)           # more time is of no use without more steps to take
         t["limits"] = limits
         return more
@@ -1821,6 +1932,7 @@ class Orchestra:
         best = t.get("best") or {}
         if best and not best.get("hard") and best.get("output"):
             t["output"], t["files"] = best["output"], best["files"] or t.get("files") or []
+            t["evidence"], t["thin"] = best.get("evidence") or "", bool(best.get("thin"))
             t["partial"] = True
             self.settle(t, "done", f"best of {t['attempts']} rounds; still open: {_clip('; '.join(best['problems']), 240)}")
             self.logline(f"Kept the best attempt of {t['id']} after {t['attempts']} rounds (marked incomplete).")
@@ -2139,8 +2251,11 @@ class Orchestra:
         out = []
         for t in self.tasks.values():
             if t["status"] == "done":
+                text = _clip(t["output"], budget)
+                if t.get("thin") and t.get("evidence"):     # 2.47.0: its reply points at files: what they hold
+                    text = handover.with_evidence(t["output"], t["evidence"], budget)
                 out.append(f"### {t['id']} {t['name']}" + (f" — incomplete: {t.get('note')}" if t.get("partial") else "")
-                           + f"\n{_clip(t['output'], budget)}" +
+                           + f"\n{text}" +
                            (f"\nFiles: {', '.join(t['files'][:15])}" if t.get("files") else ""))
             else:
                 out.append(f"### {t['id']} {t['name']} — {t['status']}: {t.get('note') or t.get('error') or ''}")

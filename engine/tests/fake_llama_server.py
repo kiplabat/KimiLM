@@ -35,7 +35,16 @@ Roundtables (2.46.0): a set-up request (schema with topic + agenda) seats an Opt
 to be dropped); "table that cannot be set" fails that call; "unhurried table" writes its turns slowly. A turn (the system prompt says "roundtable") is a line
 of words that differ from turn to turn. Words in the request change the turns: "parrot table" (every turn is the
 same sentence), "closes early" (a first try that ends the debate, then a real turn), "chatty seats" (a turn that
-goes on in another speaker's name). The note-taker settles one point; the closing summary gives a verdict."""
+goes on in another speaker's name). The note-taker settles one point; the closing summary gives a verdict.
+
+Hand-overs, sizes and long replies (2.47.0). Agents: "silent finish" says "I will write the file now.", writes
+note.txt and then ends without a word; asked by the app for its result it gives one, unless its task says "stays
+silent". "thin reply" writes note.txt and answers only "Saved to note.txt.". The result check of such steps passes
+only when the content of the file reached it. "sized plan" gives two steps with sizes (a light one-line step and a
+heavy long one). "recite the long list" answers with item-1 … item-60 and honours max_tokens (one word is one
+token), ending with finish_reason "length" until the list is through; "write the big file" calls write_file with
+250 words and is cut off in the middle of the call's arguments when max_tokens is smaller. "machine talk table"
+makes a roundtable's first try of every turn a turn about context windows and loaded models."""
 import argparse
 import asyncio
 import json
@@ -129,6 +138,9 @@ def decide(body):
     if "show system prompt" in text and not after_tool:        # tests read what reached the prompt
         return {"text": (msgs[0]["content"][:8000] + " || " + text[:6000]).replace("\n", " ")}
     if msgs and msgs[0]["role"] == "system" and text_of(msgs[0].get("content")).startswith("You take part in a roundtable"):
+        if "machine talk table" in text and "Your last try was not kept" not in text:      # 2.47.0
+            return {"text": "Before anything else we must settle our context window: the loaded model has a token "
+                            "limit, and with this much RAM and no GPU the context size decides everything here."}
         return {"text": roundtable_turn(text), "delay": 0.06 if "unhurried table" in text else 0}
     for trigger, tool, key in (("search earlier chats for ", "search_chats", "query"),
                                ("search knowledge for ", "search_knowledge", "query"),
@@ -190,6 +202,22 @@ def decide(body):
         return {"tool": ("list_files", {"path": "."}), "delay": 1.5}
     if "Message from me while you were working" in text:
         return {"text": "Noted your new message: " + text.split(":)")[-1].strip()[:60]}
+    if "You stopped without writing your result" in text:        # 2.47.0: the app asks for the missing result
+        return {"text": "" if "stays silent" in users else "The result: the note says hello."}
+    if "recite the long list" in users:                          # a reply longer than its room (2.47.0)
+        said = sum(text_of(m.get("content")).count("item-") for m in msgs if m["role"] == "assistant")
+        room = int(body.get("max_tokens") or 2048)
+        rest = [f"item-{i}" for i in range(said + 1, 61)]
+        return {"text": " ".join(rest[:room]), "finish": "length" if len(rest) > room else "stop"}
+    if "write the big file" in text and "write_file" in tools and not after_tool:
+        return {"tool": ("write_file", {"path": "big.txt", "content": " ".join(f"w{i}" for i in range(250))}),
+                "cut": int(body.get("max_tokens") or 2048) < 250}
+    if after_tool and "silent finish" in users:
+        return {"text": ""}
+    if after_tool and "thin reply" in users:
+        return {"text": "Saved to note.txt."}
+    if "silent finish" in text and "write_file" in tools and not after_tool:
+        return {"say": "I will write the file now.", "tool": ("write_file", {"path": "note.txt", "content": "hello"})}
     task, calls = step_goal(text), sum(1 for m in msgs if m["role"] == "assistant" and m.get("tool_calls"))
     if task and "stopped early" not in text:      # fail fast (2.20.0): agents that cannot finish
         if "gate files" in task and "read_file" in tools and calls < 3:
@@ -589,6 +617,12 @@ def structured(schema, body):
                  "depends_on": [], "skill": "research"},
                 {"id": "t2", "name": "Write", "goal": "summarise t1", "done_when": "one line", "depends_on": ["t1"],
                  "skill": "writing", "model": mine, "model_why": "it writes well enough and is loaded"}]}
+        if "team" in allowed and "sized plan" in users and "writes" in step_props:    # 2.47.0: steps with sizes
+            return {"approach": "team", "reason": "a quick look-up and a long write-up", "final": "the report", "tasks": [
+                {"id": "t1", "name": "Lookup", "goal": "say hello in one line", "done_when": "a greeting",
+                 "depends_on": [], "writes": "line", "work": "light"},
+                {"id": "t2", "name": "Report", "goal": "summarise t1 as a full report", "done_when": "a report",
+                 "depends_on": ["t1"], "writes": "long", "work": "heavy"}]}
         if "team" in allowed and ("direct" not in allowed or "as a team" in users):
             agents = props["tasks"]["items"]["properties"].get("agent", {}).get("enum")
             marks = "".join(f" ({m})" for m in ("retry-me", "never-pass") if m in users)
@@ -609,6 +643,10 @@ def structured(schema, body):
         CHECKED[task] = CHECKED.get(task, 0) + 1
         if "never-pass" in task:
             return {"reason": "the second greeting is still missing", "met": False}
+        if "thin reply" in task or "stays silent" in task:       # 2.47.0: passes only if the file's content came
+            shown = text_of(body["messages"][-1].get("content")).split("Files the step left", 1)
+            ok = len(shown) == 2 and "hello" in shown[1]
+            return {"reason": "complete" if ok else "the result does not contain the note's text", "met": ok}
         if "retry-me" in task and CHECKED[task] == 1:
             return {"reason": "add a second greeting", "met": False}
         return {"reason": "complete", "met": True}
@@ -688,7 +726,7 @@ async def chat(request: Request):
         msg = {"role": "assistant", "content": d.get("text", "")}
         if "tool" in d:
             msg["tool_calls"] = [{"id": "call_1", "type": "function", "function": {"name": d["tool"][0], "arguments": json.dumps(d["tool"][1])}}]
-        return {"choices": [{"message": msg, "finish_reason": "stop"}], "timings": timings(body)}
+        return {"choices": [{"message": msg, "finish_reason": d.get("finish", "stop")}], "timings": timings(body)}
 
     def gen():
         def chunk(delta, finish=None):
@@ -698,14 +736,19 @@ async def chat(request: Request):
             yield chunk({"reasoning_content": "thinking…"})
         if "tool" in d:
             name, a = d["tool"]
+            if d.get("say"):                        # words before the call, as models often write them
+                yield chunk({"content": d["say"]})
+            written = json.dumps(a)
+            if d.get("cut"):                        # the reply's room ended in the middle of the arguments
+                written = written[:len(written) // 2]
             yield chunk({"tool_calls": [{"index": 0, "id": "call_1", "function": {"name": name, "arguments": ""}}]})
-            yield chunk({"tool_calls": [{"index": 0, "function": {"arguments": json.dumps(a)}}]})
-            yield chunk({}, "tool_calls")
+            yield chunk({"tool_calls": [{"index": 0, "function": {"arguments": written}}]})
+            yield chunk({}, "length" if d.get("cut") else "tool_calls")
         else:
             for word in d["text"].split(" "):
                 yield chunk({"content": word + " "})
                 time.sleep(d.get("delay") or 0.005)
-            yield chunk({}, "stop")
+            yield chunk({}, d.get("finish", "stop"))
         yield "data: " + json.dumps({"choices": [], "timings": timings(body), "usage": {}}) + "\n\n"
         yield "data: [DONE]\n\n"
     return StreamingResponse(gen(), media_type="text/event-stream")

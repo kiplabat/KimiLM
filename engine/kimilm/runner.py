@@ -269,6 +269,12 @@ EXTRACT_SCHEMA = {"type": "object", "required": ["relevant", "facts"], "properti
 
 
 WHOLE_RESULT = 8_000_000      # characters of a connector's answer kept for saving (the model reads far less)
+SKILL_READERS = ("load_skill", "read_skill_file")
+CONTINUE_RULE = ("(From the app) Your reply was cut off at its length limit. Continue exactly where it stopped, with "
+                 "the next words: repeat nothing, do not start over, and do not comment on being cut off.")
+ASK_RESULT = ("(From the app) You stopped without writing your result. Write it now, from what you have found and "
+              "done so far: the result itself (facts, numbers, file paths), and what is still missing. Use a tool "
+              "only if something is not finished.")
 SAVE_RULE = ("Tool results: any tool call can take one more argument, save_to (a file path): the app then writes the "
              "tool's whole result to that file and gives you only its start. Use it to keep what a tool returns "
              "(a service's answer, a page, a listing) instead of typing it again with write_file. A result too long "
@@ -532,6 +538,8 @@ class Turn:
         privacy check (asks before your memory, attachments or file contents are sent, unless allowed)."""
         if not is_cloud(self.model_id):
             return
+        if self.app.providers.on_this_computer(self.model_id):
+            return                              # 2.47.0: an engine on this computer: nothing leaves it, nothing is paid
         if self.auto and self.app.providers.over_budget():
             return await self.switch_to_local("this month's online budget is used up")
         need = set(self.private)
@@ -681,6 +689,13 @@ class Turn:
             return []
         groups = self.tool_groups()
         tools = [t for t in builtin_tools() if t.group in groups]
+        # 2.47.0: an agent can call a skill at any time. Reading a skill changes nothing, so the two tools that
+        # load one come with every agent that has tools at all, whatever its harness's groups or the kit its step
+        # was given (saving skills stays with the "skills" group). The prompt then lists the skills by name.
+        self.skills_added = False
+        if tools and "skills" not in groups and self.db.setting("skills_any_time", True) and self.app.skills.enabled():
+            tools += [t for t in builtin_tools() if t.name in SKILL_READERS]
+            self.skills_added = True
         if "sound" in groups:                      # only the sound tools that have a model to work with
             hidden = self.app.sound.hidden_tools()
             tools = [t for t in tools if t.name not in hidden]
@@ -910,7 +925,8 @@ class Turn:
                                                              "search_knowledge to look things up in them."
                                                              if recall.get("has_docs") else ""))
         if "load_skill" in self.tool_map:
-            index = self.app.skills.index()
+            # an agent whose kit has no skills group still can load one (2.47.0): it gets the short list
+            index = self.app.skills.index(width=90 if getattr(self, "skills_added", False) else 240)
             if index:
                 parts.append("Skills (reusable instructions). If one fits the task, call load_skill first:\n" + index)
         services = getattr(self, "services", None)
@@ -1025,7 +1041,11 @@ class Turn:
 
     async def fit_history(self, system, tools, messages):
         ctx_tokens = self.server.plan["ctx"] if self.server else 8192
-        reserve = self.max_reply
+        # 2.47.0: a step sized to write a lot has a large reply limit. Room kept for a reply that may come must
+        # not push out the request that is there: a 6,144-token reserve in an 8,192-token context cut the end off
+        # an agent's brief. The reserve is the reply limit up to 2,048 tokens, beyond that at most a third of
+        # the context; a reply that then does not fit gets a larger context the usual way (make_room).
+        reserve = min(self.max_reply, max(2048, ctx_tokens // 3))
         fixed = estimate_tokens(system) + estimate_tokens(json.dumps([t.schema() for t in tools]))
         media_tokens = 900 * len((messages[-1] if messages else {}).get("_media") or []) if self.vision else 0
         budget = ctx_tokens - reserve - fixed - media_tokens - 200
@@ -1377,7 +1397,13 @@ class Turn:
                            "between. Try again with a smaller context or a smaller model, or close other apps to "
                            "free memory.")
 
-    async def stream_text(self, messages, tools, final=True, max_tokens=None, _retry=False, _no_think=False):
+    async def stream_text(self, messages, tools, final=True, max_tokens=None, _retry=False, _no_think=False,
+                          _room=None, _lead="", _part=0):
+        """One model call: its text is streamed to the chat, its tool calls are collected.
+        2.47.0: a reply that reaches its length limit is no longer left cut off. Text is continued where it
+        stopped (_lead: what was written so far, _part: how many times it was continued), up to the setting
+        'continue_replies'; a tool call cut off in the middle of its arguments is written again once with three
+        times the room (_room); and a model that thought and then wrote nothing is asked again without thinking."""
         thinking = (bool(self.chat.get("thinking")) or bool(self.harness.get("thinking"))) and not _no_think
         buffer = []
         await self.before_model_call(messages)
@@ -1385,10 +1411,12 @@ class Turn:
         self.status("Thinking…" if self.stats["model_calls"] == 1 else "Working…")
         end = None
         thinking = (thinking or (self.route_role == "strategist" and is_cloud(self.model_id))) and not _no_think
-        allowance = int(max_tokens or self.max_reply)
-        if thinking and not is_cloud(self.model_id):
+        allowance = int(_room or max_tokens or self.max_reply)
+        if thinking and not is_cloud(self.model_id) and not _room:
             # 2.29.0: a local model's thinking is written inside the reply's tokens: it gets room of its own
             allowance += int(self.db.setting("thinking_tokens", 2048) or 0)
+        again = dict(final=final, max_tokens=max_tokens, _room=_room, _lead=_lead, _part=_part)
+        thought = False
         try:
             async for kind, value in self.app.llm.stream(messages, on_status=self.status,
                                                          tools=[t.schema() for t in tools] if tools else None,
@@ -1396,9 +1424,12 @@ class Turn:
                                                          temperature=self.temperature, thinking=thinking,
                                                          server=self.server):
                 if kind == "token":
+                    if _lead and not buffer and value[:1].isalnum() and _lead[-1:].isalnum():
+                        value = " " + value         # a continued reply starts a new word
                     buffer.append(value)
                     self.emit("token", text=value)
                 elif kind == "reasoning":
+                    thought = True
                     self.reasoning.append(value)
                     self.emit("reasoning", text=value)
                 elif kind == "end":
@@ -1407,7 +1438,7 @@ class Turn:
             if not (self.auto and is_cloud(self.model_id)) or buffer:
                 raise
             await self.switch_to_local(f"the online model failed ({str(exc)[:160]})")
-            return await self.stream_text(messages, tools, final=final, max_tokens=max_tokens)
+            return await self.stream_text(messages, tools, **again)
         except (LLMTimeout, LLMUnreachable) as exc:
             if is_cloud(self.model_id):
                 raise
@@ -1415,15 +1446,15 @@ class Turn:
                 raise self.gave_up(exc) from exc
             await self.recover_model(exc)
             if buffer:                              # drop the half-written text; it is written again
-                self.emit("text_replace", text="")
-            return await self.stream_text(messages, tools, final=final, max_tokens=max_tokens, _retry=True)
+                self.emit("text_replace", text=_lead)
+            return await self.stream_text(messages, tools, _retry=True, _no_think=_no_think, **again)
         except LLMContextFull as exc:
             if is_cloud(self.model_id) or _retry == "context":
                 raise self.context_gave_up(exc) from exc
-            await self.make_room(exc, messages, int(max_tokens or self.max_reply))
+            await self.make_room(exc, messages, int(_room or max_tokens or self.max_reply))
             if buffer:
-                self.emit("text_replace", text="")
-            return await self.stream_text(messages, tools, final=final, max_tokens=max_tokens, _retry="context")
+                self.emit("text_replace", text=_lead)
+            return await self.stream_text(messages, tools, _retry="context", _no_think=_no_think, **again)
         self._count(end)
         self._last_native = end.get("native")
         text = "".join(buffer)
@@ -1437,21 +1468,45 @@ class Turn:
                     pass
             if calls:
                 text = TEXT_TOOLCALL.sub("", text).strip()
-                self.emit("text_replace", text=text)
+                self.emit("text_replace", text=_lead + text)
         if not tools and "<tool_call>" in text:   # asked for a final answer but it still tried to call tools
             text = TEXT_TOOLCALL.sub("", text).strip()
-            self.emit("text_replace", text=text)
-        if text.strip():
-            self.steps.append({"type": "text", "text": text})
-            self.text = [text] if final or not calls else self.text
-        if end.get("finish_reason") == "length" and not calls and thinking and not text.strip() and not _no_think:
-            # it thought until the limit and wrote nothing: once more, straight to the answer
-            self.status("It thought until its limit without answering; asking again without thinking…")
-            return await self.stream_text(messages, tools, final=final, max_tokens=max_tokens, _no_think=True)
-        if end.get("finish_reason") == "length" and not calls:
-            self.note(f"The reply reached its length limit ({int(max_tokens or self.max_reply):,} tokens). Raise "
-                      "'Reply length' in this chat's limits for longer answers.")
-        return text, calls
+            self.emit("text_replace", text=_lead + text)
+        cut = end.get("finish_reason") == "length"
+        room = int(_room or max_tokens or self.max_reply)
+        if cut and not _room and any(isinstance(c.get("arguments"), dict) and "_unparsed" in c["arguments"]
+                                     for c in calls):
+            # 2.47.0: a tool call cut off in the middle of its arguments (a whole file in one write_file call)
+            # cannot be run: it is written again with room for it, and without thinking a second time
+            bigger = min(32768, max(room * 3, room + 2048))
+            self.note(f"A tool call was cut off by the reply's length limit ({room:,} tokens); it is written again "
+                      f"with room for {bigger:,}.")
+            if buffer:
+                self.emit("text_replace", text=_lead)
+            return await self.stream_text(messages, tools, final=final, max_tokens=max_tokens, _no_think=True,
+                                          _room=bigger, _lead=_lead, _part=_part)
+        if not calls and not text.strip() and thinking and not _no_think and (cut or thought):
+            # it thought (until the limit, or until it stopped) and wrote nothing: once more, straight to the answer
+            self.status("It thought without answering; asking again without thinking…")
+            return await self.stream_text(messages, tools, _no_think=True, **again)
+        whole = _lead + text
+        more = int(self.db.setting("continue_replies", 3) or 0)
+        if cut and not calls and text.strip() and _part < more:
+            # 2.47.0: the reply reached its room before it was finished: it goes on where it stopped
+            self.status(f"The reply reached its length limit; continuing it ({_part + 1} of {more})…")
+            self.stats["continued"] = int(self.stats.get("continued") or 0) + 1
+            return await self.stream_text(
+                messages + [{"role": "assistant", "content": text}, {"role": "user", "content": CONTINUE_RULE}],
+                tools, final=final, max_tokens=max_tokens, _no_think=True, _room=_room, _lead=whole,
+                _part=_part + 1)
+        if whole.strip():
+            self.steps.append({"type": "text", "text": whole})
+            self.text = [whole] if final or not calls else self.text
+        if cut and not calls:
+            self.note(f"The reply reached its length limit ({room:,} tokens"
+                      + (f", after being continued {_part} time{'s' if _part != 1 else ''}" if _part else "")
+                      + "). Raise 'Reply length' in this chat's limits for longer answers.")
+        return whole, calls
 
     def _count(self, end):
         timings = (end or {}).get("timings") or {}
@@ -1898,6 +1953,15 @@ class Turn:
             if not calls:
                 if self.take_steer(messages):     # a follow-up arrived while it was answering: carry on
                     messages.insert(len(messages) - 1, {"role": "assistant", "content": text or "(working)"})
+                    continue
+                if not (text or "").strip() and not getattr(self, "asked_result", False) and step < max_steps - 1:
+                    # 2.47.0: it ended after its tool calls without a word. Its reply would have been whatever it
+                    # said before its last tool call ("I will write the file now"), which a planner then read as
+                    # the result. It is asked once for the result; what is kept is only what it writes now.
+                    self.asked_result = True
+                    self.text = []
+                    messages.append({"role": "user", "content": ASK_RESULT})
+                    self.note("The agent stopped without a result, so the app asked it for one.")
                     continue
                 missing = self.missing_outputs() if step < max_steps - 2 else []
                 if missing:                       # 2.19.0: said now, not after the round

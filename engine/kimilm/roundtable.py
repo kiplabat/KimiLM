@@ -28,6 +28,13 @@ may name a harness (its instructions and preloaded skills are added to the brief
 then speaks through that model: more distinct voices, at the price of loading models in turn). Seats have no
 tools: they talk. What a discussion should test or build is a step for another agent, before or after it.
 
+On the subject (2.47.0). A talk that ran as a step of a planned run or a long-running task was given the step's
+whole brief as "what the talk starts from": the rules for agents, the folders, the reply format, and whatever a
+planner had noted about models and memory. Seats then argued about the computer, the loaded model and the size
+of the context instead of the question. Now only the subject reaches the table (subject_of: the step, its test,
+the results it builds on and what is known), the rules say that how the talk is run is never its subject, and a
+turn that is mostly about the machinery of a talk whose topic is something else is not kept (the gate below).
+
 A harness with mode "roundtable" may fix its seats ("seats"); otherwise one call sets the table for the
 request: the topic, the seats (with skills chosen from the installed ones) and an agenda. It runs wherever a
 harness runs: in a chat, on a schedule, and as the harness of a step in a planned run or a long-running task
@@ -64,7 +71,10 @@ AGENDA_SKILL = "agenda-setting"
 RULES = ("You take part in a roundtable: a discussion between several voices that an app runs turn by turn. In "
          "each call you are told whose turn it is, and you write that one turn and nothing else. The app keeps the "
          "transcript, decides who speaks next and decides when the talk ends: never write another voice's lines, "
-         "never write a name in front of your turn, and never say that the discussion is over.")
+         "never write a name in front of your turn, and never say that the discussion is over. The app also looks "
+         "after the computer, the models, their memory and context, the files and the time: none of that is the "
+         "subject unless the topic itself is about it. Speak about the topic and get to work on it from your first "
+         "sentence.")
 PHASES = {
     "opening": "This is the opening round: give your opening position on the topic, from your stance.",
     "exploring": "Answer {prev} directly (agree, object or ask), then add one thing nobody has said yet: a fact, an "
@@ -83,6 +93,18 @@ ENDS = re.compile(r"\b(?:debate|discussion|conversation|roundtable|talk|session|
                   r"(?:say|add|discuss)\b|\bthe final (?:word|answer|impossibility)\b|\bend of (?:the )?"
                   r"(?:debate|discussion|cycle)\b", re.I)
 WORD = re.compile(r"[a-z0-9']+")
+# the machinery of a talk: what a seat talks about when it argues over how it is run instead of the topic
+MACHINERY = re.compile(r"\b(context (?:window|size|length|limit|budget)|token (?:limit|budget|count)s?|"
+                       r"tokens? per second|max(?:imum)? tokens|v?ram\b|gpus?\b|cpus?\b|gigabytes?|\d+\s?gb\b|"
+                       r"(?:loaded|local|language|underlying) models?|models? (?:is|are|was) loaded|"
+                       r"model(?:'s)? (?:size|weights|parameters)|quanti[sz]\w*|llama[. -]?cpp|inference speed|"
+                       r"system prompts?|hardware (?:spec\w*|limits?|constraints?)|machine(?:'s)? spec\w*|"
+                       r"our (?:own )?(?:context|memory|hardware|model)|this (?:machine|computer|laptop)(?:'s)? "
+                       r"(?:spec\w*|memory|limits?))\b", re.I)
+# paragraphs of a step's brief that say how an agent works, not what the work is about
+OPERATIONAL = ("You do ", "This step is a job", "Connected services", "Leave these files", "Budget for this step",
+               "An earlier attempt", "Skills for this step", "# Skill:")
+BRIEF_END = ("Shared team folder:", "Shared folder of the task:")
 
 
 # ---------------------------------------------------------------------- limits, said in the request or set
@@ -96,6 +118,34 @@ def own_part(text, agent=False):
         if mark in text:
             return text.split(mark, 1)[1].split("\n\n", 1)[0]
     return text
+
+
+def subject_of(text, agent=False):
+    """What a talk is about, out of the request it was given. A chat's request is its own subject. An agent of a
+    run gets a brief: its subject is the step, its test, the results it builds on and what is known so far; the
+    paragraphs that tell an agent how to work (folders, rules, budget, the reply format) are left out, because a
+    seat that reads them discusses them."""
+    text = (text or "").strip()
+    if not agent:
+        return text
+    for mark in BRIEF_END:
+        if mark in text:
+            text = text.split(mark, 1)[0]
+    keep = []
+    for para in text.split("\n\n"):
+        p = para.strip()
+        if p and not p.startswith(OPERATIONAL):
+            keep.append(p)
+    return "\n\n".join(keep).strip()
+
+
+def off_subject(text, about):
+    """True for a turn that is mostly about the machinery of the talk (models, memory, context, hardware) when
+    the subject (`about`: the topic, the agenda and what the talk starts from) says nothing of the kind."""
+    hits = {m.group(0).lower() for m in MACHINERY.finditer(text or "")}
+    if len(hits) < 2 or MACHINERY.search(about or ""):
+        return False
+    return len(MACHINERY.findall(text)) >= max(2, len(_words(text)) // 45)
 
 
 def limits_from(text, seats=3):
@@ -158,15 +208,19 @@ def clean_turn(text, name, names, cut=False):
     return text
 
 
-def judge(text, earlier, phase="exploring", min_words=6):
+def judge(text, earlier, phase="exploring", min_words=6, about=None):
     """None when the turn is kept, otherwise the reason it is not, in words the model can act on.
-    earlier: the turns kept before it (dicts with "speaker" and "text"), oldest first."""
+    earlier: the turns kept before it (dicts with "speaker" and "text"), oldest first. about: the subject of the
+    talk (2.47.0): a turn about the machinery instead of the subject is not kept."""
     words = _words(text)
     if len(words) < min_words:
         return "it was empty or only a few words"
     if ENDS.search(text):
         return ("it closes the discussion; the discussion is not over, and the app ends it, not a speaker. Say "
                 "nothing about ending")
+    if about is not None and off_subject(text, about):
+        return ("it is about how this talk is run (the computer, the model, memory or context), which the app "
+                "looks after and which is not the topic. Say something about the topic itself")
     recent = earlier[-30:]
     said = {}
     for t in recent:
@@ -384,8 +438,8 @@ class Roundtable:
         names = [s["name"] for s in self.app.skills.enabled()][:40]
         how = self.skill_body(AGENDA_SKILL, 1200)
         prompt = (
-            "Set up a roundtable: a discussion between a few AI voices that an app will run turn by turn. My "
-            "request:\n\n" + request[:3500] + "\n\nAnswer in JSON:\n"
+            "Set up a roundtable: a discussion between a few voices that an app will run turn by turn. My "
+            "request:\n\n" + subject_of(request, self.agent)[:3500] + "\n\nAnswer in JSON:\n"
             "- topic: the question the table discusses, in one sentence.\n"
             + ("" if fixed else
                "- seats: two to five voices that will disagree usefully about it. If my request names the voices, "
@@ -394,7 +448,9 @@ class Roundtable:
                + (" skills: one or two skills from this list that give the seat its way of working:\n" + index + "\n"
                   if index else "\n"))
             + "- agenda: three to six questions the talk works through, in order, each one narrower than the topic "
-            "and answerable; the last one asks what should be done or decided.\n"
+            "and answerable; the last one asks what should be done or decided. Every question is about the "
+            "subject of my request, never about how the discussion is run (the computer, models, memory, context, "
+            "turns or time): the app looks after those.\n"
             + ("How to write an agenda:\n" + how + "\n" if how else "") + "JSON only.")
         out = {}
         try:
@@ -466,6 +522,12 @@ class Roundtable:
         self.system = "\n\n".join(parts)
 
     # ------------------------------------------------------------------ the prompt
+    def about(self):
+        """The subject of this talk in one text: the topic, the agenda and what it starts from."""
+        s = self.state
+        return " ".join([s.get("topic") or "", " ".join(s.get("agenda") or []),
+                         subject_of(s.get("request") or "", self.agent)])
+
     def notes_text(self):
         n = self.state["notes"]
         rows = []
@@ -482,7 +544,7 @@ class Roundtable:
         long as possible: the fixed things first, the talk last (it only grows at its end between two notes)."""
         s = self.state
         parts = [f"Topic: {s['topic']}"]
-        material = own_part(s.get("request") or "", False).strip()
+        material = subject_of(s.get("request") or "", self.agent)
         if material and material != s["topic"]:
             parts.append("What the talk starts from (the request as it was given):\n" + material[:1800])
         if s["agenda"]:
@@ -675,7 +737,7 @@ class Roundtable:
                 why = f"the model did not answer ({str(exc)[:120]})"
                 continue
             text = clean_turn(out.get("content"), seat["name"], names, cut=out.get("finish_reason") == "length")
-            why = judge(text, self.turns, phase)
+            why = judge(text, self.turns, phase, about=self.about())
             if not why:
                 self.durations.append(time.monotonic() - began)
                 self.commit(seat["name"], text, phase, model=self.model_of(seat) or turn.model_id)

@@ -40,6 +40,7 @@ from .meter import purpose as usage_purpose
 from .db import now
 from .forecast import pretty_seconds, pretty_tokens
 from .abilities import SKILL_IDS
+from . import sizing
 from .orchestrator import GRANTABLE, SETTLED, Orchestra, _clip, clean_grant, same_objection
 from .providers import is_cloud
 
@@ -295,8 +296,11 @@ def parse_handoff(text):
     return out
 
 
-def move_schema(harness_ids, roles, most=2, models=None, skills=None, use_skills=None, grant=None):
+def move_schema(harness_ids, roles, most=2, models=None, skills=None, use_skills=None, grant=None, sized=False):
     extra = {}
+    if sized:         # 2.47.0: how much the step writes in one go, and how much doing it is (sizing.py)
+        extra["writes"] = {"enum": list(sizing.WRITES)}
+        extra["work"] = {"enum": list(sizing.WORK)}
     if use_skills:    # 2.46.0: the skills the step's agent starts with, and the tool groups it gets
         extra["use_skills"] = {"type": "array", "maxItems": 3, "items": {"enum": list(use_skills)}}
     if grant:
@@ -524,7 +528,8 @@ class Mission(Orchestra):
                           # 2.46.0: the member's own skills, then the ones the planner adds for this step; the
                           # tools the planner gives the step, inside what the set-up gave the member
                           "use_skills": list(who.get("skills") or []) + list(r.get("use_skills") or []),
-                          "tools": r.get("tools"), "may": who.get("tools")})
+                          "tools": r.get("tools"), "may": who.get("tools"),
+                          "writes": r.get("writes"), "work": r.get("work")})     # 2.47.0: its size (sizing.py)
             # 2.32.0: the planner's choice of model for this step, when the member has none of its own
             if not who.get("model") and r.get("model") in self.choice_ids():
                 items[-1].update(model=r["model"], model_why=r.get("model_why"), model_by="planner")
@@ -614,6 +619,10 @@ class Mission(Orchestra):
                                   "failed": _clip(failed, 600), "class": kind,
                                   "next": _clip(h["next"], 500), "files": list(t.get("files") or [])[:10],
                                   "result_file": t.get("result_file"),
+                                  # 2.47.0: what its files hold, when its reply only points at them: the planner
+                                  # reads handoffs and cannot open a file
+                                  "evidence": _clip(t.get("evidence"), 900) if t.get("thin") and status != "failed"
+                                  else "", "handed": t.get("handed") or "",
                                   "flag": {k: flag.get(k) for k in ("by", "reason", "need", "detail", "rule",
                                                                     "decision")} if flag else None})
 
@@ -646,7 +655,9 @@ class Mission(Orchestra):
                 + (f"\nFailed: {h['failed']}" if h.get("failed") else "")
                 + (f"\nNext: {h['next']}" if h.get("next") else "")
                 + (f"\nFull text: {h['result_file']}" if h.get("result_file") else "")
-                + (f"\nFiles: {', '.join(h['files'])}" if h.get("files") else ""))
+                + (f"\nFiles: {', '.join(h['files'])}" if h.get("files") else "")
+                + (f"\nWhat its files hold (read by the app; the work is done, do not ask for it again):\n"
+                   f"{_clip(h['evidence'], max(300, budget // 2))}" if h.get("evidence") else ""))
 
     def brief(self, t, planned=False, redo=None):
         """What a step's agent is told: its step, the planner's understanding, and the handoff before it."""
@@ -789,6 +800,7 @@ class Mission(Orchestra):
             "and fix. expects: files it must save. minutes: only when a step needs longer than usual (it ran "
             "out of time while it was still getting somewhere).\n"
             "- outline: the few phases you expect after that; change it when the findings change the plan.\n"
+            + (sizing.planner_text() if self.size_steps else "")
             + self.assign_text() + self.models_text(False) +
             "Never repeat a step that passed. When a step failed, try another way or a smaller piece, not the "
             "same thing again. JSON only.")
@@ -899,7 +911,8 @@ class Mission(Orchestra):
             ids = self.choice_ids()
             schema = move_schema(self.harness_ids, self.roles(), 2 if self.sequence else self.max_parallel,
                                  models=ids or None, skills=SKILL_IDS if ids else None,
-                                 use_skills=self.skill_names() or None, grant=self.grantable() or None)
+                                 use_skills=self.skill_names() or None, grant=self.grantable() or None,
+                                 sized=self.size_steps)
             with usage_purpose("planner"):           # counted as the planner's work in Usage (2.27.0)
                 return (await turn.complete(messages + [{"role": "user", "content": self.move_prompt()}],
                                             schema=schema, max_tokens=1800, temperature=0.2))["json"]

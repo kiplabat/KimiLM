@@ -414,6 +414,12 @@ export default function Settings({ section }: { section?: string }) {
             </div>
           </Field>
           <Toggle checked={s.lean_tools ?? true} onChange={(v: boolean) => set({ lean_tools: v })} label="Give each step only the tools its goal calls for (all of them on a fresh attempt)" />
+          <Toggle checked={s.size_steps ?? true} onChange={(v: boolean) => set({ size_steps: v })} label="Size every step before it starts: the planner says how much it writes and how much work it is (or the app reads it off the goal), and the step gets the reply room, tool steps and time that fit, instead of the same for all" />
+          <Toggle checked={s.light_steps_think ?? false} onChange={(v: boolean) => set({ light_steps_think: v })} label="Light steps think first too (off: a step sized as light work answers straight away, which saves minutes on a slow computer)" />
+          <Toggle checked={s.skills_any_time ?? true} onChange={(v: boolean) => set({ skills_any_time: v })} label="Every agent can load a skill at any time, whatever tools its step was given" />
+          <Field label="Continue a reply that reached its length limit" help="A reply that is cut off at its length limit goes on where it stopped, this many times at most (0: it stays cut off, as before 2.47.0). A tool call that is cut off is always written again once with more room.">
+            <input className="input narrow" type="number" min={0} max={8} value={s.continue_replies ?? 3} onChange={(e) => set({ continue_replies: Number(e.target.value) })} />
+          </Field>
           <Toggle checked={s.learned_model_choice ?? true} onChange={(v: boolean) => set({ learned_model_choice: v })} label="Choose each step's model from how such steps went on this computer (Activity → Models' record); models you fix yourself are never changed" />
           <Toggle checked={s.escalate_models ?? true} onChange={(v: boolean) => set({ escalate_models: v })} label="Move a step to a stronger model when it fails the same way twice" />
           <Field label="Who checks results" help="A smaller model checks in a fraction of the time, but may judge less well. Run the evaluation below with each choice and compare.">

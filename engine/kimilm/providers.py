@@ -16,6 +16,7 @@ import json
 import re
 import time
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 
 import httpx
 
@@ -67,6 +68,17 @@ def month_key(ts=None):
 
 def is_cloud(model_id):
     return bool(model_id) and str(model_id).startswith(PREFIX)
+
+
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+def is_loopback(base):
+    """True when an endpoint's address is this computer itself (2.47.0)."""
+    try:
+        return (urlparse(base or "").hostname or "").lower() in LOOPBACK
+    except ValueError:
+        return False
 
 
 def cloud_id(provider, remote):
@@ -131,6 +143,16 @@ class Providers:
             return {"id": pid, "name": custom.get("name") or pid, "api": "chat", "base": custom.get("base", ""),
                     "custom": True, "key_optional": True, "quirks": custom.get("quirks") or []}
         raise ProviderError(f"Unknown provider {pid!r}")
+
+    def on_this_computer(self, ref):
+        """2.47.0: is this provider (or model id) a custom endpoint served by a program on this computer: another
+        inference engine with an OpenAI-compatible API (one that keeps part of a large model on the SSD, a GPU
+        server, another llama-server)? Nothing sent to it leaves the computer and it costs nothing, so it is not
+        asked about privacy, not priced and not held to the online budget. Only the loopback address counts."""
+        pid = split_id(ref)[0] if is_cloud(ref) else str(ref or "")
+        if not pid.startswith(CUSTOM_PREFIX):
+            return False
+        return is_loopback((self._state().get(pid) or {}).get("base"))
 
     def key(self, pid):
         return self.secrets.get(f"provider:{pid}:api_key")
@@ -390,6 +412,7 @@ class Providers:
             r["ready"] = self.ready(r["provider"])
             r["role"] = (r.get("settings") or {}).get("role") or self.default_role(r)
             r["provider_name"] = self._pname(r["provider"])
+            r["on_this_computer"] = self.on_this_computer(r["provider"])
         return r
 
     def add_model(self, pid, entry):
@@ -466,6 +489,8 @@ class Providers:
         return left is not None and left <= 0
 
     def price_of(self, row):
+        if self.on_this_computer(row.get("provider") or ""):
+            return 0.0, 0.0, False                 # an engine on this computer: nothing to pay (2.47.0)
         p = row.get("price") or {}
         if p.get("in") is not None and p.get("out") is not None:
             return float(p["in"]), float(p["out"]), False

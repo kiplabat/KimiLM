@@ -207,6 +207,9 @@ function OrchestraTask({ t, live }: any) {
       {(t.depends_on?.length > 0 || taskCost(t)) && <div className="small muted">
         {t.depends_on?.length > 0 ? `uses ${t.depends_on.join(", ")}` : ""}{t.depends_on?.length > 0 && taskCost(t) ? " · " : ""}{taskCost(t)}
       </div>}
+      {t.size && <div className="small muted" title="How much this step writes in one go and how much work it is. It sets the step's reply room, tool steps, time and whether its agent thinks first (2.47.0)">
+        sized: {t.size.writes} to write, {t.size.work} work{t.size_by && t.size_by !== "planner" ? ` (by ${t.size_by === "app" ? "the app, from its goal" : t.size_by === "planner and app" ? "the planner and the app" : "the app, after it ran out"})` : ""}
+      </div>}
       <div className="small clamp-2" title={t.goal}>{t.goal}</div>
       {t.status === "running" && t.progress && <div className="small accent ellipsis">{t.paused ? "paused" : t.progress}</div>}
       {t.status === "waiting" && t.wait_reason && <div className="small muted">{t.wait_reason}</div>}
@@ -215,6 +218,7 @@ function OrchestraTask({ t, live }: any) {
         {t.flag.decision ? <span className="muted"> → {t.flag.decision}{t.flag.decided_in != null ? ` (${t.flag.decided_in.toFixed(1)} s)` : ""}</span> : null}
       </div>}
       {t.note && !t.flag && <div className="small orch-note">{t.status === "failed" || t.partial || t.status === "running" ? "Check: " : ""}{t.note}</div>}
+      {t.handed && t.status !== "waiting" && <div className="small muted" title="What this step's agent handed back, as the app put it together: its reply and the files it left (2.47.0)">It {t.handed}</div>}
       {t.output && (
         <div className="orch-output">
           <button className="link small" onClick={() => setOpen(!open)}>{open ? "Hide result" : "Show result"}</button>

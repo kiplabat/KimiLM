@@ -1463,7 +1463,7 @@ def test_a_roundtable_prompt_stays_inside_the_models_context():
     table = object.__new__(rt.Roundtable)
     table.turn = NS(model_id="m", server=NS(plan={"ctx": 2048}), limits={}, chat={}, project=None)
     table.app, table.h = NS(), {}
-    table.system, table.squeeze, table.crowded = "rules " * 100, 1.0, False
+    table.system, table.squeeze, table.crowded, table.agent = "rules " * 100, 1.0, False, False
     table.state = {"topic": "Can it work?", "request": "Can it work?", "agenda": ["What does it need?", "What next?"],
                    "notes": {"settled": ["A test comes first."], "open": [], "avoid": []}, "noted": 0, "window": 0,
                    "seats": [{"name": "A"}, {"name": "B"}]}
@@ -1484,3 +1484,161 @@ def test_the_engine_and_the_app_say_the_same_version():
     app = json.loads((Path(__file__).resolve().parents[2] / "app" / "package.json").read_text(encoding="utf-8"))
     lock = json.loads((Path(__file__).resolve().parents[2] / "app" / "package-lock.json").read_text(encoding="utf-8"))
     assert kimilm.VERSION == app["version"] == lock["version"] == lock["packages"][""]["version"]
+
+
+# ---------------------------------------------------------------------------------------------- 2.47.0
+def test_what_a_step_hands_back_is_its_result_not_its_last_words(tmp_path):
+    """A planner read the text of an agent's last reply and nothing else. Three ways that text is not the result."""
+    from kimilm import handover
+    note = tmp_path / "note.md"
+    note.write_text("# Prices\n\nBread costs 50 and milk costs 70.\n" * 3, encoding="utf-8")
+    wrote = {"type": "tool", "name": "write_file", "ok": True, "label": "Write file",
+             "arguments": {"path": str(note)}, "result": "Wrote note.md"}
+    # 1. it ended on a tool call: the stored reply is what it said before the call
+    pk = handover.packet("I will write the file now.", [{"type": "text", "text": "I will write the file now."}, wrote],
+                         files=[str(note)])
+    assert pk["source"] == "tools" and "Write file: Wrote note.md" in pk["result"] and pk["thin"]
+    assert "Bread costs 50" in pk["evidence"] and pk["files"] == [str(note)]
+    assert "1 file (note.md" in pk["handed"] and "no result" in pk["handed"]
+    # 2. its reply only points at the file: the file's content travels with it
+    steps = [wrote, {"type": "text", "text": "Saved to note.md."}]
+    pk = handover.packet("Saved to note.md.", steps, files=[str(note)])
+    assert pk["source"] == "reply" and pk["thin"] and "milk costs 70" in pk["evidence"]
+    shown = handover.with_evidence(pk["result"], pk["evidence"], 2000)
+    assert shown.startswith("Saved to note.md.") and "Files the step left" in shown and "Bread costs 50" in shown
+    # 3. it wrote the result first, then called a tool, then said "Done."
+    long = "The table: " + "bread 50, milk 70; " * 40
+    pk = handover.packet("Done.", [{"type": "text", "text": long}, wrote, {"type": "text", "text": "Done."}])
+    assert pk["source"] == "earlier" and pk["result"].startswith("The table:") and pk["result"].endswith("Done.")
+    # a real answer is left as it is, and a reply with no steps recorded (older messages) too
+    answer = "Bread costs 50 and milk costs 70, so milk is 40% dearer. " * 8
+    pk = handover.packet(answer, [wrote, {"type": "text", "text": answer}], files=[str(note)])
+    assert pk["source"] == "reply" and pk["result"] == answer.strip() and not pk["thin"]
+    assert handover.packet("Plain reply.")["result"] == "Plain reply."
+    assert handover.packet("", [])["source"] == "none"
+
+
+def test_evidence_reads_text_files_and_leaves_the_apps_own_copies_out(tmp_path):
+    from kimilm import handover
+    (tmp_path / "results").mkdir()
+    (tmp_path / "tool-results").mkdir()
+    own = tmp_path / "results" / "t1-find.md"
+    raw = tmp_path / "tool-results" / "120000-01-web.txt"
+    data = tmp_path / "data.csv"
+    blob = tmp_path / "picture.png"
+    empty = tmp_path / "empty.txt"
+    for f, content in ((own, "accepted"), (raw, "raw answer"), (data, "a,b\n1,2\n" * 400)):
+        f.write_text(content, encoding="utf-8")
+    blob.write_bytes(b"\x89PNG\x00\x00binary")
+    empty.write_text("", encoding="utf-8")
+    rows = handover.gather([str(own), str(raw), str(data), str(blob), str(empty), str(tmp_path / "gone.txt")],
+                           expected=[str(blob)])
+    assert [Path(r["path"]).name for r in rows] == ["picture.png", "data.csv", "empty.txt"] and rows[0]["expected"]
+    text = handover.evidence_text(rows, budget=900)
+    assert "not a text file" in text and "a,b" in text and "(the file goes on)" in text and "(empty)" in text
+    assert len(text) < 1300
+    # a file written with a relative path is found in the folders the agent works in
+    steps = [{"type": "tool", "name": "write_file", "ok": True, "arguments": {"path": "data.csv"}}]
+    assert handover.gather([], steps=steps, bases=[str(tmp_path)])[0]["path"] == str(data)
+
+
+def test_steps_are_sized_from_what_the_planner_says_or_from_their_own_words():
+    from kimilm import sizing
+    assert sizing.clean({"writes": "LONG", "work": "heavy", "x": 1}) == {"writes": "long", "work": "heavy"}
+    assert sizing.clean({"writes": "enormous"}) is None and sizing.clean(None) is None
+    g = sizing.guess
+    assert g("Is the file prices.csv in the folder?", kit=["files"]) == {"writes": "line", "work": "light"}
+    assert g("Write a full report on the three suppliers, with a section for each.")["writes"] == "long"
+    assert g("Write an introduction of 800 words.")["writes"] == "long" and g("Answer in 40 words.")["writes"] == "line"
+    assert g("Draft a 3 page summary.")["writes"] == "long" and g("Write 12 pages on it.")["writes"] == "huge"
+    assert g("Research the prices across several sources and compare them.", kit=["files", "web"])["work"] == "heavy"
+    assert g("Fix the script", loop=True)["work"] == "heavy"
+    assert g("Summarise the two results in a paragraph.", kit=["files"]) == {"writes": "short", "work": "light"}
+    assert g("Compute the change per product.", expects=["changes.csv"], kit=["files", "python"]) == \
+        {"writes": "page", "work": "normal"}
+    # limits: a light one-line step is small and quick, a heavy long one has room; a tool call always has room
+    light = sizing.limits_for({"writes": "line", "work": "light"}, harness_steps=12, base_minutes=30)
+    assert light == {"max_reply_tokens": 1024, "max_steps": 4, "time_limit_minutes": 10}
+    assert sizing.limits_for({"writes": "line", "work": "light"}, has_tools=False)["max_reply_tokens"] == 384
+    heavy = sizing.limits_for({"writes": "long", "work": "heavy"}, harness_steps=12, base_minutes=30)
+    assert heavy == {"max_reply_tokens": 6144, "max_steps": 30, "time_limit_minutes": 60}
+    # never less time than three times what the forecast says the step takes on this computer
+    assert sizing.limits_for({"writes": "line", "work": "light"}, forecast_seconds=900)["time_limit_minutes"] == 45
+    assert sizing.thinks({"work": "light"}) is False and sizing.thinks({"work": "light"}, True) is None
+    assert sizing.thinks({"work": "heavy"}) is None and sizing.reserve({"writes": "huge"}) == 12288
+    assert sizing.reserve({"writes": "page"}) is None
+    assert "in a line or two" in sizing.length_text({"writes": "line"}, 300)
+    assert "put it in a file" in sizing.length_text({"writes": "long"}, 300)
+    assert g("Publish the summary.", done_when="a report")["writes"] == "page"       # the test's word is not the size
+    assert "under about 120 words" in sizing.length_text({"writes": "page"}, 120)
+    for word in sizing.WRITES + sizing.WORK:
+        assert word in sizing.planner_text()
+    # a step that ran out of its tool steps or its room to write gets one size up, as far as sizes go
+    assert sizing.grow({"writes": "line", "work": "light"}, ["work"]) == {"writes": "line", "work": "normal"}
+    assert sizing.grow({"writes": "page", "work": "heavy"}, ["writes"]) == {"writes": "long", "work": "heavy"}
+    assert sizing.grow({"writes": "huge", "work": "heavy"}, ["work", "writes"]) is None
+    assert sizing.grow({"writes": "page", "work": "normal"}, []) is None
+
+
+def test_the_forecast_keeps_room_for_a_step_that_writes_a_lot():
+    from types import SimpleNamespace as NS
+    from kimilm.forecast import Forecaster
+    fc = object.__new__(Forecaster)
+    fc.app, fc.db = NS(runtime=NS(servers={})), NS(get=lambda *a, **k: None)
+    usual = fc.step({"id": "agent", "mode": "agent"}, "m", 500, max_reply=6144)
+    big = fc.step({"id": "agent", "mode": "agent"}, "m", 500, max_reply=6144, reserve=6144)
+    assert big["ctx"] - usual["ctx"] >= 5000 and big["seconds"] > usual["seconds"]
+    small = fc.step({"id": "agent", "mode": "agent"}, "m", 500, max_reply=1024)
+    assert small["ctx"] < usual["ctx"]              # a small step loads the model with less context
+
+
+def test_a_roundtable_talks_about_its_subject_not_about_how_it_is_run():
+    from kimilm import roundtable as rt
+    brief = ("You do one step of a long task that a planner runs step by step. Agents before you did the earlier "
+             "steps.\n\nThe task as a whole (for context only — do just your step): decide about the library\n\n"
+             "What is known so far (the planner's notes): the town has 9,000 people\n\n"
+             "Connected services you have tools for: Files.\n\n"
+             "Your step (s2 “Debate”): hold a roundtable on whether the town should build a library\n\n"
+             "Done when: a verdict\n\nBudget for this step: up to 4 tool steps and 45 minutes.\n\n"
+             "Shared folder of the task: /tmp/x — save files there.\nKeep the reply under about 120 words.\n"
+             "## Handoff\nDone: …")
+    subject = rt.subject_of(brief, agent=True)
+    assert "whether the town should build a library" in subject and "9,000 people" in subject
+    for plumbing in ("Shared folder", "Budget for this step", "Connected services", "You do one step", "## Handoff",
+                     "120 words"):
+        assert plumbing not in subject
+    assert rt.subject_of("Is tea better than coffee?") == "Is tea better than coffee?"
+    machine = ("Before anything else we must settle our context window: the loaded model has a token limit, and "
+               "with this much RAM and no GPU the context size decides everything here.")
+    assert rt.off_subject(machine, "Should the town build a library?")
+    assert "how this talk is run" in rt.judge(machine, [], about="Should the town build a library?")
+    # when the topic is the machine, talking about it is the work
+    assert rt.judge(machine, [], about="How large a context window fits a laptop with 32 GB of RAM?") is None
+    on_topic = ("A library gives every child a quiet place to read, and the memory of the town is kept there; the "
+                "cost is one branch and two staff, which the levy model we loaded onto the council can carry.")
+    assert rt.judge(on_topic, [], about="Should the town build a library?") is None
+    assert "none of that is the subject" in rt.RULES
+
+
+def test_an_engine_on_this_computer_is_not_an_online_model():
+    from kimilm import providers
+    assert providers.is_loopback("http://127.0.0.1:8080/v1") and providers.is_loopback("http://localhost:1234")
+    assert providers.is_loopback("http://[::1]:9000/v1")
+    for far in ("https://api.example.com/v1", "http://192.168.1.20:8080/v1", "http://localhost.example.com/v1", "", None):
+        assert not providers.is_loopback(far)
+    p = object.__new__(providers.Providers)
+    p._state = lambda: {"custom-engine": {"base": "http://127.0.0.1:8080/v1"},
+                        "custom-far": {"base": "https://models.example.com/v1"}}
+    p.db = type("DB", (), {"setting": staticmethod(lambda *a, **k: None)})()
+    assert p.on_this_computer("custom-engine") and p.on_this_computer("cloud:custom-engine:some-model")
+    assert not p.on_this_computer("custom-far") and not p.on_this_computer("cloud:openai:gpt")
+    assert not p.on_this_computer("openai") and not p.on_this_computer(None)
+    assert p.price_of({"provider": "custom-engine", "price": {}}) == (0.0, 0.0, False)
+    assert p.price_of({"provider": "custom-far", "price": {}})[2] is True          # unknown price: estimated
+
+
+def test_skills_have_a_short_list_for_agents_that_were_not_given_the_skills_group():
+    from kimilm.skills import Skills
+    s = object.__new__(Skills)
+    s.enabled = lambda: [{"name": "checking-results", "description": "How to check a result " + "carefully " * 40}]
+    assert len(s.index()) > 240 and len(s.index(width=90)) < 120 and s.index(width=90).endswith("…")

@@ -91,9 +91,15 @@ class Skills:
     def enabled(self):
         return [s for s in self.all() if s["enabled"]]
 
-    def index(self, limit=40):
+    def index(self, limit=40, width=240):
+        """One line per skill for a prompt. width: characters of each description (the short list, for agents
+        that were not given the skills group but can still load one, cuts at a word)."""
         rows = self.enabled()[:limit]
-        return "\n".join(f"- {s['name']}: {s['description'][:240]}" for s in rows)
+
+        def short(text):
+            text = " ".join((text or "").split())
+            return text if len(text) <= width else text[:width].rsplit(" ", 1)[0] + "…"
+        return "\n".join(f"- {s['name']}: {short(s['description'])}" for s in rows)
 
     def roots(self):
         return [s["dir"] for s in self.enabled()]
