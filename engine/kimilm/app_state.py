@@ -82,6 +82,9 @@ DEFAULT_SETTINGS = {
     # 2.50.0: fit_tools: a chat's tool list holds the core (files, web, code) and what the chat's words call for,
     # not everything its harness allows; lean_plan_prompt: planner mode plans on a few lines of its own
     "fit_tools": True, "lean_plan_prompt": True,
+    # 2.51.0: spare_slots: reply slots a local model is loaded with beyond what the request needs, when memory
+    # allows, so that a second run starts on a loaded model at once (0: as before, the second run waits or queues)
+    "spare_slots": 1,
     "writing_budget_seconds": 180,
     # 2.8.0: learned_model_choice: a step whose model nobody fixed runs on the model that did such steps best here
     "learned_model_choice": True, "runs_kept": 300,

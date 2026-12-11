@@ -2043,3 +2043,174 @@ def test_the_time_account_adds_up():
     turn.spent("tools", 0)
     turn.spent("tools", 2.34)
     assert turn.stats["time"]["tools"] == 2.3 and "model" not in turn.stats["time"]
+
+
+# ---------------------------------------------------------------------------------------------- 2.51.0
+def test_a_run_due_while_the_one_before_is_still_going_starts_when_that_one_ends(tmp_path):
+    """Reported on 11 December: a task due every 15 minutes whose runs take half an hour ran every 45, and the
+    times in between were dropped without a word."""
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace as NS
+    from kimilm.db import DB, now
+    from kimilm.scheduler import Scheduler, interval_seconds
+    db = DB(tmp_path / "s.db")
+    started, logs = [], []
+    jobs = NS(tasks={})
+
+    def start_turn(chat_id, prompt, **kw):
+        jid = f"job_{len(started)}"
+        db.insert("jobs", {"id": jid, "kind": "schedule", "title": "t", "status": "running", "chat_id": chat_id,
+                           "schedule_id": kw["schedule_id"], "payload": {}, "created": now(), "started": now()})
+        jobs.tasks[jid] = object()
+        started.append(kw["payload"]["reason"])
+        return {"id": jid}
+    app = NS(db=db, jobs=jobs, bus=NS(publish=lambda *a, **k: None), log=logs.append,
+             connectors=NS(usable=lambda: []), start_turn=start_turn,
+             create_chat=lambda **k: {"id": f"chat_{len(started)}"})
+    sch = Scheduler(app)
+    s = sch.create({"name": "Tracker", "cron": "*/15 * * * *", "prompt": "track"})
+    sid = s["id"]
+    assert interval_seconds("*/15 * * * *") == 900
+
+    def due_now():
+        db.update("schedules", sid, {"next_run": (datetime.now().astimezone() - timedelta(seconds=5)).isoformat(timespec="seconds")})
+    due_now()
+    sch.tick()
+    assert started == ["schedule"] and not sch.list()[0]["late"]
+    # due again, twice, while the first run is still going: nothing starts, one run is kept
+    for n in (1, 2):
+        due_now()
+        sch.tick()
+        row = sch.list()[0]
+        assert started == ["schedule"] and row["late"] and row["merged"] == n and row["running"], row
+    assert any("starts when that run ends" in line for line in logs)
+    sch.tick()                                         # not due, still running: still nothing
+    assert started == ["schedule"]
+    # the run ends: the kept run starts at the next look, once
+    jobs.tasks.clear()
+    db.update("jobs", "job_0", {"status": "done", "finished": now()})
+    sch.tick()
+    assert started == ["schedule", "late"] and not sch.list()[0]["late"], started
+    sch.tick()
+    assert started == ["schedule", "late"]
+    assert any("started late" in line for line in logs)
+    # a task that is switched off, or deleted, forgets its waiting run
+    due_now()
+    sch.tick()
+    assert sch.list()[0]["late"]
+    sch.update(sid, {"enabled": 0})
+    assert not sch.list()[0]["late"]
+    jobs.tasks.clear()
+    sch.tick()
+    assert started == ["schedule", "late"]
+    # how long its runs take is part of what the list says
+    db.update("jobs", "job_1", {"status": "done", "started": "2026-12-11T12:45:00+00:00", "finished": "2026-12-11T13:15:32+00:00"})
+    db.update("jobs", "job_0", {"status": "done", "started": "2026-12-11T12:00:00+00:00", "finished": "2026-12-11T12:26:15+00:00"})
+    row = sch.list()[0]
+    assert row["typical_seconds"] in (1575, 1832) and row["interval_seconds"] == 900
+
+
+def test_each_lease_works_on_a_reply_slot_of_its_own():
+    import asyncio as aio
+    from kimilm.runtime import Server
+
+    async def go():
+        server = Server({"id": "m"}, {"parallel": 2, "ctx": 8192, "compute": "cpu", "threads": 6}, "key")
+        got = {}
+
+        async def run(name, release):
+            holder = server.hold()
+            got[name] = server.slots.get(holder)
+            await release.wait()
+            server.let_go(holder)
+        gates = {n: aio.Event() for n in "abc"}
+        tasks = [aio.create_task(run(n, gates[n])) for n in "abc"]
+        await aio.sleep(0.01)
+        assert got == {"a": 0, "b": 1, "c": None} and server.users == 3 and server.free_slots() == 0
+        gates["a"].set()                               # the first run ends: its slot is free for the next lease
+        await aio.sleep(0.01)
+        assert server.free_slots() == 1 and server.users == 2
+
+        async def later():
+            holder = server.hold()
+            again = server.hold()                      # the same task leasing twice keeps its slot
+            assert server.slots[holder] == 0 and again is holder
+            server.let_go(holder)
+            assert server.slots[holder] == 0
+            server.let_go(holder)
+            assert holder not in server.slots
+        await aio.create_task(later())
+        for g in gates.values():
+            g.set()
+        await aio.gather(*tasks)
+        assert server.users == 0 and server.free_slots() == 2
+    aio.run(go())
+
+
+def test_a_loaded_model_serves_what_it_is_large_enough_for():
+    from kimilm.runtime import PLAN_KEYS, Server
+    base = {k: None for k in PLAN_KEYS}
+    base.update(compute="cpu", backend="cpu", ctx=8192, parallel=2, threads=6, kv_type="f16")
+    server = Server({"id": "m"}, dict(base), "key")
+    assert server.serves({**base, "ctx": 8192, "parallel": 1})          # a spare slot is no reason to reload
+    assert server.serves({**base, "ctx": 4096, "parallel": 2})          # nor is a larger context
+    assert not server.serves({**base, "ctx": 16384})                    # too small for this request
+    assert not server.serves({**base, "parallel": 3})
+    assert not server.serves({**base, "compute": "gpu"}) and not server.serves({**base, "threads": 4})
+    assert not server.matches({**base, "parallel": 1}) and server.matches(dict(base))
+
+
+def test_room_for_a_model_is_decided_without_unloading_and_spare_slots_need_memory():
+    from types import SimpleNamespace as NS
+    from kimilm.runtime import Runtime
+    rt = object.__new__(Runtime)
+    settings = {"max_loaded_models": 3, "spare_slots": 1}
+    rt.db = NS(setting=lambda k, d=None: settings.get(k, d))
+    rt.loading, rt.reserved = {}, 0
+    GB = 2**30
+    free = [10 * GB]
+    rt._free_bytes = lambda: free[0]
+    old = NS(model_id="old", users=0, last_used=1, need_bytes=6 * GB)
+    newer = NS(model_id="newer", users=0, last_used=2, need_bytes=4 * GB)
+    busy = NS(model_id="busy", users=1, last_used=0, need_bytes=5 * GB)
+    rt.servers = {"old": old, "newer": newer, "busy": busy}
+    assert rt._room(8 * GB) == (True, [old])                    # three are loaded: the one unused longest goes
+    assert rt._room(20 * GB) == (False, [old, newer])           # never a model that is in use
+    rt.servers = {"busy": busy}
+    assert rt._room(8 * GB) == (True, [])
+    rt.reserved = 4 * GB                                        # a model that is loading has its memory promised
+    assert rt._room(8 * GB) == (False, [])
+    assert rt._room(8 * GB, giving=5 * GB) == (True, [])        # what a model being unloaded gives back counts
+    rt.reserved = 0
+    rt.loading = {"x": {}, "y": {}}                             # loading models count toward the limit
+    assert rt._room(1 * GB) == (False, [])
+    rt.loading = {}
+    # a spare reply slot only when its memory is there with a gigabyte to spare
+    rt._need_bytes = lambda model, plan: (5 + plan["parallel"]) * GB
+    plan = {"parallel": 1, "ctx": 8192}
+    assert rt._roomy({}, plan)["parallel"] == 2                 # 7 GB + 1 GB within nine tenths of 10 GB
+    free[0] = 8 * GB
+    assert rt._roomy({}, plan) is plan
+    assert rt._roomy({}, plan, giving=3 * GB)["parallel"] == 2
+    settings["spare_slots"] = 0
+    free[0] = 100 * GB
+    assert rt._roomy({}, plan) is plan
+    settings["spare_slots"] = 1
+    assert rt._roomy({}, {"parallel": 8, "ctx": 8192})["parallel"] == 8        # never more than eight
+
+
+def test_snapshots_of_models_with_several_slots_have_names_of_their_own():
+    from types import SimpleNamespace as NS
+    from kimilm.snapshots import Snapshots
+    snaps = object.__new__(Snapshots)
+    snaps.tag = "b12207"
+    model = {"path": "/m/model.gguf", "size": 5}
+    messages = [{"role": "system", "content": "You are an agent. " * 200}]
+    plan = {"kv_type": "f16", "backend": "cpu", "compute": "cpu", "parallel": 1}
+    one = snaps.key(NS(plan=plan), model, messages, None)[0]
+    two = snaps.key(NS(plan={**plan, "parallel": 2}), model, messages, None)[0]
+    three = snaps.key(NS(plan={**plan, "parallel": 3}), model, messages, None)[0]
+    assert len({one, two, three}) == 3                          # b12207 does not load one into another
+    assert snaps.key(NS(plan={**plan, "parallel": 2, "ctx": 16384}), model, messages, None)[0] == two
+    snaps.enabled = lambda: True
+    assert snaps.usable(NS(plan={**plan, "parallel": 2}, slot_dir="/x", no_snapshots=False))

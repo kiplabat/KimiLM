@@ -4,7 +4,12 @@
 2.9.0: a scheduled task can carry a set-up (missions.plan_setup writes one from a sentence; the user confirms
 it): kind "mission" runs it as a long-running task with that team and those limits, and "allow" lists what the
 run may do without asking (tool groups). Anything else still asks and notifies, so "approve everything" is no
-longer the only way to run unattended."""
+longer the only way to run unattended.
+
+2.51.0: a run that is due while the task's previous run is still going is no longer dropped. One late run is kept
+(not one per missed time: a task that takes 30 minutes and is due every 15 would pile up without end) and it
+starts as soon as the previous run ends. The list says so, with how long the task's runs take, so that a task
+whose runs outlast its interval is seen for what it is."""
 import asyncio
 import re
 from datetime import datetime, timedelta, timezone
@@ -94,6 +99,16 @@ def describe(cron):
     return f"Every day at {at}"
 
 
+def interval_seconds(cron):
+    """Seconds between two runs of this schedule (from its next two times), or 0."""
+    try:
+        it = croniter(cron, datetime.now().astimezone())
+        first = it.get_next(datetime)
+        return int((it.get_next(datetime) - first).total_seconds())
+    except Exception:
+        return 0
+
+
 def next_after(cron, after=None):
     base = after or datetime.now().astimezone()
     return croniter(cron, base).get_next(datetime)
@@ -108,9 +123,28 @@ class Scheduler:
         rows = self.db.all("SELECT * FROM schedules ORDER BY name")
         for r in rows:
             r["when"] = describe(r["cron"])
-            r["running"] = any((self.db.get("jobs", jid) or {}).get("schedule_id") == r["id"]
-                               for jid in self.app.jobs.tasks)
+            r["running"] = self.running(r["id"])
+            late = self.db.setting(f"schedule_late:{r['id']}", None) or {}
+            r["late"] = bool(late)                       # a run is waiting for the previous one to end
+            r["merged"] = int(late.get("merged") or 0)   # due times that the waiting run stands for
+            r["typical_seconds"] = self.typical_seconds(r["id"])
+            r["interval_seconds"] = interval_seconds(r["cron"])
         return rows
+
+    def running(self, sid):
+        return any((self.db.get("jobs", jid) or {}).get("schedule_id") == sid for jid in self.app.jobs.tasks)
+
+    def typical_seconds(self, sid):
+        """How long this task's runs take: the middle one of its last five finished runs (0 when none)."""
+        rows = self.db.all("SELECT started, finished FROM jobs WHERE schedule_id=? AND status='done' AND started "
+                           "IS NOT NULL AND finished IS NOT NULL ORDER BY created DESC LIMIT 5", (sid,))
+        took = []
+        for r in rows:
+            try:
+                took.append((datetime.fromisoformat(r["finished"]) - datetime.fromisoformat(r["started"])).total_seconds())
+            except (TypeError, ValueError):
+                continue
+        return int(sorted(took)[len(took) // 2]) if took else 0
 
     def create(self, data):
         cron = data.get("cron") or parse_when(data.get("when", ""))
@@ -159,11 +193,14 @@ class Scheduler:
         cron = values.get("cron", row["cron"])
         values["next_run"] = next_after(cron).isoformat(timespec="seconds")
         values["updated"] = now()
+        if "enabled" in values and not values["enabled"]:
+            self.db.set_setting(f"schedule_late:{sid}", None)       # switched off: no run is waiting any more
         self.db.update("schedules", sid, values)
         self.app.bus.publish("schedules_changed")
         return self.db.get("schedules", sid)
 
     def delete(self, sid):
+        self.db.set_setting(f"schedule_late:{sid}", None)
         self.db.delete("schedules", sid)
         self.app.bus.publish("schedules_changed")
 
@@ -176,8 +213,9 @@ class Scheduler:
         s = self.db.get("schedules", sid)
         if not s:
             raise KeyError(sid)
-        if any((self.db.get("jobs", jid) or {}).get("schedule_id") == sid for jid in self.app.jobs.tasks):
+        if self.running(sid):
             raise ValueError("This task is already running")
+        self.db.set_setting(f"schedule_late:{sid}", None)       # this run is the one that was waiting, if any
         chat_id = s.get("chat_id") if s["chat_mode"] == "same" and s.get("chat_id") and \
             self.db.get("chats", s["chat_id"]) else None
         # a schedule with no connectors chosen may use every connector that is switched on and can connect with
@@ -220,25 +258,49 @@ class Scheduler:
             await asyncio.sleep(20)
 
     def tick(self, startup=False):
-        from .hardware import power
         current = datetime.now().astimezone()
         for s in self.db.all("SELECT * FROM schedules WHERE enabled=1"):
             due = datetime.fromisoformat(s["next_run"]) if s.get("next_run") else current
             if due > current:
+                # 2.51.0: a run that was due while the previous one was still going starts when that one ends
+                late = self.db.setting(f"schedule_late:{s['id']}", None)
+                if late and not self.running(s["id"]) and self.may_run(s):
+                    try:
+                        self.run_now(s["id"], reason="late")
+                        self.app.log(f"schedule {s['name']}: started late (was due {late.get('due')}; the run "
+                                     f"before it had not ended)")
+                    except ValueError as exc:
+                        self.app.log(f"schedule {s['name']}: not started ({exc})")
                 continue
             missed = current - due > timedelta(minutes=10)
             values = {"next_run": next_after(s["cron"], current).isoformat(timespec="seconds")}
             self.db.update("schedules", s["id"], values)
             if missed and not s["catch_up"]:
                 continue
-            if s["only_on_ac"] and not power()["on_ac"]:
-                self.app.log(f"schedule {s['name']}: skipped (on battery)")
+            if not self.may_run(s, say=True):
                 continue
-            if s["max_runs_per_day"] and self.runs_today(s["id"]) >= s["max_runs_per_day"]:
+            if self.running(s["id"]):
+                # still working on the run before: keep one late run (not one per missed time), start it when
+                # the run ends
+                late = self.db.setting(f"schedule_late:{s['id']}", None) or {}
+                self.db.set_setting(f"schedule_late:{s['id']}", {"due": late.get("due") or due.isoformat(timespec="seconds"),
+                                                                 "merged": int(late.get("merged") or 0) + 1})
+                self.app.log(f"schedule {s['name']}: due while its previous run is still going; it starts when "
+                             f"that run ends")
+                self.app.bus.publish("schedules_changed")
                 continue
             try:
                 self.run_now(s["id"], reason="catch-up" if missed else "schedule")
-            except ValueError as exc:          # e.g. its previous run is still going: say so instead of nothing
+            except ValueError as exc:
                 self.app.log(f"schedule {s['name']}: not started ({exc})")
                 continue
         self.app.bus.publish("schedules_tick")
+
+    def may_run(self, s, say=False):
+        """The task's own conditions: mains power when it asks for it, and its runs a day."""
+        from .hardware import power
+        if s["only_on_ac"] and not power()["on_ac"]:
+            if say:
+                self.app.log(f"schedule {s['name']}: skipped (on battery)")
+            return False
+        return not (s["max_runs_per_day"] and self.runs_today(s["id"]) >= s["max_runs_per_day"])

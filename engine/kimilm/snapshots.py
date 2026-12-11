@@ -43,8 +43,9 @@ class Snapshots:
         return folder
 
     def usable(self, server):
+        # 2.51.0: also for models with several reply slots (LLM.prepare restores into the lease's own slot)
         return self.enabled() and getattr(server, "kind", None) != "cloud" and bool(getattr(server, "slot_dir", None)) \
-            and int(server.plan.get("parallel") or 1) == 1 and not getattr(server, "no_snapshots", False)
+            and not getattr(server, "no_snapshots", False)
 
     def key(self, server, model, messages, tools):
         """(file name, estimated prefix tokens) for a request, or (None, 0) when there is no prefix worth keeping."""
@@ -59,6 +60,13 @@ class Snapshots:
         ident = "|".join(str(x) for x in (
             self.tag, model.get("path"), model.get("size"), server.plan.get("kv_type") or "f16",
             server.plan.get("backend"), server.plan.get("compute")))
+        slots = int(server.plan.get("parallel") or 1)
+        if slots > 1:
+            # A state saved by a server with one number of reply slots does not load into a server with another
+            # (measured on llama.cpp b12207: "No available space in KV cache or invalid slot save file" between
+            # 1, 2, 3 and 4 slots; any slot of the same server, and a larger context, are fine). Files of
+            # one-slot servers keep the names they had.
+            ident += f"|slots{slots}"
         digest = hashlib.sha1((ident + "\n" + text + "\n" + tools_text).encode("utf-8", "ignore")).hexdigest()[:24]
         return f"{digest}.bin", tokens
 
