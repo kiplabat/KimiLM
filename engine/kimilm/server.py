@@ -120,7 +120,10 @@ def create_app(data_dir=None, resources_dir=None, token=None):
     @api.get("/api/settings")
     async def get_settings():
         a = A()
-        return {r["key"]: r["value"] for r in a.db.all("SELECT * FROM settings")}
+        from . import confine
+        # code_confinement (2.48.0, read only): the kernel's Landlock version, 0 where code cannot be confined
+        return {**{r["key"]: r["value"] for r in a.db.all("SELECT * FROM settings")},
+                "code_confinement": confine.available()}
 
     @api.put("/api/settings")
     async def put_settings(request: Request):
@@ -129,6 +132,8 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         for key, value in data.items():
             if key == "hf_token":
                 a.secrets.set("hf_token", value)
+                continue
+            if key == "code_confinement":          # read only: what this computer can do, not a setting
                 continue
             if key == "models_dir" and value:
                 Path(value).mkdir(parents=True, exist_ok=True)

@@ -71,6 +71,9 @@ DEFAULT_SETTINGS = {
     # computer); continue_replies: how many times a reply that reached its length limit is continued where it
     # stopped; skills_any_time: every agent that has tools can load a skill, whatever its kit
     "size_steps": True, "light_steps_think": False, "continue_replies": 3, "skills_any_time": True,
+    # 2.48.0: confine_code: code that agents run (run_python, run_command) can read and change only the chat's
+    # folders, where the kernel can enforce it (Linux with Landlock; confine.py). Elsewhere it has no effect.
+    "confine_code": True,
     "writing_budget_seconds": 180,
     # 2.8.0: learned_model_choice: a step whose model nobody fixed runs on the model that did such steps best here
     "learned_model_choice": True, "runs_kept": 300,

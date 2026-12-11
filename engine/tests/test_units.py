@@ -1642,3 +1642,178 @@ def test_skills_have_a_short_list_for_agents_that_were_not_given_the_skills_grou
     s = object.__new__(Skills)
     s.enabled = lambda: [{"name": "checking-results", "description": "How to check a result " + "carefully " * 40}]
     assert len(s.index()) > 240 and len(s.index(width=90)) < 120 and s.index(width=90).endswith("…")
+
+
+# ---------------------------------------------------------------------------------------------- 2.48.0
+def code_context(tmp_path, settings=None, turn=None):
+    """A tool context with one folder (its workspace), as run_python and run_command get it."""
+    import types
+    from kimilm.procs import Procs
+    from kimilm.tools import ToolContext
+
+    class DB:
+        def setting(self, key, default=None):
+            return (settings or {}).get(key, default)
+
+    class App:
+        db = DB()
+        paths = types.SimpleNamespace(data=tmp_path / "appdata", resources=None)
+        log = print
+    (tmp_path / "appdata").mkdir(exist_ok=True)
+    (tmp_path / "chat").mkdir(exist_ok=True)
+    App.procs = Procs(App)
+    return ToolContext(app=App(), chat={"id": "c1"}, project=None, workspace=tmp_path / "chat",
+                       folders=[str(tmp_path / "chat")], readonly=[], emit=lambda *a, **k: None, approve=None,
+                       turn=turn)
+
+
+def can_confine():
+    from kimilm import confine
+    return bool(confine.available())
+
+
+needs_landlock = pytest.mark.skipif(not can_confine(), reason="confining code needs Linux with Landlock")
+
+
+@pytest.fixture
+def outside():
+    """A folder in the home folder that no chat was given, with a file in it (the tests' own; taken away after)."""
+    folder = Path.home() / f".kimilm-confine-test-{os.getpid()}"
+    folder.mkdir(exist_ok=True)
+    secret = folder / "secret.txt"
+    secret.write_text("private", encoding="utf-8")
+    yield folder
+    for name in ("secret.txt", "new.txt", "moved.txt"):
+        if (folder / name).exists():
+            (folder / name).unlink()
+    folder.rmdir()
+
+
+@needs_landlock
+def test_code_is_confined_to_the_chats_folders(tmp_path, outside):
+    """Python an agent runs, and whatever that starts, reads and changes the chat's folders and nothing else."""
+    from kimilm.tools import python_exec
+    ctx = code_context(tmp_path)
+    code = f"""
+import os, subprocess
+open("inside.txt", "w").write("fine")
+print("inside:", open("inside.txt").read())
+for what, do in (("read", lambda: open(r"{outside / 'secret.txt'}").read()),
+                 ("write", lambda: open(r"{outside / 'new.txt'}", "w").write("x")),
+                 ("rename", lambda: os.rename(r"{outside / 'secret.txt'}", r"{outside / 'moved.txt'}")),
+                 ("list", lambda: os.listdir(os.path.expanduser(r"{Path.home()}")))):
+    try:
+        do()
+        print(what, "LEAKED")
+    except PermissionError:
+        print(what, "refused")
+child = subprocess.run(["cat", r"{outside / 'secret.txt'}"], capture_output=True, text=True)
+print("child:", child.returncode, "private" in child.stdout)
+print("home:", os.path.expanduser("~"))
+import pandas
+print("pandas", bool(pandas.__version__))
+"""
+    out = asyncio.run(python_exec.run_python(ctx, code, description="check the fence"))
+    assert out.startswith("exit code 0"), out
+    assert "inside: fine" in out and "LEAKED" not in out and out.count("refused") == 4, out
+    assert "child: 1 False" in out                                   # what the code starts is confined with it
+    assert f"home: {tmp_path / 'chat' / '.home'}" in out and "pandas True" in out
+    assert (outside / "secret.txt").read_text() == "private" and not (outside / "new.txt").exists()
+    # a refusal comes with where the code may work, so a model does not try the same again
+    out = asyncio.run(python_exec.run_python(ctx, f'open(r"{outside / "secret.txt"}").read()'))
+    assert out.startswith("FAILED") and "PermissionError" in out and "confined to this chat's folders" in out
+    # commands are confined the same way
+    out = asyncio.run(python_exec.run_command(ctx, f"cat {outside / 'secret.txt'}; echo x > {outside / 'new.txt'}"))
+    assert out.startswith("FAILED") and out.count("Permission denied") == 2 and "confined to this chat's folders" in out
+    assert not (outside / "new.txt").exists()
+    # the app's own data (its database, its stored keys) is not among the folders
+    (tmp_path / "appdata" / "keys.json").write_text("{}")
+    assert "Permission denied" in asyncio.run(python_exec.run_command(ctx, f"cat {tmp_path / 'appdata' / 'keys.json'}")) \
+        or str(tmp_path).startswith(("/tmp", "/var/tmp"))             # (a test folder under /tmp is shared ground)
+    # switched off: as before 2.48.0
+    free = code_context(tmp_path, {"confine_code": False})
+    assert "private" in asyncio.run(python_exec.run_command(free, f"cat {outside / 'secret.txt'}"))
+
+
+@needs_landlock
+def test_the_fence_cannot_be_asked_to_run_something_unconfined(tmp_path):
+    import subprocess
+    from kimilm import confine
+    argv = confine.command(["echo", "hello"], rw=[tmp_path], ro=[sys.prefix, sys.base_prefix])
+    assert argv[:2] == [sys.executable, "-I"] and argv[-3:] == ["--", "echo", "hello"]
+    assert subprocess.run(argv, capture_output=True, text=True).stdout.strip() == "hello"
+    assert subprocess.run([sys.executable, "-I", confine.__file__, "--"], capture_output=True).returncode == 2
+    assert subprocess.run([sys.executable, "-I", confine.__file__, "--bad", "x", "--", "true"],
+                          capture_output=True).returncode == 2
+    missing = subprocess.run(confine.command(["no-such-program-here"], rw=[tmp_path]), capture_output=True, text=True)
+    assert missing.returncode == 127 and "could not start" in missing.stderr
+    assert confine.handled(1) == (1 << 13) - 1 and confine.handled(3) & confine.TRUNCATE and not confine.handled(2) & confine.TRUNCATE
+
+
+def test_a_command_starts_where_the_last_one_ended_and_says_what_it_is_for(tmp_path):
+    if os.name == "nt":
+        pytest.skip("the working folder carries over on Linux and macOS")
+    from kimilm.tools import python_exec
+    ctx = code_context(tmp_path, {"confine_code": False})
+    out = asyncio.run(python_exec.run_command(ctx, "mkdir -p sub/deep && cd sub/deep && pwd"))
+    deep = (tmp_path / "chat" / "sub" / "deep").resolve()
+    assert out.startswith("exit code 0") and f"The working folder is now {deep}" in out
+    out = asyncio.run(python_exec.run_command(ctx, "pwd; echo here > mark.txt"))
+    assert f"in {deep}" in out and (deep / "mark.txt").exists()            # it started where the last one ended
+    # a folder named in the call wins, and becomes where the next command starts
+    out = asyncio.run(python_exec.run_command(ctx, "pwd", folder=str(tmp_path / "chat")))
+    assert out.startswith(f"exit code 0 in {(tmp_path / 'chat').resolve()}")
+    assert "sub" not in asyncio.run(python_exec.run_command(ctx, "pwd")).split("\n")[1]
+    # a command that walks out of the chat's folders is not followed: the next one starts inside again
+    asyncio.run(python_exec.run_command(ctx, "cd / && pwd"))
+    assert asyncio.run(python_exec.run_command(ctx, "pwd")).startswith(f"exit code 0 in {(tmp_path / 'chat').resolve()}")
+    # the exit code is the command's own, also when it fails or leaves early
+    assert asyncio.run(python_exec.run_command(ctx, "cd sub && false")).startswith("FAILED (exit code 1)")
+    assert asyncio.run(python_exec.run_command(ctx, "exit 3")).startswith("FAILED (exit code 3)")
+    # another chat has its own working folder
+    other = code_context(tmp_path, {"confine_code": False})
+    other.chat = {"id": "c2"}
+    assert asyncio.run(python_exec.run_command(other, "pwd")).startswith(f"exit code 0 in {(tmp_path / 'chat').resolve()}")
+    # what a run is for is shown to the user with the call
+    run, cmd = python_exec.TOOLS
+    assert run.describe_call({"code": "print(1)", "description": "Count the rows"}).startswith("Count the rows\nRun Python:")
+    assert cmd.describe_call({"command": "ls", "description": "List the folder"}).startswith("List the folder\nRun in")
+    assert "description" in run.parameters["properties"] and "description" in cmd.parameters["properties"]
+
+
+def test_output_too_long_to_return_is_kept_whole_in_a_file(tmp_path):
+    from types import SimpleNamespace as NS
+    from kimilm.tools import python_exec
+    kept = {}
+
+    def keep_result(text, path=None, tool=""):
+        kept["path"] = tmp_path / "chat" / f"{tool}.txt"
+        kept["path"].write_text(text, encoding="utf-8")
+        return kept["path"]
+    ctx = code_context(tmp_path, {"confine_code": False}, turn=NS(keep_result=keep_result))
+    if os.name == "nt":
+        pytest.skip("the command is written for a POSIX shell")
+    out = asyncio.run(python_exec.run_command(ctx, "for i in $(seq 0 3999); do echo line $i; done"))
+    assert out.startswith("exit code 0") and "line 0\n" in out and "line 3999" in out and len(out) < 10500
+    assert "the whole output (" in out and str(kept["path"]) in out
+    assert "line 2000\n" in kept["path"].read_text(encoding="utf-8")       # the middle is not lost
+    assert "trimmed" not in asyncio.run(python_exec.run_command(ctx, "echo short"))
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc is a Linux thing")
+def test_the_engines_token_cannot_be_read_from_proc():
+    """Any program of the user could read KIMILM_TOKEN from /proc/<engine>/environ; confined code would have walked
+    out of its folders with it. The engine blanks that copy when it starts and keeps its own."""
+    import subprocess
+    code = ("import os, sys\n"
+            "from kimilm import confine\n"
+            "before = open('/proc/self/environ', 'rb').read()\n"
+            "ok = confine.hide_env('KIMILM_TOKEN')\n"
+            "after = open('/proc/self/environ', 'rb').read()\n"
+            "seen = subprocess_out = __import__('subprocess').run(['cat', f'/proc/{os.getpid()}/environ'], capture_output=True).stdout\n"
+            "print(b's3cret-value' in before, ok, b's3cret-value' in after, b's3cret-value' in seen,\n"
+            "      os.environ['KIMILM_TOKEN'], b'NOT_KIMILM_TOKEN=keep-me' in after, len(before) == len(after),\n"
+            "      confine.hide_env('NO_SUCH_VARIABLE_HERE'))\n")
+    env = {**os.environ, "KIMILM_TOKEN": "s3cret-value", "NOT_KIMILM_TOKEN": "keep-me", "PYTHONPATH": str(ENGINE)}
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert out.stdout.split() == ["True", "True", "False", "False", "s3cret-value", "True", "True", "True"], out
