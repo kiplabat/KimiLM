@@ -5303,10 +5303,17 @@ def test_a_plan_of_one_step_is_not_answered_twice(engine):
     assert len(msg["meta"]["plan"]) == 1 and msg["meta"]["plan"][0]["state"] == "done"
     assert [s["title"] for s in msg["meta"]["steps"] if s["type"] == "plan_step"] == ["Say hello"]     # no "Final answer"
     assert msg["content"].strip() and msg["meta"]["stats"]["model_calls"] == 2        # the plan, and the step
-    # a plan of several steps still ends with the answer
+    # 2.50.0: in a plan of several steps the last step writes the answer; nothing is asked after it
     chat = c.post("/api/chats", json={"harness": "planner"}).json()
     msg = say(c, chat["id"], "tidy my notes")
+    assert [s["title"] for s in msg["meta"]["steps"] if s["type"] == "plan_step"] == ["Look at the folder", "Report"]
+    assert msg["content"].strip() == "The whole answer: both steps are done."
+    assert msg["meta"]["stats"]["model_calls"] == 3                       # the plan and two steps (it was four)
+    # a last step that wrote nothing is still asked for the answer
+    chat = c.post("/api/chats", json={"harness": "planner"}).json()
+    msg = say(c, chat["id"], "tidy my notes; the last step stays silent")
     assert [s["title"] for s in msg["meta"]["steps"] if s["type"] == "plan_step"][-1] == "Final answer"
+    assert msg["content"].strip()
 
 
 def test_agents_are_told_to_put_independent_calls_in_one_reply(engine):
@@ -5316,3 +5323,77 @@ def test_agents_are_told_to_put_independent_calls_in_one_reply(engine):
     assert "go in ONE reply" in prompt and "call_many" in prompt
     chat = c.post("/api/chats", json={"harness": "chat"}).json()            # a chat without tools is not told
     assert "go in ONE reply" not in say(c, chat["id"], "show system prompt")["content"]
+
+
+# ---------------------------------------------------------------------------------------------- 2.50.0
+def tools_named(msg):
+    names, _, left = msg["content"].partition(" || ")
+    return set(names.split()[1:]), left
+
+
+def test_a_chats_tool_list_is_fitted_to_what_it_asks(engine):
+    """A model reads its whole tool list before its first reply, and keeps it in its context. A chat on a local
+    model gets the core (files, web, code) and what its words call for; the rest is named, not loaded."""
+    c = engine["client"]
+    chat = c.post("/api/chats", json={"harness": "agent"}).json()
+    have, left = tools_named(say(c, chat["id"], "name your tools"))
+    assert {"read_file", "write_file", "web_search", "weather", "run_python", "install_program", "load_skill"} <= have
+    assert not have & {"remember", "create_schedule", "browser_open", "make_video", "delegate", "save_skill"}, have
+    assert left.startswith("Tools not loaded for this request:") and "memory" in left and "automation" in left
+    assert "do not work around it" in left
+    core = len(have)
+    # the words of the chat bring a group in, and it stays for the rest of the chat
+    have, left = tools_named(say(c, chat["id"], "remember that I like short answers, and name your tools"))
+    assert {"remember", "search_memory"} <= have and "create_schedule" not in have and "memory" not in left
+    have, _ = tools_named(say(c, chat["id"], "now every morning at 7am; name your tools"))
+    assert {"remember", "create_schedule"} <= have                   # memory stayed, automation came
+    have, _ = tools_named(say(c, chat["id"], "use the browser to open it, then name your tools"))
+    assert "browser_open" in have
+    # the planner harness the same way; switched off, a chat has everything its harness allows
+    chat = c.post("/api/chats", json={"harness": "planner"}).json()
+    msg = say(c, chat["id"], "a one-step plan: name your tools")
+    have, left = tools_named(msg)
+    assert "weather" in have and "remember" not in have and "create_schedule" not in have and "memory" in left
+    c.put("/api/settings", json={"fit_tools": False})
+    try:
+        chat = c.post("/api/chats", json={"harness": "agent"}).json()
+        have, left = tools_named(say(c, chat["id"], "name your tools"))
+        assert {"remember", "create_schedule", "browser_open"} <= have and left == "nothing left out"
+        assert len(have) > core + 10
+    finally:
+        c.put("/api/settings", json={"fit_tools": True})
+
+
+def test_the_plan_is_made_on_a_prompt_of_its_own(engine):
+    c = engine["client"]
+    chat = c.post("/api/chats", json={"harness": "planner"}).json()
+    msg = say(c, chat["id"], "plan prompt check")
+    assert msg["meta"]["plan"][0]["title"] == "lean prompt, tools named"
+    c.put("/api/settings", json={"lean_plan_prompt": False})
+    try:
+        chat = c.post("/api/chats", json={"harness": "planner"}).json()
+        assert say(c, chat["id"], "plan prompt check")["meta"]["plan"][0]["title"] == "whole prompt, tools not named"
+    finally:
+        c.put("/api/settings", json={"lean_plan_prompt": True})
+
+
+def test_a_reply_says_where_its_time_went(engine):
+    c = engine["client"]
+    chat = lookup_chat(c, engine, "time-account")
+    msg = say(c, chat["id"], "do three look-ups at once")
+    stats = msg["meta"]["stats"]
+    spent = stats["time"]
+    assert spent["reading"] > 0 and spent["writing"] > 0 and "tools" in spent, spent
+    assert set(spent) <= {"model", "instructions", "reading", "writing", "tools"}
+    assert sum(spent.values()) < stats["seconds"] + 30
+    assert stats["ran_on"].startswith(("CPU", "GPU")) and "threads" in stats["ran_on"]
+    # a harness whose instructions this model has not read yet: the reading is counted, with its size
+    saved = c.post("/api/harnesses", json={"spec": {
+        "name": "Time Account Harness", "type": "loop", "mode": "agent", "tools": ["files"],
+        "system_prompt": "Time account. " + "Answer in plain words. " * 120}})
+    assert saved.status_code == 200, saved.text
+    chat = c.post("/api/chats", json={"harness": saved.json()["id"]}).json()
+    stats = say(c, chat["id"], "say hello")["meta"]["stats"]
+    assert "instructions" in stats["time"] and stats["instructions_tokens"] > 700, stats
+    stats = say(c, chat["id"], "say hello again")["meta"]["stats"]
+    assert "instructions" not in stats["time"] and not stats.get("instructions_tokens")       # read once

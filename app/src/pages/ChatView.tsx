@@ -156,6 +156,9 @@ function TeamCards({ agents }: any) {
 
 const TASK_LABEL: any = { waiting: "waiting", paused: "paused", running: "working", review: "being checked", done: "accepted", failed: "failed", cancelled: "not run" };
 
+// 2.50.0: where a reply's time went, in the order it happens
+const TIME_PARTS: [string, string][] = [["model", "getting the model"], ["instructions", "reading its instructions"], ["reading", "reading"], ["writing", "writing"], ["tools", "tools"]];
+const fmtClock = (s: number) => { const t = Math.round(s); return t >= 60 ? `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")} min` : `${t} s`; };
 const fmtTokens = (n: number) => !n ? "0" : n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 const fmtDuration = (s: number) => s < 90 ? `${Math.max(1, Math.round(s))} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
 
@@ -381,10 +384,11 @@ function AssistantMessage({ msg, isLast, onRetry }: any) {
         {meta.model && <span title={meta.auto ? "Chosen by Auto" : undefined}>· {meta.online ? <Cloud size={11} /> : null} {meta.model_name || meta.model}{meta.auto ? " (Auto)" : ""}</span>}
         {stats.cost ? <span title={stats.cost_estimated ? "Estimated: this model's price is not known" : "Online model cost (estimate from tokens and price)"}>· {stats.cost_estimated ? "~" : ""}${stats.cost < 0.01 ? stats.cost.toFixed(4) : stats.cost.toFixed(2)}</span> : null}
         {stats.seconds ? <span>· {stats.seconds}s</span> : null}
-        {stats.tokens_per_second ? <span>· {stats.tokens_per_second} tok/s</span> : null}
+        {stats.tokens_per_second ? <span>· {stats.tokens_per_second} tok/s{stats.ran_on ? ` on ${stats.ran_on}` : ""}</span> : null}
         {stats.think_tokens ? <span title="Tokens the model spent thinking before it answered (Settings: thinking time per reply)">· thought {fmtTokens(stats.think_tokens)}</span> : null}
         {stats.at_once ? <span title="Look-ups that ran at the same time instead of one after another">· {stats.at_once} at once</span> : null}
         {stats.cached_tokens ? <span title={`${stats.cached_tokens.toLocaleString()} prompt tokens came from the model's cache; ${(stats.prompt_tokens || 0).toLocaleString()} were read`}>· {Math.round(100 * stats.cached_tokens / Math.max(1, stats.cached_tokens + (stats.prompt_tokens || 0)))}% from cache</span> : null}
+        {stats.time && (stats.seconds || 0) >= 30 ? <span title="Where this reply's time went. Instructions: the model read its instructions and tool list for the first time; they are saved, so the next reply with the same harness and model does not read them again.">· time: {TIME_PARTS.filter(([k]) => stats.time[k] >= 1).map(([k, label]) => `${label} ${fmtClock(stats.time[k])}${k === "instructions" && stats.instructions_tokens ? ` (${fmtTokens(stats.instructions_tokens)} tokens, once)` : ""}`).join(", ")}</span> : null}
         <button className="icon-btn" title="Copy" onClick={() => navigator.clipboard.writeText(msg.content || "")}><Copy size={13} /></button>
         <ReadAloud text={msg.content || ""} />
         {isLast && <button className="icon-btn" title="Retry" onClick={onRetry}><RotateCcw size={13} /></button>}

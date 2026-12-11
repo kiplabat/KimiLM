@@ -1979,3 +1979,67 @@ def test_the_weather_tool_answers_for_several_places_in_one_call():
     tool = next(t for t in web.TOOLS if t.name == "weather")
     assert tool.group == "web" and not tool.changes and tool.describe_call({"places": ["Nairobi", "Tokyo"]}) == "Weather in Nairobi, Tokyo"
     assert web.compass(0) == "N" and web.compass(100) == "E" and web.compass(359) == "N" and web.compass(225) == "SW"
+
+
+# ---------------------------------------------------------------------------------------------- 2.50.0
+def fitting_turn(text, groups=None, seen=False, **over):
+    from types import SimpleNamespace as NS
+    from kimilm.runner import Turn
+    turn = object.__new__(Turn)
+    turn.db = NS(setting=lambda k, d=None: over.get("settings", {}).get(k, d))
+    turn.harness = {"mode": "agent", **over.get("harness", {})}
+    turn.model_id = over.get("model", "local-9b")
+    turn.job = over.get("job", {"kind": "chat", "payload": {}})
+    turn.chat = {"id": "c1", **over.get("chat", {})}
+    turn.parent_chat = None
+    turn.limits = over.get("limits", {})
+    turn.app = NS(team_of_chat={})
+    turn.asked_text = lambda: (text, seen)
+    groups = set(groups or ["files", "web", "browser", "python", "memory", "skills", "automation", "vision", "images",
+                            "sound", "video", "agents"])
+    return turn, turn.fit_groups(set(groups)), groups
+
+
+def test_a_chat_gets_the_core_tools_and_what_its_words_call_for():
+    core = {"files", "web", "python"}
+    turn, kept, groups = fitting_turn("Run three parallel agents to lookup the weather in nairobi, tokyo, and new york")
+    assert kept == core | {"agents"} and "memory" in turn.left_out and "video" in turn.left_out
+    assert fitting_turn("what is the capital of France?")[1] == core
+    assert fitting_turn("remind me every morning to stretch")[1] == core | {"automation"}
+    assert fitting_turn("what did we discuss last time about the budget?")[1] == core | {"memory"}
+    assert fitting_turn("open the site in the browser and click the login button")[1] == core | {"browser"}
+    assert fitting_turn("make a podcast about this report")[1] == core | {"sound"}
+    assert fitting_turn("draw me a logo, then make a short video of it")[1] >= core | {"images", "video", "vision"}
+    assert fitting_turn("what is in this?", seen=True)[1] == core | {"vision"}          # something to look at
+    assert fitting_turn("use the memory tools")[1] == core | {"memory"}                 # a group asked for by name
+    # words of an earlier message keep their tools (the text is the whole chat's)
+    assert fitting_turn("remember that I like tables\nnow the weather in Paris")[1] == core | {"memory"}
+    # a harness without the group never gets it, whatever the words
+    assert fitting_turn("remember this", groups=["files", "web"])[1] == {"files", "web"}
+    # not fitted: switched off, a harness that opts out, an online model, a step of a run, unattended work
+    for over in ({"settings": {"fit_tools": False}}, {"harness": {"fit_tools": False}}, {"model": "cloud:openai:gpt"},
+                 {"model": "auto"}, {"limits": {"tools": ["files"]}}, {"chat": {"parent_chat_id": "c0"}},
+                 {"job": {"kind": "schedule", "payload": {}}}, {"chat": {"origin": "schedule"}},
+                 {"harness": {"mode": "mission"}}):
+        turn, kept, groups = fitting_turn("hello", **over)
+        assert kept == groups and turn.left_out == [], over
+
+
+def test_the_time_account_adds_up():
+    from types import SimpleNamespace as NS
+    from kimilm.runner import Turn
+    turn = object.__new__(Turn)
+    turn.stats = {"model_calls": 0, "prompt_tokens": 0, "output_tokens": 0, "seconds": 0, "cached_tokens": 0}
+    turn.server = NS(prep_seconds=0.0, prep_tokens=0)
+    turn._prep_seen, turn._prep_tokens_seen = 0.0, 0
+    turn._count({"timings": {"prompt_n": 40, "prompt_ms": 5000.0, "predicted_n": 20, "predicted_ms": 9000.0}})
+    assert turn.stats["time"] == {"reading": 5.0, "writing": 9.0}
+    turn.server.prep_seconds, turn.server.prep_tokens = 780.0, 6356          # the instructions were read first
+    turn._count({"timings": {"prompt_n": 10, "prompt_ms": 1250.0, "predicted_n": 10, "predicted_ms": 4500.0}})
+    assert turn.stats["time"] == {"reading": 6.2, "writing": 13.5, "instructions": 780.0}
+    assert turn.stats["instructions_tokens"] == 6356
+    turn._count({"timings": {"prompt_n": 10, "prompt_ms": 1000.0}})          # nothing new to read once
+    assert turn.stats["time"]["instructions"] == 780.0 and turn.stats["instructions_tokens"] == 6356
+    turn.spent("tools", 0)
+    turn.spent("tools", 2.34)
+    assert turn.stats["time"]["tools"] == 2.3 and "model" not in turn.stats["time"]

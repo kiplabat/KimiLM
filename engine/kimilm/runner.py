@@ -44,7 +44,7 @@ from .cloud import USAGE, CloudError
 from .db import new_id, now
 from .llm import LLMContextFull, LLMError, LLMTimeout, LLMUnreachable, estimate_tokens
 from .mcp import tool_key
-from .orchestrator import Orchestra, RunFit, looks_multistep, team_tools
+from .orchestrator import KIT_WORDS, Orchestra, RunFit, looks_multistep, team_tools
 from .procs import end_tree
 from .providers import is_cloud
 from .recovery import public as public_entry, signature
@@ -277,6 +277,27 @@ CODE_LOOKUPS = (" For many look-ups (more than about five, or one per row of a t
                 "program: `from kimilm import call, call_many`; call_many([('web_search', {'query': q}) for q in "
                 "queries]) runs them together and returns the answers in order.")
 SKILL_READERS = ("load_skill", "read_skill_file")
+# 2.50.0: a chat's tool list is fitted to what the chat asks for (Turn.fit_groups). These groups are always there;
+# the others come when the words of the chat call for them. A model reads its whole tool list before the first
+# reply (about 8 tokens a second on a laptop: the Agent harness's full list was over ten minutes of reading), and it
+# holds the list in its context for the whole chat.
+CORE_GROUPS = ("files", "web", "python", "setup")
+CHAT_WORDS = {      # how a person asks in a chat, beside the words of a step's goal (orchestrator.KIT_WORDS)
+    "memory": r"forget|recall|last time|we (discussed|talked|agreed)|you (said|told)|i told you|\bnotes?\b|"
+              r"decision|decided|knowledge",
+    "sound": r"aloud|out loud|pronounce|listen|what is said|\.(wav|mp3|m4a|ogg|flac|opus)\b",
+    "video": r"\.(mp4|mov|mkv|webm)\b",
+    "vision": r"\.(png|jpe?g|gif|webp|bmp)\b|look at",
+    "agents": r"agents?\b|team\b|delegat|in parallel|helpers?\b|sub-?agents?",
+    "automation": r"automat|every (night|evening|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
+                  r"each (day|week|morning)|daily|weekly|at \d{1,2}(:\d\d)? ?(am|pm)",
+    "python": r"\d\s*[-+*/×÷^%]\s*\d|percent|how (many|much)|convert|table of|spreadsheet|\bpdf\b|\bdocx?\b|pptx?\b",
+}
+PLAN_SYSTEM = ("You plan work that you will then carry out yourself in this chat, one step at a time. For the steps "
+               "you will have these tools: {names}. One tool call can cover several things of the same kind (weather "
+               "takes several places), and several calls can go in one reply.")
+LAST_STEP = ("It is the last step. When it is done, reply with the final answer to my whole request: the results of "
+             "every step (the facts and numbers themselves), files created, and anything left open.")
 # look-ups: they change nothing and keep nothing between calls, so several may run at once and code may call them
 LOOKUPS = ("web_search", "web_fetch", "weather", "read_file", "list_files", "search_files")
 CONTINUE_RULE = ("(From the app) Your reply was cut off at its length limit. Continue exactly where it stopped, with "
@@ -462,6 +483,7 @@ class Turn:
             elif not is_cloud(self.model_id) and self.model_id:
                 overrides = self.chat_overrides()
             self._lease = self.app.runtime.lease(self.model_id, on_wait=self.status, overrides=overrides)
+            waited = time.monotonic()
             try:
                 self.server = await self._lease.__aenter__()
             except RuntimeError_ as exc:
@@ -471,6 +493,15 @@ class Turn:
                 if is_cloud(self.model_id):
                     raise TurnStopped(str(exc))
                 raise
+            # 2.50.0: where the time of a reply goes (shown under it): getting the model, reading the instructions
+            # for the first time, reading, writing, tools
+            self.spent("model", time.monotonic() - waited)
+            self._prep_seen = float(getattr(self.server, "prep_seconds", 0) or 0)
+            self._prep_tokens_seen = int(getattr(self.server, "prep_tokens", 0) or 0)
+            plan = getattr(self.server, "plan", None)
+            if isinstance(plan, dict) and plan.get("compute"):          # where it ran: said with the speed
+                self.stats["ran_on"] = ("GPU" if plan["compute"] == "gpu" else "CPU") + (
+                    f", {plan['threads']} threads" if plan.get("threads") else "")
             if self.ctx is not None:
                 self.ctx.model_id = self.model_id
             self.record_effective()
@@ -687,17 +718,69 @@ class Turn:
         # the video tools are always there: a video from pictures, narration and music needs no video model
         if self.chat.get("parent_chat_id"):   # agents in a team do not start their own teams
             groups.discard("agents")
+        groups = self.fit_groups(groups)
         if self.db.setting("install_programs", True):     # 2.29.0: every agent can install what it lacks
             groups |= set(ALWAYS)
         else:
             groups -= set(ALWAYS)
         return groups
 
+    def left_out_count(self):
+        """How many tools the fitting left out (the same tools build_tools would have listed)."""
+        left = set(getattr(self, "left_out", None) or [])
+        if not left:
+            return 0
+        extra = [t for t in builtin_tools() if t.group in left]
+        if "sound" in left:
+            hidden = self.app.sound.hidden_tools()
+            extra = [t for t in extra if t.name not in hidden]
+        if "video" in left and not self.app.video.can()["clip"]:
+            extra = [t for t in extra if t.name != "generate_video_clip"]
+        if getattr(self, "skills_added", False):
+            extra = [t for t in extra if t.name not in SKILL_READERS]       # these two are in the list already
+        return len(extra) + ("agents" in left)
+
+    def asked_text(self):
+        """What the user wrote in this chat (every message, so a tool that was needed once stays), and whether
+        anything to look at was attached."""
+        rows = self.db.all("SELECT * FROM messages WHERE chat_id=? AND role='user' ORDER BY created, rowid",
+                           (self.chat["id"],))
+        seen = any(media.kind_of(a.get("path", "")) for r in rows for a in ((r.get("meta") or {}).get("attachments") or []))
+        return "\n".join(str(r.get("content") or "") for r in rows), seen
+
+    def fit_groups(self, groups):
+        """The tool groups this chat needs (2.50.0, setting `fit_tools`): the core (CORE_GROUPS) and every other
+        group of the harness that the words of the chat call for. What is left out is named with the request
+        (request_context), so the model can say what it lacks and the user can ask for it by name.
+
+        Only for a chat a person talks to, on a local model: a step of a run has the kit its planner chose
+        (limits.tools), an online model reads a long list in a second, work nobody watches has nobody to ask for
+        a missing tool, and a harness can opt out (`fit_tools`: false)."""
+        self.left_out = []
+        if not self.db.setting("fit_tools", True) or self.harness.get("fit_tools") is False \
+                or not self.model_id or self.model_id == "auto" or is_cloud(self.model_id) or self.unattended \
+                or self.chat.get("parent_chat_id") or self.limits.get("tools") \
+                or self.harness.get("mode", "agent") not in ("agent", "planner") \
+                or self.app.team_of_chat.get(self.chat["id"]):
+            return groups
+        text, seen = self.asked_text()
+        text = text + "\n" + str((self.job.get("payload") or {}).get("text") or "")
+        keep = set()
+        for g in groups:
+            words = "|".join(w for w in (KIT_WORDS.get(g), CHAT_WORDS.get(g), re.escape(g)) if w)
+            if g in CORE_GROUPS or re.search(words, text, re.I) or (g == "vision" and seen) \
+                    or (g == "memory" and self.chat.get("project_id")):      # a project's notes and files
+                keep.add(g)
+        self.left_out = sorted(g for g in groups if g not in keep and g not in ALWAYS)
+        return keep
+
     async def build_tools(self):
         if self.harness.get("mode") == "chat":
             return []
         groups = self.tool_groups()
         tools = [t for t in builtin_tools() if t.group in groups]
+        if getattr(self, "left_out", None):       # a fitted list: the core first, so that fitted lists start the same
+            tools.sort(key=lambda t: t.group not in CORE_GROUPS)
         # 2.47.0: an agent can call a skill at any time. Reading a skill changes nothing, so the two tools that
         # load one come with every agent that has tools at all, whatever its harness's groups or the kit its step
         # was given (saving skills stays with the "skills" group). The prompt then lists the skills by name.
@@ -744,7 +827,8 @@ class Turn:
         limit = int(self.harness.get("max_native_tools") or self.db.setting("max_native_tools", 28))
         if is_cloud(self.model_id):       # the limit protects small local models; online ones take long tool lists
             limit = max(limit, 128)
-        if len(tools) + len(connector_tools) > limit and connector_tools:
+        # a fitted list does not move a service's tools into the model's list: counted as if nothing were left out
+        if len(tools) + self.left_out_count() + len(connector_tools) > limit and connector_tools:
             tools += self._connector_meta_tools(connector_ids, connector_tools)
             self.connector_index = connector_tools
         else:
@@ -1267,6 +1351,11 @@ class Turn:
             parts.append("Folders you may use: " + ", ".join(dict.fromkeys(folders + [str(self.workspace)])) +
                          f"\nRelative paths start in {folders[0] if folders else self.workspace}. "
                          f"Files you create without a folder go to {self.workspace}.")
+        if self.tool_map and getattr(self, "left_out", None):
+            parts.append("Tools not loaded for this request: " + ", ".join(
+                f"{g} ({GROUPS[g].split(':')[0].split('(')[0].strip().lower()})" for g in self.left_out if g in GROUPS)
+                + ". If the request cannot be done without one of them, say which in your answer; do not work "
+                  "around it.")
         if self.chat.get("summary"):
             parts.append("Summary of the earlier conversation:\n" + self.chat["summary"])
         if recall.get("memory"):
@@ -1553,8 +1642,23 @@ class Turn:
                       + "). Raise 'Reply length' in this chat's limits for longer answers.")
         return whole, calls
 
+    def spent(self, what, seconds):
+        """Add to the account of where this reply's time went (stats.time: seconds per kind of work)."""
+        if seconds and seconds > 0:
+            t = self.stats.setdefault("time", {})
+            t[what] = round(float(t.get(what) or 0) + float(seconds), 1)
+
     def _count(self, end):
         timings = (end or {}).get("timings") or {}
+        self.spent("reading", float(timings.get("prompt_ms") or 0) / 1000)
+        self.spent("writing", float(timings.get("predicted_ms") or 0) / 1000)
+        prep = float(getattr(self.server, "prep_seconds", 0) or 0)
+        if prep > float(getattr(self, "_prep_seen", prep)):
+            self.spent("instructions", prep - self._prep_seen)       # read once and saved (LLM.prepare)
+            tokens = int(getattr(self.server, "prep_tokens", 0) or 0)
+            self.stats["instructions_tokens"] = int(self.stats.get("instructions_tokens") or 0) + max(
+                0, tokens - int(getattr(self, "_prep_tokens_seen", 0)))
+        self._prep_seen, self._prep_tokens_seen = prep, int(getattr(self.server, "prep_tokens", 0) or 0)
         if timings.get("online"):
             self.stats["cost"] = round(float(self.stats.get("cost") or 0) + float(timings.get("cost") or 0), 6)
             if timings.get("cost_estimated"):
@@ -2038,7 +2142,9 @@ class Turn:
                 # slowest one's, not the sum, and the model reads all the answers in its next reply
                 self.status(f"Running {len(calls)} look-ups at the same time…")
                 self.ctx.notes.setdefault("searches", [])
+                began = time.monotonic()
                 results = await asyncio.gather(*(self.run_tool(c, self.own_ctx()) for c in calls))
+                self.spent("tools", time.monotonic() - began)
                 self.stats["at_once"] = int(self.stats.get("at_once") or 0) + len(calls)
                 for call, result in zip(calls, results):
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
@@ -2047,7 +2153,9 @@ class Turn:
                 if self.flagged:                  # the calls after a stop are not made
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": "Not run: you stopped."})
                     continue
+                began = time.monotonic()
                 result = await self.run_tool(call)
+                self.spent("tools", time.monotonic() - began)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
             nudge = self.guard.nudge()
             if nudge:
@@ -2109,14 +2217,25 @@ class Turn:
         schema = {"type": "object", "required": ["steps"], "properties": {
             "steps": {"type": "array", "minItems": 1, "maxItems": n, "items": PLAN_SCHEMA_STEP}}}
         self.status("Making a plan…")
+        # 2.50.0: the plan is made on a prompt of its own, a few lines that name the tools. Before, the plan call
+        # carried the whole system prompt without the tool list: about 1,500 tokens that no other call shares
+        # (the tool list follows the system prompt, so the steps' calls start differently), read and saved on
+        # their own, and the plan was made without knowing the tools.
+        asking = messages
+        if messages and messages[0].get("role") == "system" and self.db.setting("lean_plan_prompt", True):
+            own = (self.harness.get("system_prompt") or "").strip()
+            asking = [{"role": "system", "content": PLAN_SYSTEM.format(
+                names=", ".join(t.name for t in tools or []) or "none") + ("\n\n" + own if own else "")}] + messages[1:]
         try:
             plan = (await self.complete(
-                messages + [{"role": "user", "content": f"Before doing anything, break this request into at most {n} "
+                asking + [{"role": "user", "content": f"Before doing anything, break this request into at most {n} "
                                                          "concrete steps (fewer is better; one step is fine). A "
                                                          "step is work that needs tools. Do not make steps for "
                                                          "choosing a tool, combining results or presenting them: "
                                                          "the final answer does that. Things to look up that do "
-                                                         "not depend on each other are ONE step. JSON only."}],
+                                                         "not depend on each other are ONE step, also when I ask "
+                                                         "for several agents or for things in parallel: you work "
+                                                         "alone here. JSON only."}],
                 schema=schema, max_tokens=600))["json"]["steps"]
         except LLMError:
             plan = [{"title": "Do the task", "detail": ""}]
@@ -2124,6 +2243,7 @@ class Turn:
         self.emit("plan", steps=self.plan)
         total = int(self.limits.get("max_steps") or self.harness.get("max_steps") or 12)
         per_step = max(2, total // max(1, len(plan)))
+        answered = False
         messages.append({"role": "assistant", "content": "Plan:\n" + "\n".join(
             f"{i}. {s['title']}" for i, s in enumerate(self.plan, 1))})
         for i, s in enumerate(self.plan, 1):
@@ -2135,17 +2255,24 @@ class Turn:
             s["state"] = "doing"
             self.emit("plan", steps=self.plan, current=i - 1)
             self.steps.append({"type": "plan_step", "index": i, "title": s["title"]})
+            # 2.50.0: the last step writes the answer. A separate "Give me the final answer" call after it was one
+            # more reply (minutes on a slow computer) that wrote again what the steps had just said, and it was
+            # sent without the tool list, so the model read the whole conversation once more.
+            answers = i == len(self.plan) and not any(p["state"] == "skipped" for p in self.plan)
+            if answers and len(self.plan) > 1:
+                self.text = []                    # the reply is what this step writes
             messages.append({"role": "user", "content": f"Now do step {i}: {s['title']}. {s['detail']}\n" + (
                 "It is the whole plan: when it is done, reply with the answer to my request (the results "
                 "themselves, files created, anything left open)." if len(self.plan) == 1 else
-                "When this step is done, reply with a short result.")})
+                LAST_STEP if answers else "When this step is done, reply with a short result.")})
             await self.agent_loop(messages, tools, per_step)
             messages.append({"role": "assistant", "content": "".join(self.text)[-1500:] or "(done)"})
             s["state"] = "done"
+            answered = answers and not self.guard.stop_reason and bool("".join(self.text).strip())
         self.emit("plan", steps=self.plan, current=len(self.plan))
         stopped = self.guard.stop_reason
         last = "".join(self.text).strip()
-        if last and ((stopped and getattr(self, "wrote_up", False)) or len(self.plan) == 1):
+        if last and ((stopped and getattr(self, "wrote_up", False)) or len(self.plan) == 1 or answered):
             # 2.49.0: no second answer. Work that was stopped has just been written up (what was done, what was
             # found, what is missing), and a plan of one step ends with its result: asking for "the final answer"
             # after either made the model write the same thing again, a whole reply of its time.
