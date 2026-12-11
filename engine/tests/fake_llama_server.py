@@ -55,7 +55,13 @@ Python program that reads the same files with kimilm.call_many.
 Cold start (2.50.0). "name your tools" answers with the names of the tools the request carried and the line of the
 request that says which were left out. "plan prompt check" makes a planner-mode plan whose step says which
 system prompt the plan call had. "the last step stays silent" writes nothing in a plan's last step, so that the
-app has to ask for the answer. A step told "It is the last step" answers "The whole answer: …"."""
+app has to ask for the answer. A step told "It is the last step" answers "The whole answer: …".
+
+Side by side (2.51.0). The server knows its number of reply slots (-np). "which reply slot" answers with the
+id_slot the request carried. A saved slot remembers the number of slots of the server that saved it and does
+not load into a server with another number, as measured on llama.cpp b12207. A model whose file name holds
+"slowload" takes three seconds to start. "take your time" answers after three seconds without holding up other
+requests."""
 import argparse
 import asyncio
 import json
@@ -82,6 +88,7 @@ p.add_argument("-tb")      # declared so "-tb 12" is not read as "-t b"
 p.add_argument("--spec-type", default="none")
 p.add_argument("--slot-save-path")
 p.add_argument("--cache-ram", default="8192")
+p.add_argument("-np", type=int, default=1)
 # The engine's random API key can start with "-" (about 1 start in 64); argparse would then read it as a flag
 # and exit, which looked like a rare random test failure. Pass it as --api-key=VALUE. llama-server is not affected.
 argv = sys.argv[1:]
@@ -100,6 +107,7 @@ if args.list_devices:
     import os
     print("Available devices:\n" + os.environ.get("FAKE_DEVICES", "  Vulkan0: Fake GPU (8192 MiB, 8000 MiB free)"))
     sys.exit(0)
+SLOTS = args.np
 app = FastAPI()
 
 
@@ -147,6 +155,8 @@ def decide(body):
     after_tool = msgs and msgs[-1]["role"] == "tool"
     text = text_of(last_user.get("content"))
     said = " ".join(text_of(m.get("content")) for m in msgs if m["role"] == "user")
+    if "which reply slot" in text and not after_tool:          # 2.51.0: the slot the app chose for this lease
+        return {"text": f"reply slot {body.get('id_slot')} of {SLOTS}"}
     if ("name your tools" in text or ("name your tools" in said and "Now do step" in text)) and not after_tool:
         left = next((ln for ln in said.splitlines() if ln.startswith("Tools not loaded")), "nothing left out")
         return {"text": "TOOLS " + " ".join(sorted(tools)) + " || " + left}
@@ -704,15 +714,20 @@ async def slots(slot: int, request: Request):
     if not args.slot_save_path:
         return JSONResponse({"error": {"message": "slot save path is not set"}}, 501)
     path = Path(args.slot_save_path) / Path(body.get("filename") or "x").name
+    if not 0 <= slot < args.np:
+        return JSONResponse({"error": {"message": "Invalid slot ID"}}, 400)
     if action == "save":
         if not CACHED:
             return JSONResponse({"error": {"message": "empty slot"}}, 400)
-        path.write_text(CACHED[0], encoding="utf-8")
+        path.write_text(f"slots={args.np}\n" + CACHED[0], encoding="utf-8")
         return {"id_slot": slot, "filename": path.name, "n_saved": len(CACHED[0]) // 4}
     if action == "restore":
         if not path.exists():
             return JSONResponse({"error": {"message": "no such file"}}, 404)
-        text = path.read_text(encoding="utf-8")
+        head, _, text = path.read_text(encoding="utf-8").partition("\n")
+        if head != f"slots={args.np}":           # b12207: a state does not move between servers with other slot counts
+            return JSONResponse({"error": {"message": "Unable to restore slot: No available space in KV cache or "
+                                                      "invalid slot save file"}}, 400)
         if CACHED:
             CACHED[0] = text
         else:
@@ -735,6 +750,8 @@ async def chat(request: Request):
         HUNG.write_text("hung once")
         time.sleep(40)                              # a stuck model: no bytes at all
     goal = step_goal(text_of(body["messages"][-1].get("content")), said)
+    if "take your time" in said:
+        await asyncio.sleep(3)                      # 2.51.0: a reply that takes a while, in any chat
     if "slowly" in goal:
         time.sleep(4)                               # a step that takes a while (tests stop a run in the middle)
     if "at length" in goal:
@@ -808,4 +825,6 @@ async def chat(request: Request):
     return StreamingResponse(gen(), media_type="text/event-stream")
 
 
+if "slowload" in str(args.m or ""):          # 2.51.0: a model that takes a while to load
+    time.sleep(3)
 uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")

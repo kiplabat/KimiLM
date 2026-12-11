@@ -109,8 +109,9 @@ export default function Schedules() {
       {list.map((s) => (
         <div key={s.id} className="card schedule-row">
           <div className="grow">
-            <div className="row gap-s"><h3>{s.name}</h3>{s.running && <Badge kind="accent">running</Badge>}{s.setup?.kind === "mission" && <Badge>long-running</Badge>}{s.auto_approve ? <Badge>auto-approve</Badge> : null}</div>
-            <div className="muted small">{s.when} · next {s.enabled ? fmtTime(s.next_run) : "—"}{s.last_run ? ` · last ${fmtTime(s.last_run)}` : ""} · {s.harness || "default harness"}{s.model ? ` · ${s.model}` : ""}</div>
+            <div className="row gap-s"><h3>{s.name}</h3>{s.running && <Badge kind="accent">running</Badge>}{s.late && <Badge>next run starts when this one ends</Badge>}{s.setup?.kind === "mission" && <Badge>long-running</Badge>}{s.auto_approve ? <Badge>auto-approve</Badge> : null}</div>
+            <div className="muted small">{s.when} · next {s.enabled ? fmtTime(s.next_run) : "—"}{s.last_run ? ` · last ${fmtTime(s.last_run)}` : ""} · {s.harness || "default harness"}{s.model ? ` · ${s.model}` : ""}{s.typical_seconds ? ` · a run takes about ${Math.max(1, Math.round(s.typical_seconds / 60))} min` : ""}</div>
+            {s.typical_seconds && s.interval_seconds && s.typical_seconds > s.interval_seconds ? <div className="small" style={{ color: "var(--warn, #d9a441)" }}>Its runs take about {Math.round(s.typical_seconds / 60)} min, longer than the {Math.round(s.interval_seconds / 60)} min between them: a run that is due while the one before is still going starts when that one ends, and the times in between are merged into it. A longer interval, a smaller model or a simpler harness brings it back on time.</div> : null}
             <div className="small clamp">{s.prompt}</div>
             {s.setup?.kind === "mission" && <div className="small muted">Team: {(s.setup.team || []).map((a: any) => a.name).join(", ")} · {limitsText(s.setup.limits)}</div>}
             {s.setup?.allow?.length > 0 && !s.auto_approve && <div className="small muted">Without asking: {s.setup.allow.join(", ")}</div>}

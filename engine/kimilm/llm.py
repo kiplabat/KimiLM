@@ -118,11 +118,12 @@ class LLM:
                 setattr(server, attr, value if not old else old * 0.6 + value * 0.4)
 
     # ------------------------------------------------------------------ prompt snapshots (snapshots.py)
-    async def _slot(self, server, action, name):
-        """Save or restore the server's reply slot (llama-server POST /slots/0?action=…). Returns the reply or None."""
+    async def _slot(self, server, action, name, slot=0):
+        """Save or restore a reply slot of the server (llama-server POST /slots/<n>?action=…). Returns the reply
+        or None."""
         try:
             async with httpx.AsyncClient(timeout=120, trust_env=False) as http:
-                r = await http.post(f"{server.base_url}/slots/0?action={action}", json={"filename": name},
+                r = await http.post(f"{server.base_url}/slots/{int(slot)}?action={action}", json={"filename": name},
                                     headers=server.headers)
             return r.json() if r.status_code == 200 else None
         except (httpx.HTTPError, ValueError):
@@ -134,14 +135,23 @@ class LLM:
         snap = getattr(self.runtime, "snapshots", None)
         if snap is None or not snap.usable(server):
             return
+        # 2.51.0: a model with several reply slots keeps snapshots too. The lease works on a slot of its own
+        # (Runtime.slot_for; the request carries id_slot), and the saved state is restored into that slot. A
+        # lease without a slot of its own (every slot taken) goes without, as every multi-slot model did before.
+        slot_for = getattr(self.runtime, "slot_for", None)
+        slot = slot_for(server) if slot_for else None
+        if int(server.plan.get("parallel") or 1) > 1 and slot is None:
+            return
+        slot = int(slot or 0)
         model = self.runtime.db.get("models", server.model_id) or {}
         name, tokens = snap.key(server, model, messages, tools)
-        if not name or name in server.warm:
+        if not name or (slot, name) in server.warm:
             return
-        server.warm.add(name)
+        server.warm = {w for w in server.warm if not (isinstance(w, tuple) and w[0] == slot)}   # the slot holds one
+        server.warm.add((slot, name))
         path = server.slot_dir / name
         if path.exists():
-            if server.served:
+            if slot in getattr(server, "served_slots", ()):
                 # A restore overwrites what the slot holds. One tiny unrelated request first makes llama-server
                 # move the slot's current prompt into its in-memory cache, so that prompt is not lost
                 # (checked on b12207: without this the other prompt was read again in full).
@@ -152,7 +162,7 @@ class LLM:
                         pass
                 except LLMError:
                     pass
-            out = await self._slot(server, "restore", name)
+            out = await self._slot(server, "restore", name, slot)
             if out and int(out.get("n_restored") or 0) > 0:
                 snap.touch(path)
                 snap.stats["restored"] += 1
@@ -177,7 +187,7 @@ class LLM:
             # 2.50.0: the reply that waited for this says so (Turn._count: "instructions" in its time account)
             server.prep_seconds = float(getattr(server, "prep_seconds", 0) or 0) + time.monotonic() - began
             server.prep_tokens = int(getattr(server, "prep_tokens", 0) or 0) + int(tokens)
-        out = await self._slot(server, "save", name)
+        out = await self._slot(server, "save", name, slot)
         if out and int(out.get("n_saved") or 0) > 0:
             snap.stats["saved"] += 1
             server.snapshot = {"tokens": int(out["n_saved"]), "restored": False}
@@ -194,10 +204,16 @@ class LLM:
         call = tele.call_started(server) if tele else None
         t0 = time.monotonic()
         ended = failed = False
+        slot_for = getattr(self.runtime, "slot_for", None)
+        slot = slot_for(server) if slot_for else None
+        if slot is not None and "id_slot" not in body:
+            body = {**body, "id_slot": int(slot)}           # this lease's own reply slot (2.51.0)
         try:
             async for kind, value in self._stream(server, body):
                 if kind == "end":
                     ended = True
+                    if hasattr(server, "served_slots"):
+                        server.served_slots.add(int(slot or 0))  # the slot holds a prompt worth keeping
                     if meter:
                         meter.record_local(server, value.get("timings"), time.monotonic() - t0, purpose=purpose)
                 elif call is not None:

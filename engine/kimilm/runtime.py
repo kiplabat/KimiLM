@@ -10,8 +10,23 @@ Models never leave this computer: servers listen on 127.0.0.1 only and need a ra
 Memory comes first (2.5.0). A run of agents sizes the context it loads a model with to what its steps need
 (Runtime.fit) instead of the largest context for every reply slot, releases a model the moment no remaining step
 uses it (Runtime.release), and can stop a model server that no longer answers so the next call loads a fresh
-one (Runtime.restart)."""
+one (Runtime.restart).
+
+Side by side (2.51.0). Reported on 11 December: a scheduled long task waited ("Waiting for memory: … is busy") for
+the whole run of another schedule on the same model, although 20 GB were free. A second run could only use a
+loaded model whose settings were exactly its own, and a busy model cannot be restarted. Now:
+- a loaded model serves any request it is large enough for (Server.serves: at least the context and the reply
+  slots asked for), so a run sized to its need no longer waits for, or reloads, a model that already holds it;
+- a model is loaded with a spare reply slot when memory allows (setting `spare_slots`, 1), so a second run
+  starts on it at once: the weights are loaded once and one thread pool serves both, which measured on
+  llama.cpp b12207 as the same total tokens a second as one reply alone (two model servers that each take every
+  core gave less than half);
+- each lease works on a reply slot of its own (Server.hold, SLOT; the request carries `id_slot`), so two runs do
+  not push each other's conversation out of the model's memory;
+- a model loads, and models unload, outside the lock that guards the table of loaded models (Runtime.lease,
+  _end): a load no longer makes every other request wait, and several models unload at the same time."""
 import asyncio
+import contextlib
 import contextvars
 import json
 import os
@@ -59,6 +74,8 @@ class RuntimeError_(RuntimeError):
 
 
 ACTIVE = contextvars.ContextVar("kimilm_active_server", default=None)
+# the reply slot of the lease held in this context: (server, index), or None when it has no slot of its own
+SLOT = contextvars.ContextVar("kimilm_reply_slot", default=None)
 
 
 class Server:
@@ -81,6 +98,8 @@ class Server:
         self.served = False         # it has answered a request: its slot holds a prompt worth keeping
         self.no_snapshots = False
         self.snapshot = None        # the last snapshot used: {"tokens": n, "restored": bool}
+        self.slots = {}             # asyncio task -> the reply slot its lease works on (2.51.0)
+        self.served_slots = set()   # reply slots that have answered a request (their prompt is worth keeping)
 
     @property
     def users(self):
@@ -88,11 +107,21 @@ class Server:
         counts, so a model is never "in use" by work that is gone."""
         for task in [t for t in self.holders if t is not None and t.done()]:
             self.holders.pop(task, None)
+            self.slots.pop(task, None)
         return sum(self.holders.values())
 
     def hold(self):
+        """Count a lease for the current task and give it a reply slot of its own when one is free (2.51.0): its
+        conversation stays in that slot, so another run's replies do not push it out. With every slot taken the
+        lease has none and llama-server chooses, as before."""
         task = asyncio.current_task()
+        self.users                                   # forget leases whose tasks are gone
         self.holders[task] = self.holders.get(task, 0) + 1
+        if task not in self.slots:
+            taken = set(self.slots.values())
+            free = next((i for i in range(int(self.plan.get("parallel") or 1)) if i not in taken), None)
+            if free is not None:
+                self.slots[task] = free
         return task
 
     def let_go(self, task):
@@ -101,6 +130,11 @@ class Server:
             self.holders[task] = n
         else:
             self.holders.pop(task, None)
+            self.slots.pop(task, None)
+
+    def free_slots(self):
+        self.users
+        return int(self.plan.get("parallel") or 1) - len(set(self.slots.values()))
 
     def holder_tasks(self):
         return [t for t in self.holders if t is not None and not t.done()]
@@ -124,6 +158,13 @@ class Server:
 
     def matches(self, plan):
         return all(self.plan.get(k) == plan.get(k) for k in PLAN_KEYS)
+
+    def serves(self, plan):
+        """Loaded the way this request needs, or larger: the same settings, with at least the context and the
+        reply slots it asks for (2.51.0). A larger context or a spare slot is no reason to reload a model."""
+        return all(self.plan.get(k) == plan.get(k) for k in PLAN_KEYS if k not in ("ctx", "parallel")) \
+            and int(self.plan.get("ctx") or 0) >= int(plan.get("ctx") or 0) \
+            and int(self.plan.get("parallel") or 1) >= int(plan.get("parallel") or 1)
 
 
 # a loaded model restarts when any of these change
@@ -156,6 +197,8 @@ class Runtime:
         self.api_key = secrets.token_urlsafe(24)
         self.servers = {}            # model_id -> Server
         self.cond = asyncio.Condition()
+        self.loading = {}            # model_id -> the plan it is being loaded with (2.51.0: loads run outside the lock)
+        self.reserved = 0            # bytes promised to models that are loading
         self.last_used = time.monotonic()
         self.status = {"state": "idle"}
         self.last_server = None
@@ -419,10 +462,14 @@ class Runtime:
 
     # ------------------------------------------------------------------ process
     def _command(self, model, plan, port):
-        # -c is shared by all parallel slots, so each simultaneous reply still gets the full context
+        # -c is shared by all parallel slots, so each simultaneous reply still gets the full context.
+        # --no-kv-unified (2.51.0): every slot keeps a context of its own. With one shared pool and the in-memory
+        # prompt cache on, b12207 read both conversations again in full at every reply (measured: 1,851 and 2,051
+        # tokens each time, against 19 with separate contexts).
         cmd = [plan["exe"], "-m", model["path"], "--host", "127.0.0.1", "--port", str(port),
                "--api-key", self.api_key, "-c", str(plan["ctx"] * plan["parallel"]), "-t", str(plan["threads"]),
-               "-np", str(plan["parallel"]), "--jinja", "--reasoning-format", "deepseek", "--no-webui",
+               "-np", str(plan["parallel"]), "--no-kv-unified", "--jinja", "--reasoning-format", "deepseek",
+               "--no-webui",
                "--alias", model["id"], "--cache-reuse", "256",
                # the in-memory prompt cache has a stated size (llama.cpp's default allows 8 GB)
                "--cache-ram", str(int(plan.get("cache_ram") or 0))]
@@ -534,6 +581,7 @@ class Runtime:
         server.port = free_port()
         server.need_bytes = self._need_bytes(model, plan)
         cmd = self._command(model, plan, server.port)
+        started = None
         self.status = {"state": "loading", "model_id": model["id"], "backend": plan["backend"], "since": time.time()}
         self._publish()
         log = self.log_path.open("ab")
@@ -553,23 +601,33 @@ class Runtime:
         from .hardware import keep_fast
         server.full_speed = keep_fast(server.proc.pid)     # Windows: no power throttling for the model server
         deadline = time.monotonic() + 600
-        async with httpx.AsyncClient(timeout=5, trust_env=False) as http:
-            while time.monotonic() < deadline:
-                if server.proc.poll() is not None:
-                    tail = self.log_tail(20)
-                    self.status = {"state": "failed", "model_id": model["id"], "error": self.friendly_error(tail)}
-                    self._publish()
-                    raise RuntimeError_(self.status["error"])
-                try:
-                    r = await http.get(f"{server.base_url}/health")
-                    if r.status_code == 200:
-                        break
-                except httpx.HTTPError:
-                    pass
-                await asyncio.sleep(0.5)
-            else:
-                await self._stop_server(server)
-                raise RuntimeError_("The model took more than 10 minutes to load")
+        started = server.proc
+        try:
+            async with httpx.AsyncClient(timeout=5, trust_env=False) as http:
+                while time.monotonic() < deadline:
+                    if server.proc.poll() is not None:
+                        tail = self.log_tail(20)
+                        self.status = {"state": "failed", "model_id": model["id"], "error": self.friendly_error(tail)}
+                        self._publish()
+                        raise RuntimeError_(self.status["error"])
+                    try:
+                        r = await http.get(f"{server.base_url}/health")
+                        if r.status_code == 200:
+                            break
+                    except httpx.HTTPError:
+                        pass
+                    await asyncio.sleep(0.5)
+                else:
+                    await self._stop_server(server)
+                    raise RuntimeError_("The model took more than 10 minutes to load")
+        except asyncio.CancelledError:
+            # 2.51.0: the task that asked for this model was stopped while it loaded. The process is not in the
+            # table of loaded models yet, so nothing else would ever stop it.
+            if started.poll() is None:
+                started.terminate()
+            self.status = {"state": "idle"} if not self.servers else {"state": "ready", **self._summary()}
+            self._publish()
+            raise
         server.loaded_at = time.time()
         server.slot_dir = Path(plan["slot_dir"]) if plan.get("slot_dir") else None
         bench = model.get("bench") or {}          # speeds from the model's benchmark until this server is measured
@@ -638,27 +696,50 @@ class Runtime:
             return ""
 
     async def _stop_server(self, server):
+        await self._end(self._drop(server))
+
+    def _drop(self, server):
+        """Take a model out of the table of loaded models, at once and without waiting: nothing can lease it
+        any more. Returns its process for _end, which waits for it to be gone (outside the lock)."""
         proc, server.proc = server.proc, None
-        if proc and proc.poll() is None:
-            proc.terminate()
-            try:
-                await asyncio.to_thread(proc.wait, 15)
-            except subprocess.TimeoutExpired:
-                proc.kill()
         if self.servers.get(server.model_id) is server:
             del self.servers[server.model_id]
         if self.last_server is server:
             self.last_server = None
         self.status = {"state": "idle"} if not self.servers else {"state": "ready", **self._summary()}
         self.bus.publish("model_status", **self.status, unloaded=server.model_id, loaded=self.loaded())
+        return proc
+
+    @staticmethod
+    async def _end(proc):
+        """Stop a model server's process and wait until its memory is given back."""
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                await asyncio.to_thread(proc.wait, 15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    async def _end_all(self, procs):
+        """Several models unload at the same time (2.51.0): the wait is the slowest one, not the sum."""
+        procs = [p for p in procs if p is not None]
+        if procs:
+            await asyncio.gather(*(self._end(p) for p in procs), return_exceptions=True)
+
+    def _wake(self):
+        """Tell everything waiting for a model that the table changed (callable without holding the lock)."""
+        async def notify():
+            async with self.cond:
+                self.cond.notify_all()
+        with contextlib.suppress(RuntimeError):          # no running loop: nothing is waiting
+            asyncio.get_running_loop().create_task(notify())
 
     def _summary(self):
         s = self.last_server or next(iter(self.servers.values()))
         return {"model_id": s.model_id, "backend": s.plan["backend"], "compute": s.plan["compute"], "ctx": s.plan["ctx"]}
 
     async def _stop(self):
-        for server in list(self.servers.values()):
-            await self._stop_server(server)
+        await self._end_all([self._drop(server) for server in list(self.servers.values())])
 
     # ------------------------------------------------------------------ leasing
     def _max_loaded(self):
@@ -666,15 +747,48 @@ class Runtime:
 
     async def _make_room(self, need):
         """Unload idle models (least recently used first) until the new one fits. True when it fits now."""
+        fits, victims = self._room(need)
+        await self._end_all([self._drop(v) for v in victims])
+        return fits and (not self.servers or need <= self._free_now() * 0.9)
+
+    def _free_now(self):
+        """Memory free for a new model: what the computer has available, less what loading models were promised."""
+        return max(0, self._free_bytes() - int(self.reserved))
+
+    def _room(self, need, giving=0):
+        """Which idle models (least recently used first) to unload so that a model needing `need` bytes fits:
+        (it fits, the models to unload). Decides only; the caller unloads, outside the lock. `giving`: bytes that
+        models already being unloaded for this load will give back."""
         idle = sorted([s for s in self.servers.values() if s.users == 0], key=lambda s: s.last_used)
+        count = len(self.servers) + len(self.loading)
+        free = self._free_now() + int(giving)
+        victims = []
         while True:
-            fits_count = len(self.servers) < self._max_loaded()
-            fits_memory = not self.servers or need <= self._free_bytes() * 0.9
+            fits_count = count < self._max_loaded()
+            fits_memory = count == 0 or need <= free * 0.9
             if fits_count and fits_memory:
-                return True
+                return True, victims
             if not idle:
-                return False
-            await self._stop_server(idle.pop(0))
+                return False, victims
+            gone = idle.pop(0)
+            victims.append(gone)
+            count -= 1
+            free += int(gone.need_bytes or 0)
+
+    def _roomy(self, model, plan, giving=0):
+        """The plan a model is loaded with when memory is plentiful (2.51.0, setting `spare_slots`): one more
+        reply slot than the request needs, so that a second run can start on the model at once instead of
+        waiting for the first. A slot costs its context memory and nothing else (the weights are loaded once).
+        Idle models are not unloaded for it, and a gigabyte stays free."""
+        spare = max(0, min(4, int(self.db.setting("spare_slots", 1) or 0)))
+        slots = min(8, int(plan.get("parallel") or 1) + spare)
+        if not spare or slots <= int(plan.get("parallel") or 1):
+            return plan
+        roomy = {**plan, "parallel": slots}
+        free = self._free_now() + int(giving)
+        if self._need_bytes(model, roomy) + 2**30 <= free * 0.9:
+            return roomy
+        return plan
 
     @asynccontextmanager
     async def lease(self, model_id, compute=None, on_wait=None, overrides=None, as_loaded=False):
@@ -690,31 +804,79 @@ class Runtime:
         model = self.db.get("models", model_id)
         if not model:
             raise RuntimeError_(f"Model {model_id!r} is not installed. Download it in Models.")
-        async with self.cond:
-            current = self.servers.get(model_id)
-            if as_loaded and overrides is None:
-                if current and current.alive:
-                    overrides = {"ctx": current.plan["ctx"], "parallel": current.plan["parallel"]}
-                else:
-                    overrides = self.fit(model_id, 8192, 1)
-            plan = self.plan(model, compute, overrides)
-            waited = False
-            while True:
+        plan, said, vision_off = None, None, False
+
+        def waiting(text):
+            nonlocal said
+            if on_wait and text != said:
+                on_wait(text)
+            said = text
+
+        # 2.51.0: what to do is decided under the lock; unloading and loading happen outside it, so that a model
+        # that takes a minute to load does not make every other request wait, and several models unload at once.
+        while True:
+            ending, load, need = [], None, 0
+            async with self.cond:
+                if plan is None:
+                    current = self.servers.get(model_id)
+                    if as_loaded and overrides is None:
+                        if current and current.alive:
+                            overrides = {"ctx": current.plan["ctx"], "parallel": current.plan["parallel"]}
+                        else:
+                            overrides = self.fit(model_id, 8192, 1)
+                    plan = self.plan(model, compute, overrides)
+                if vision_off:
+                    plan = {**plan, "mmproj": None}
+                if model_id in self.loading:                   # another request is loading this model: use that one
+                    waiting(f"Waiting for {model_id} to finish loading…")
+                    await self.cond.wait()
+                    continue
                 server = self.servers.get(model_id)
                 if server and not server.alive:
-                    await self._stop_server(server)
+                    ending.append(self._drop(server))
                     server = None
-                if server and server.matches(plan):
+                if server and server.serves(plan):
+                    holder = server.hold()
+                    self.last_server = server
                     break
+                giving = 0
                 if server and server.users == 0:
-                    await self._stop_server(server)      # same model, different settings: restart it
+                    giving = int(server.need_bytes or 0)
+                    ending.append(self._drop(server))          # same model, different settings: restart it
                     server = None
-                if not server and await self._make_room(self._need_bytes(model, plan)):
+                if not server:
+                    want = plan if as_loaded else self._roomy(model, plan, giving)
+                    need = self._need_bytes(model, want)
+                    fits, victims = self._room(need, giving)
+                    if not fits and want is not plan:          # no room for the spare slot after all
+                        want, need = plan, self._need_bytes(model, plan)
+                        fits, victims = self._room(need, giving)
+                    ending += [self._drop(v) for v in victims]
+                    if fits:
+                        load = want
+                        self.loading[model_id] = want
+                        self.reserved += need
+                if load is None and not ending:
+                    if server:                                 # loaded, in use, and too small for this request
+                        waiting(f"Waiting for {model_id}: it is in use with {server.plan['ctx']:,} tokens of context "
+                                f"and {server.plan['parallel']} reply slot(s); this needs {plan['ctx']:,} and "
+                                f"{plan['parallel']}…")
+                    else:
+                        busy = ", ".join(s.model_id for s in self.servers.values() if s.users) or "another task"
+                        waiting(f"Waiting for memory: {busy} is busy…")
+                    await self.cond.wait()
+                    continue
+            # outside the lock: models unload (at the same time), then this one loads
+            try:
+                await self._end_all(ending)
+                if load is not None:
+                    if (self.servers or len(self.loading) > 1) and need > (self._free_now() + need) * 0.9:
+                        continue                               # unloading gave back less than counted: decide again
                     try:
-                        server = await self._start(model, plan)
+                        server = await self._start(model, load)
                         server.fitted = bool(overrides and "ctx" in overrides)   # sized for a run, not by its setting
                     except RuntimeError_:
-                        if not plan.get("mmproj"):
+                        if not load.get("mmproj"):
                             raise
                         # the vision part does not load with this build or model: run without it, say so
                         settings = {**(model.get("settings") or {}), "vision": False,
@@ -723,16 +885,13 @@ class Runtime:
                         self.bus.publish("models_changed")
                         if on_wait:
                             on_wait("The model's vision part could not be loaded; continuing without vision")
-                        plan = {**plan, "mmproj": None}
-                        server = await self._start(model, plan)
-                    break
-                if on_wait and not waited:
-                    busy = ", ".join(s.model_id for s in self.servers.values() if s.users) or "another task"
-                    on_wait(f"Waiting for memory: {busy} is busy…")
-                    waited = True
-                await self.cond.wait()
-            holder = server.hold()
-            self.last_server = server
+                        vision_off = True
+            finally:
+                if load is not None:
+                    self.loading.pop(model_id, None)
+                    self.reserved = max(0, self.reserved - need)
+                self._wake()
+        slot = SLOT.set((server, server.slots[holder]) if holder in server.slots else None)
         token = ACTIVE.set(server)
         try:
             server.last_used = self.last_used = time.monotonic()
@@ -742,10 +901,21 @@ class Runtime:
             server.last_used = self.last_used = time.monotonic()
             try:
                 ACTIVE.reset(token)
+                SLOT.reset(slot)
             except ValueError:                # released from another task's context
                 ACTIVE.set(None)
+                SLOT.set(None)
             async with self.cond:
                 self.cond.notify_all()
+
+    @staticmethod
+    def slot_for(server):
+        """The reply slot the lease held in this context works on, or None (a model with one slot, an online
+        model, or a lease that found every slot taken)."""
+        held = SLOT.get()
+        if held and held[0] is server and int(getattr(server, "plan", {}).get("parallel") or 1) > 1:
+            return held[1]
+        return None
 
     def active(self):
         """The server leased by the current task, else the most recently used one."""
@@ -839,7 +1009,7 @@ class Runtime:
         want = max(min(want, top), min(4096, top))
         parallel = max(1, int(parallel or 1))
         s = self.servers.get(model_id)
-        if s and s.alive and s.plan.get("parallel") == parallel and want <= int(s.plan.get("ctx") or 0) <= want * 2:
+        if s and s.alive and int(s.plan.get("parallel") or 1) >= parallel and want <= int(s.plan.get("ctx") or 0) <= want * 2:
             want = int(s.plan["ctx"])
         return {"ctx": want, "parallel": parallel}
 
@@ -880,8 +1050,9 @@ class Runtime:
         idle = sum(s.need_bytes for s in self.servers.values() if s.users == 0 and s.model_id != model_id)
         loaded = self.servers.get(model_id) if model_id else None
         need = 0
-        same = bool(loaded and loaded.alive and all(loaded.plan.get(k) == v for k, v in (overrides or {}).items()
-                                                    if k in ("ctx", "parallel")))
+        # 2.51.0: loaded large enough counts as loaded (Server.serves): nothing more is needed for it
+        same = bool(loaded and loaded.alive and all(int(loaded.plan.get(k) or 0) >= int(v or 0)
+                                                    for k, v in (overrides or {}).items() if k in ("ctx", "parallel")))
         if model_id and not same:
             need = self.need_for(model_id, overrides)
             if loaded and loaded.users == 0:
@@ -890,25 +1061,27 @@ class Runtime:
 
     async def release(self, only=None, keep=()):
         """Unload idle models now (those in `only`, or all), except the ones in `keep`. Returns what was unloaded."""
-        gone = []
+        gone, ending = [], []
         async with self.cond:
             for s in list(self.servers.values()):
                 if s.users == 0 and s.model_id not in keep and (only is None or s.model_id in only):
-                    await self._stop_server(s)
+                    ending.append(self._drop(s))
                     gone.append(s.model_id)
-            if gone:
-                self.cond.notify_all()
+        await self._end_all(ending)                # their memory is back when this returns
+        if gone:
+            self._wake()
         return gone
 
     async def restart(self, server):
         """Stop a model server that no longer answers; the next lease loads a fresh one. A server other replies
         still use is left alone unless its process has died."""
         async with self.cond:
-            if self.servers.get(server.model_id) is server and (server.users <= 0 or not server.alive):
-                await self._stop_server(server)
-                self.cond.notify_all()
-                return True
-        return False
+            if not (self.servers.get(server.model_id) is server and (server.users <= 0 or not server.alive)):
+                return False
+            proc = self._drop(server)
+        await self._end(proc)
+        self._wake()
+        return True
 
     def holders_of(self, model_id=None):
         """The tasks using a model (or any model) right now."""
@@ -922,9 +1095,9 @@ class Runtime:
                 list(self.servers.values()) if not model_id else []
             if any(s.users for s in targets):
                 raise RuntimeError_("The model is in use by a chat or task right now")
-            for s in targets:
-                await self._stop_server(s)
-            self.cond.notify_all()
+            ending = [self._drop(s) for s in targets]
+        await self._end_all(ending)
+        self._wake()
 
     async def idle_watch(self):
         """Unload models after the configured idle time to give memory back."""
@@ -934,10 +1107,11 @@ class Runtime:
             if not minutes:
                 continue
             async with self.cond:
-                for s in list(self.servers.values()):
-                    if s.users == 0 and time.monotonic() - s.last_used > minutes * 60:
-                        await self._stop_server(s)
-                self.cond.notify_all()
+                ending = [self._drop(s) for s in list(self.servers.values())
+                          if s.users == 0 and time.monotonic() - s.last_used > minutes * 60]
+            await self._end_all(ending)
+            if ending:
+                self._wake()
 
     async def shutdown(self):
         await self._stop()

@@ -1046,7 +1046,8 @@ def test_a_run_loads_its_model_sized_for_its_steps_and_learns(engine):
         assert status == "done"
         team = team_of(msg)
         now_loaded = next(m for m in loaded_models(c) if m["model_id"] == mid)
-        assert now_loaded["parallel"] == 1 and now_loaded["ctx"] < 32768, now_loaded
+        # 2.51.0: the slot the run needs and one spare (memory allows it here), not the four of the setting
+        assert now_loaded["parallel"] == 2 and now_loaded["ctx"] < 32768, now_loaded
         assert any(line["text"].startswith("Forecast: this run needs") for line in team["log"]), team["log"]
         for t in team["tasks"]:
             assert t["forecast"]["tokens"] > 0 and t["forecast"]["ctx"] > 0 and t["used"]["tokens"] > 0, t
@@ -1055,7 +1056,7 @@ def test_a_run_loads_its_model_sized_for_its_steps_and_learns(engine):
         small = c.post("/api/chats", json={"harness": "chat"}).json()
         say(c, small["id"], "hello there")
         again = next(m for m in loaded_models(c) if m["model_id"] == mid)
-        assert (again["ctx"], again["parallel"]) == (now_loaded["ctx"], 1), again
+        assert (again["ctx"], again["parallel"]) == (now_loaded["ctx"], 2), again
         # the second run forecasts from what the first one measured
         _, status, msg = run_team(c, "As a team: collect some greetings, then summarise them for me in one line.")
         assert status == "done" and all(t["forecast"]["learned"] for t in team_of(msg)["tasks"])
@@ -5397,3 +5398,167 @@ def test_a_reply_says_where_its_time_went(engine):
     assert "instructions" in stats["time"] and stats["instructions_tokens"] > 700, stats
     stats = say(c, chat["id"], "say hello again")["meta"]["stats"]
     assert "instructions" not in stats["time"] and not stats.get("instructions_tokens")       # read once
+
+
+# ---------------------------------------------------------------------------------------------- 2.51.0
+def unload_all(c, timeout=20):
+    """Unload every model, waiting for work that still uses one (learning from the chat that just ended)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        c.post("/api/runtime/unload", json={})
+        if not loaded_models(c):
+            return
+        time.sleep(0.2)
+    raise AssertionError(f"still loaded: {loaded_models(c)}")
+
+
+def reply_slot(msg):
+    """(slot, slots) from the stand-in model's "reply slot 1 of 2"."""
+    import re
+    m = re.search(r"reply slot (\w+) of (\d+)", msg["content"])
+    assert m, msg["content"]
+    return (None if m.group(1) == "None" else int(m.group(1))), int(m.group(2))
+
+
+def test_a_second_run_starts_on_a_loaded_model_at_once(engine):
+    """Reported on 11 December: a scheduled task waited ("Waiting for memory: … is busy") for the whole run of
+    another task on the same model. A model is now loaded with a spare reply slot, and each run works on a slot
+    of its own."""
+    c = engine["client"]
+    mid = model_id(c)
+    unload_all(c)
+    first = c.post("/api/chats", json={"harness": "chat", "thinking": False}).json()
+    second = c.post("/api/chats", json={"harness": "chat", "thinking": False}).json()
+    slow = c.post(f"/api/chats/{first['id']}/messages", json={"text": "take your time, then say which reply slot this is"}).json()
+    deadline = time.time() + 20
+    while time.time() < deadline and not any(m["model_id"] == mid and m["users"] for m in loaded_models(c)):
+        time.sleep(0.05)
+    quick = say(c, second["id"], "which reply slot is this")            # answered while the first is still at work
+    assert c.get(f"/api/jobs/{slow['job_id']}").json()["status"] in ("running", "queued"), "the first run had ended"
+    assert wait_job(c, slow["job_id"])["status"] == "done"
+    a, b = reply_slot(last_assistant(c, first["id"])), reply_slot(quick)
+    assert a[1] == b[1] == 2 and {a[0], b[0]} == {0, 1}, (a, b)           # one model, two slots, one each
+    loaded = [m for m in loaded_models(c) if m["model_id"] == mid]
+    assert len(loaded) == 1 and loaded[0]["parallel"] == 2, loaded            # loaded once, with the spare slot
+    # switched off: one slot, as before, and nothing is said about slots to the model server
+    c.put("/api/settings", json={"spare_slots": 0})
+    try:
+        unload_all(c)
+        chat = c.post("/api/chats", json={"harness": "chat", "thinking": False}).json()
+        assert reply_slot(say(c, chat["id"], "which reply slot is this")) == (None, 1)
+    finally:
+        c.put("/api/settings", json={"spare_slots": 1})
+        unload_all(c)
+
+
+def test_a_model_with_two_slots_keeps_its_snapshots(engine):
+    """Before 2.51.0 only a model with one reply slot saved what it had read; with a spare slot by default that
+    would have meant reading every instruction again at each load."""
+    c = engine["client"]
+    mid = model_id(c)
+    unload_all(c)
+    c.post("/api/runtime/snapshots/clear")
+    before = c.get("/api/runtime").json()["snapshots"]
+    chat = c.post("/api/chats", json={"harness": "agent", "thinking": False}).json()
+    say(c, chat["id"], "say hello")
+    now_loaded = next(m for m in loaded_models(c) if m["model_id"] == mid)
+    assert now_loaded["parallel"] == 2 and now_loaded["snapshot"]["restored"] is False, now_loaded
+    unload_all(c)
+    chat = c.post("/api/chats", json={"harness": "agent", "thinking": False}).json()
+    stats = say(c, chat["id"], "say hello")["meta"]["stats"]
+    now_loaded = next(m for m in loaded_models(c) if m["model_id"] == mid)
+    assert now_loaded["snapshot"]["restored"] is True and "instructions" not in stats.get("time", {}), (now_loaded, stats)
+    # a state saved with two slots is not offered to a model loaded with one (b12207 would refuse it): the
+    # instructions are read once more and saved under a name of their own
+    c.put("/api/settings", json={"spare_slots": 0})
+    try:
+        unload_all(c)
+        chat = c.post("/api/chats", json={"harness": "agent", "thinking": False}).json()
+        stats = say(c, chat["id"], "say hello")["meta"]["stats"]
+        now_loaded = next(m for m in loaded_models(c) if m["model_id"] == mid)
+        assert now_loaded["parallel"] == 1 and now_loaded["snapshot"]["restored"] is False, now_loaded
+        assert stats["time"].get("instructions") is not None or stats.get("instructions_tokens"), stats
+    finally:
+        c.put("/api/settings", json={"spare_slots": 1})
+        unload_all(c)
+    after = c.get("/api/runtime").json()["snapshots"]
+    assert after["saved"] >= before["saved"] + 2 and after["restored"] >= before["restored"] + 1, (before, after)
+
+
+def test_models_load_and_unload_without_holding_each_other_up(engine):
+    """A model that loads used to hold the lock on the table of loaded models: every other request waited, also
+    for a model that was already loaded, and two models loaded one after the other."""
+    c, tmp = engine["client"], engine["tmp"]
+    mid = model_id(c)
+    ids = []
+    for n in "ab":
+        tiny_gguf(tmp / f"slowload-{n}-Q4_K_M.gguf", name=f"slowload-{n}")
+        ids.append(c.post("/api/models/import", json={"path": str(tmp / f"slowload-{n}-Q4_K_M.gguf")}).json()["id"])
+    try:
+        c.post("/api/runtime/unload", json={})
+        quick = c.post("/api/chats", json={"harness": "chat", "model": mid, "thinking": False}).json()
+        say(c, quick["id"], "hello")                                   # the usual model is loaded
+        chats = [c.post("/api/chats", json={"harness": "chat", "model": m, "thinking": False}).json() for m in ids]
+        began = time.time()
+        jobs = [c.post(f"/api/chats/{ch['id']}/messages", json={"text": "hello"}).json() for ch in chats]
+        asked = time.time()
+        say(c, quick["id"], "hello again")                             # while the two load (three seconds each)
+        answered = time.time() - asked
+        for j in jobs:
+            assert wait_job(c, j["job_id"], timeout=60)["status"] == "done"
+        both = time.time() - began
+        assert answered < 3.0, f"a loaded model waited {answered:.1f} s for other models to load"
+        assert both < 8.0, f"two models took {both:.1f} s to load: one after the other"
+        assert set(ids) <= {m["model_id"] for m in loaded_models(c)}
+        began = time.time()
+        assert c.post("/api/runtime/unload", json={}).status_code == 200 and not loaded_models(c)
+        assert time.time() - began < 6
+    finally:
+        c.post("/api/runtime/unload", json={})
+        for m in ids:
+            c.delete(f"/api/models/{m}")
+
+
+@pytest.mark.skipif(not os.environ.get("KIMILM_TEST_LLAMA_SERVER"), reason="real llama-server not configured")
+def test_real_llama_server_serves_two_runs_on_slots_of_their_own():
+    """Against the real llama.cpp server (2.51.0): a model is loaded once with a spare reply slot, two chats that
+    work at the same time are answered on different slots, and what a slot read survives a reload."""
+    tmp = Path(tempfile.mkdtemp(prefix="kimilm-real-slots-"))
+    port = free_port()
+    env = {**os.environ, "KIMILM_TOKEN": "t", "KIMILM_LLAMA_SERVER": os.environ["KIMILM_TEST_LLAMA_SERVER"],
+           "KIMILM_SECRETS": "file", "PYTHONPATH": str(ENGINE)}
+    proc = subprocess.Popen([sys.executable, "-m", "kimilm", "serve", "--port", str(port), "--data-dir", str(tmp)],
+                            cwd=str(ENGINE), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert proc.stdout.readline().startswith("KIMILM_READY")
+    c = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": "Bearer t"}, timeout=180,
+                     trust_env=False)
+    try:
+        m = c.post("/api/models/import", json={"path": os.environ["KIMILM_TEST_GGUF"]}).json()
+        c.put(f"/api/models/{m['id']}", json={"compute": "cpu", "ctx": 8192})
+        c.put("/api/settings", json={"max_reply_tokens": 8, "learn_enabled": False, "team_mode": "off"})
+        chats = [c.post("/api/chats", json={"harness": "agent", "model": m["id"]}).json() for _ in range(2)]
+        jobs = [c.post(f"/api/chats/{ch['id']}/messages", json={"text": f"hi from chat {i}"}).json()
+                for i, ch in enumerate(chats)]                         # both at work at the same time
+        for j in jobs:
+            assert wait_job(c, j["job_id"], timeout=170)["status"] in ("done", "failed")
+        loaded = c.get("/api/runtime").json()["loaded"]
+        assert len(loaded) == 1 and loaded[0]["parallel"] == 2, loaded      # one model, loaded once, two slots
+        log = (tmp / "logs" / "llama-server.log").read_text(encoding="utf-8", errors="replace")
+        assert "id  0 | task" in log and "id  1 | task" in log, log[-1500:]   # each chat on a slot of its own
+        assert c.get("/api/runtime").json()["snapshots"]["saved"] >= 1
+        # a follow-up in each chat reads only what is new: neither pushed the other out of the model's memory
+        for i, ch in enumerate(chats):
+            job = c.post(f"/api/chats/{ch['id']}/messages", json={"text": "and again"}).json()
+            assert wait_job(c, job["job_id"], timeout=170)["status"] in ("done", "failed")
+            stats = last_assistant(c, ch["id"])["meta"]["stats"]
+            assert stats["cached_tokens"] > 3 * stats["prompt_tokens"], (i, stats)
+        # a new server process: the saved state loads into a slot of a two-slot server
+        c.post("/api/runtime/unload", json={})
+        chat = c.post("/api/chats", json={"harness": "agent", "model": m["id"]}).json()
+        job = c.post(f"/api/chats/{chat['id']}/messages", json={"text": "hi once more"}).json()
+        assert wait_job(c, job["job_id"], timeout=170)["status"] in ("done", "failed")
+        loaded = c.get("/api/runtime").json()["loaded"][0]
+        assert loaded["parallel"] == 2 and loaded["snapshot"]["restored"] is True, loaded
+    finally:
+        c.post("/api/shutdown")
+        proc.wait(timeout=20)

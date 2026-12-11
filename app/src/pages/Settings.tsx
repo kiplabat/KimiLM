@@ -369,6 +369,9 @@ export default function Settings({ section }: { section?: string }) {
             <Field label="Reading time per tool result (seconds)" help="How much of a web page, file or command output a model is given follows its measured reading speed: about this many seconds of reading. 0 = always 6,000 characters.">
               <input className="input narrow" type="number" min={0} step={10} value={s.reading_budget_seconds ?? 60} onChange={(e) => set({ reading_budget_seconds: Number(e.target.value) })} />
             </Field>
+            <Field label="Spare reply slots" help="A local model is loaded with this many reply slots more than the request needs, when memory allows (a slot costs its context memory; the model itself is loaded once). A second chat or scheduled task then starts on the loaded model at once, on a slot of its own, instead of waiting for the first to end. Two replies at the same time share the processor: each is about half as fast. 0 = as before.">
+              <input className="input narrow" type="number" min={0} max={4} step={1} value={s.spare_slots ?? 1} onChange={(e) => set({ spare_slots: Number(e.target.value) })} />
+            </Field>
             <Field label="Thinking time per reply (seconds)" help="A model that thinks before it answers may think for as long as it writes in this many seconds on this computer: about 60 tokens at 2 tokens a second, 600 at 20, and never more than the thinking limit in tokens. Under about 50 tokens it answers straight away. 0 = no limit by time.">
               <input className="input narrow" type="number" min={0} step={5} value={s.thinking_seconds ?? 30} onChange={(e) => set({ thinking_seconds: Number(e.target.value) })} />
             </Field>
