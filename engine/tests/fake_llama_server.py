@@ -50,7 +50,12 @@ Fewer and shorter calls (2.49.0). "ponder at length" thinks for 400 pieces befor
 carries reasoning_budget_tokens and says "keeps to its budget" it stops thinking at the budget, as a model server
 that knows the field does. "three look-ups at once" reads a.txt, b.txt and c.txt: in one reply with three tool
 calls when the request allows several (parallel_tool_calls), else one call per reply. "look up by code" runs a
-Python program that reads the same files with kimilm.call_many."""
+Python program that reads the same files with kimilm.call_many.
+
+Cold start (2.50.0). "name your tools" answers with the names of the tools the request carried and the line of the
+request that says which were left out. "plan prompt check" makes a planner-mode plan whose step says which
+system prompt the plan call had. "the last step stays silent" writes nothing in a plan's last step, so that the
+app has to ask for the answer. A step told "It is the last step" answers "The whole answer: …"."""
 import argparse
 import asyncio
 import json
@@ -141,6 +146,13 @@ def decide(body):
     last_user = next((m for m in reversed(msgs) if m["role"] == "user"), {"content": ""})
     after_tool = msgs and msgs[-1]["role"] == "tool"
     text = text_of(last_user.get("content"))
+    said = " ".join(text_of(m.get("content")) for m in msgs if m["role"] == "user")
+    if ("name your tools" in text or ("name your tools" in said and "Now do step" in text)) and not after_tool:
+        left = next((ln for ln in said.splitlines() if ln.startswith("Tools not loaded")), "nothing left out")
+        return {"text": "TOOLS " + " ".join(sorted(tools)) + " || " + left}
+    if "It is the last step" in text and not after_tool:       # 2.50.0: planner mode, the last step answers
+        users_ = " ".join(text_of(m.get("content")) for m in msgs if m["role"] == "user")
+        return {"text": "" if "the last step stays silent" in users_ else "The whole answer: both steps are done."}
     if "show system prompt" in text and not after_tool:        # tests read what reached the prompt
         return {"text": (msgs[0]["content"][:8000] + " || " + text[:6000]).replace("\n", " ")}
     if msgs and msgs[0]["role"] == "system" and text_of(msgs[0].get("content")).startswith("You take part in a roundtable"):
@@ -530,6 +542,10 @@ def structured(schema, body):
     """Planner answers for the orchestrator; everything else gets a minimal valid object."""
     props = schema.get("properties", {})
     users = " ".join(text_of(m.get("content")) for m in body["messages"] if m["role"] == "user").lower()
+    if "plan prompt check" in users and set(props) == {"steps"}:     # 2.50.0: which prompt the plan call had
+        system = text_of(body["messages"][0].get("content")) if body["messages"][0]["role"] == "system" else ""
+        return {"steps": [{"title": ("lean" if system.startswith("You plan work") else "whole") + " prompt, "
+                                    + ("tools named" if "read_file, " in system else "tools not named"), "detail": ""}]}
     if "one-step plan" in users and set(props) == {"steps"}:         # 2.49.0: planner mode, a plan of one step
         return {"steps": [{"title": "Say hello", "detail": ""}]}
     raw = " ".join(text_of(m.get("content")) for m in body["messages"] if m["role"] == "user")

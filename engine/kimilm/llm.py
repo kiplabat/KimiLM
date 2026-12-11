@@ -167,11 +167,16 @@ class LLM:
             on_status("Reading the instructions and tools once; they are saved, so this is not repeated…")
         body = self._body(self._local([messages[0], {"role": "user", "content": "."}]), tools=tools, max_tokens=1,
                           temperature=0.0, stream=True)
+        began = time.monotonic()
         try:
             async for _ in self._events(server, body, purpose="snapshot"):
                 pass
         except LLMError:
             return                                 # the real call follows and reports any real problem
+        finally:
+            # 2.50.0: the reply that waited for this says so (Turn._count: "instructions" in its time account)
+            server.prep_seconds = float(getattr(server, "prep_seconds", 0) or 0) + time.monotonic() - began
+            server.prep_tokens = int(getattr(server, "prep_tokens", 0) or 0) + int(tokens)
         out = await self._slot(server, "save", name)
         if out and int(out.get("n_saved") or 0) > 0:
             snap.stats["saved"] += 1

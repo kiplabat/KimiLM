@@ -79,6 +79,9 @@ DEFAULT_SETTINGS = {
     # tool calls, and look-ups among them run at the same time; weather_api_url / weather_places_url: another
     # Open-Meteo server (one's own, or the paid one) for the weather tool
     "thinking_seconds": 30, "parallel_tool_calls": True, "weather_api_url": "", "weather_places_url": "",
+    # 2.50.0: fit_tools: a chat's tool list holds the core (files, web, code) and what the chat's words call for,
+    # not everything its harness allows; lean_plan_prompt: planner mode plans on a few lines of its own
+    "fit_tools": True, "lean_plan_prompt": True,
     "writing_budget_seconds": 180,
     # 2.8.0: learned_model_choice: a step whose model nobody fixed runs on the model that did such steps best here
     "learned_model_choice": True, "runs_kept": 300,
