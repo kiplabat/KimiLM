@@ -251,7 +251,8 @@ def same_objection(a, b):
 
 # What a step's goal has to mention for a tool group to be handed to its agent (files are always given).
 KIT_WORDS = {
-    "web": r"web|online|internet|search|look up|url|https?:|site|page|latest|news|download|research|source|publish|api\b",
+    "web": r"web|online|internet|search|look ?up|url|https?:|site|page|latest|news|download|research|source|publish|api\b|"
+           r"weather|forecast|temperature|\bprice of\b|exchange rate|today",       # 2.49.0: facts of the day
     "browser": r"browser|click|button|log ?in|sign ?in|\bform\b|fill in|menu|navigate|web ?site|portal|web app",
     "python": r"python|code|script|run\b|test|comput|calculat|analy[sz]|csv|xlsx|excel|data|chart|plot|graph|command|"
               r"shell|git\b|install|build|convert|parse|json|sql|statistic|average|sum\b|count",

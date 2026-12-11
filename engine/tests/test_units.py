@@ -1817,3 +1817,165 @@ def test_the_engines_token_cannot_be_read_from_proc():
     env = {**os.environ, "KIMILM_TOKEN": "s3cret-value", "NOT_KIMILM_TOKEN": "keep-me", "PYTHONPATH": str(ENGINE)}
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert out.stdout.split() == ["True", "True", "False", "False", "s3cret-value", "True", "True", "True"], out
+
+
+# ---------------------------------------------------------------------------------------------- 2.49.0
+def test_thinking_is_given_time_not_a_fixed_number_of_tokens():
+    """2,048 tokens of thinking before every reply were a quarter of an hour on a computer that writes two tokens a
+    second. A reply now thinks for as long as the model writes in `thinking_seconds`."""
+    from types import SimpleNamespace as NS
+    from kimilm.runner import Turn
+
+    def budget(writes, seconds=30, cap=2048, model="local-model"):
+        turn = object.__new__(Turn)
+        turn.model_id = model
+        turn.db = NS(setting=lambda k, d=None: {"thinking_seconds": seconds, "thinking_tokens": cap}.get(k, d))
+        turn.app = NS(forecaster=NS(speeds=lambda m: (20.0, writes)))
+        return turn.think_budget()
+    assert budget(2.3) == 69                 # the laptop in the report: half a minute, not fifteen
+    assert budget(5) == 150 and budget(20) == 600
+    assert budget(80) == 2048                # a fast computer keeps what it had
+    assert budget(1.0) == 0                  # too slow for thinking to be worth its time: it answers straight away
+    assert budget(2.3, seconds=0) is None    # no limit by time: as before 2.49.0
+    assert budget(2.3, model="cloud:openai:gpt") is None      # online models are not timed
+    assert budget(40, cap=512) == 512
+
+
+def test_a_request_carries_its_thinking_budget_and_may_hold_several_tool_calls():
+    from kimilm.llm import LLM
+    llm = object.__new__(LLM)
+    tools = [{"type": "function", "function": {"name": "weather", "parameters": {}}}]
+    body = llm._body([{"role": "user", "content": "hi"}], tools=tools, thinking=True, think_tokens=69,
+                     parallel_tools=True, stream=True)
+    assert body["reasoning_budget_tokens"] == 69 and body["parallel_tool_calls"] is True
+    assert body["chat_template_kwargs"] == {"enable_thinking": True}
+    plain = llm._body([{"role": "user", "content": "hi"}], tools=tools, thinking=False, think_tokens=69)
+    assert "reasoning_budget_tokens" not in plain and "parallel_tool_calls" not in plain
+    assert "parallel_tool_calls" not in llm._body([{"role": "user", "content": "hi"}], parallel_tools=True)
+
+
+def test_only_look_ups_run_at_the_same_time():
+    from types import SimpleNamespace as NS
+    from kimilm.runner import LOOKUPS, Turn
+    turn = object.__new__(Turn)
+    turn.flagged, turn.db = False, NS(setting=lambda k, d=None: d)
+    turn.tool_map = {n: object() for n in ("web_search", "web_fetch", "weather", "read_file", "write_file", "run_python")}
+    call = lambda name, args=None: {"id": name, "name": name, "arguments": {} if args is None else args}   # noqa: E731
+    assert turn.together([call("web_search"), call("weather"), call("read_file")])
+    assert not turn.together([call("web_search")])                              # one call has nobody to wait for
+    assert not turn.together([call("web_search"), call("write_file")])          # a change keeps its place in line
+    assert not turn.together([call("web_search"), call("run_python")])
+    assert not turn.together([call("web_search"), call("list_files")])          # a tool this agent was not given
+    assert not turn.together([call("web_search"), call("weather", {"_unparsed": "{"})])
+    turn.db = NS(setting=lambda k, d=None: False if k == "parallel_tool_calls" else d)
+    assert not turn.together([call("web_search"), call("weather")])
+    assert "weather" in LOOKUPS and "run_python" not in LOOKUPS and "write_file" not in LOOKUPS
+
+
+def test_search_results_are_tidied_before_a_model_reads_them():
+    """The rows of the report of 11 December: addresses as titles, the title again as the snippet, six links of one
+    site."""
+    from kimilm.tools import web
+    crumb = "https://www.accuweather.com › en › ke › nairobi › 224758 › hourly-weather-forecast › 224758"
+    rows = [
+        {"title": crumb, "url": "https://www.accuweather.com/en/ke/nairobi/224758/hourly-weather-forecast/224758",
+         "snippet": "AccuWeather" + crumb},
+        {"title": "TomorrowTomorrow - Nairobi, Nairobi City, Kenya Hourly Weather | AccuWeather",
+         "url": "https://www.accuweather.com/en/ke/nairobi/224758/hourly-weather-forecast/224758?day=2",
+         "snippet": "TomorrowTomorrow - Nairobi, Nairobi City, Kenya Hourly Weather | AccuWeather"},
+        {"title": "MonthlyGet the monthly weather forecast for Nairobi", "snippet": "MonthlyGet the monthly weather forecast for Nairobi",
+         "url": "https://www.accuweather.com/en/ke/nairobi/224758/june-weather/224758"},
+        {"title": "https://weather.com › ke › city › nairobi › today", "url": "https://weather.com/ke/city/nairobi/today",
+         "snippet": "The Weather Channelhttps://weather.com › ke › city › nairobi › today"},
+        {"title": "Nairobi weather", "url": "https://www.meteoblue.com/en/weather/week/nairobi_kenya_184745",
+         "snippet": "Nairobi weather - 24 °C, light rain this afternoon and a clear night."},
+    ]
+    out = web.tidy(rows)
+    assert [r["title"] for r in out] == ["AccuWeather", "Tomorrow - Nairobi, Nairobi City, Kenya Hourly Weather | AccuWeather",
+                                         "The Weather Channel", "Nairobi weather"]
+    assert [r["snippet"] for r in out] == ["", "", "", "24 °C, light rain this afternoon and a clear night."]
+    assert sum("accuweather" in r["url"] for r in out) == 2                    # a site gets two places, not six
+    before = sum(len(r["title"]) + len(r["snippet"]) for r in rows)
+    assert sum(len(r["title"]) + len(r["snippet"]) for r in out) < before / 3   # a third of the reading
+
+
+def test_the_weather_tool_answers_for_several_places_in_one_call():
+    """The real tool against a stand-in for the weather service (the service itself is not reachable from tests)."""
+    import json as js
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from types import SimpleNamespace as NS
+    from urllib.parse import parse_qs, urlsplit
+    from kimilm.tools import ToolError, web
+    seen = []
+    cities = {"nairobi": ("Nairobi", "Nairobi Area", "Kenya", "KE", -1.28, 36.82, "Africa/Nairobi"),
+              "tokyo": ("Tokyo", "Tokyo", "Japan", "JP", 35.69, 139.69, "Asia/Tokyo"),
+              "paris": ("Paris", "Texas", "United States", "US", 33.66, -95.56, "America/Chicago")}
+
+    class Service(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            url = urlsplit(self.path)
+            q = {k: v[0] for k, v in parse_qs(url.query).items()}
+            seen.append((url.path, q))
+            if url.path == "/v1/search":
+                c = cities.get(q["name"].lower())
+                rows = []
+                if c:
+                    rows = [{"name": c[0], "admin1": c[1], "country": c[2], "country_code": c[3], "latitude": c[4],
+                             "longitude": c[5], "timezone": c[6]}]
+                    if c[0] == "Paris":                      # the better-known Paris is second in this stand-in
+                        rows.append({"name": "Paris", "admin1": "Île-de-France", "country": "France",
+                                     "country_code": "FR", "latitude": 48.85, "longitude": 2.35, "timezone": "Europe/Paris"})
+                out = {"results": rows} if rows else {}
+            else:
+                warm = float(q["latitude"]) < 10
+                out = {"timezone": "Africa/Nairobi" if warm else "Asia/Tokyo",
+                       "current": {"time": "2026-12-11T06:15", "interval": 900, "temperature_2m": 17.4 if warm else 6.1,
+                                   "apparent_temperature": 17.9 if warm else 3.2, "relative_humidity_2m": 88,
+                                   "precipitation": 0.0 if warm else 0.4, "weather_code": 2 if warm else 61,
+                                   "wind_speed_10m": 7.2, "wind_direction_10m": 45}}
+                if q.get("temperature_unit") == "fahrenheit":
+                    out["current"]["temperature_2m"] = 63.3
+                if "daily" in q:
+                    out["daily"] = {"time": ["2026-12-11", "2026-12-12"], "weather_code": [2, 63],
+                                    "temperature_2m_max": [24.0, 22.5], "temperature_2m_min": [15.1, 14.8],
+                                    "precipitation_probability_max": [20, 80]}
+            data = js.dumps(out).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Service)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    settings = {"weather_places_url": base + "/v1/search", "weather_api_url": base + "/v1/forecast"}
+    ctx = NS(app=NS(db=NS(setting=lambda k, d=None: settings.get(k, d))), progress=lambda *a, **k: None)
+    try:
+        out = asyncio.run(web.weather(ctx, ["Nairobi", "Tokyo", "Atlantis"]))
+        lines = out.split("\n")
+        assert lines[0] == ("Nairobi, Nairobi Area, Kenya: 17.4 °C (feels like 17.9 °C), partly cloudy, humidity 88 %, "
+                            "wind 7.2 km/h from the NE, no precipitation. As of 2026-12-11T06:15 local time "
+                            "(Africa/Nairobi)."), lines[0]
+        assert lines[1].startswith("Tokyo, Japan: 6.1 °C") and "slight rain" in lines[1] and "0.4 mm" in lines[1]
+        assert lines[2].startswith("Atlantis: no place of that name was found") and lines[3].startswith("Source: Open-Meteo")
+        assert sum(p == "/v1/forecast" for p, _ in seen) == 2             # nothing is asked for a place not found
+        # a forecast, other units, a country after the comma, one place as plain text
+        out = asyncio.run(web.weather(ctx, "Nairobi", days=2, units="imperial"))
+        assert "63.3 °F" in out and "mph" in out and "2026-12-12: 14.8 to 22.5 °F, moderate rain, 80 % chance" in out
+        assert seen[-1][1]["forecast_days"] == "2" and seen[-1][1]["timezone"] == "auto"
+        assert asyncio.run(web.weather(ctx, ["Paris, France"])).startswith("Paris, Île-de-France, France:")
+        assert asyncio.run(web.weather(ctx, ["Paris"])).startswith("Paris, Texas, United States:")
+        with pytest.raises(ToolError):
+            asyncio.run(web.weather(ctx, []))
+        # the service is down: each place says so, the call does not fail
+        settings["weather_api_url"] = "http://127.0.0.1:9/v1/forecast"
+        assert "could not be read" in asyncio.run(web.weather(ctx, ["Nairobi"]))
+    finally:
+        server.shutdown()
+    tool = next(t for t in web.TOOLS if t.name == "weather")
+    assert tool.group == "web" and not tool.changes and tool.describe_call({"places": ["Nairobi", "Tokyo"]}) == "Weather in Nairobi, Tokyo"
+    assert web.compass(0) == "N" and web.compass(100) == "E" and web.compass(359) == "N" and web.compass(225) == "SW"

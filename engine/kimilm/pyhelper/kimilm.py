@@ -1,7 +1,9 @@
-"""Call the services connected to KimiLM from code run by run_python (2.19.0).
+"""Call KimiLM's tools from code run by run_python (2.19.0): the connected services and, since 2.49.0, the agent's
+own look-ups (web_search, web_fetch, weather, read_file, list_files, search_files).
 
-    from kimilm import call, tools
+    from kimilm import call, call_many, tools
     page = call("list_my_datasets", page=2, per_page=50)    # a dict or list when the answer is JSON, else text
+    answers = call_many([("weather", {"place": c}) for c in ["Nairobi", "Tokyo", "New York"]])   # all at once
     tools()                                                 # the tools this agent may call, with a line on each
 
 Every call goes through KimiLM with the same rules as a call the agent makes itself: the same connectors, the
@@ -13,7 +15,7 @@ import os
 import urllib.error
 import urllib.request
 
-__all__ = ["call", "tools", "ToolError"]
+__all__ = ["call", "call_many", "tools", "ToolError"]
 
 
 class ToolError(Exception):
@@ -52,6 +54,24 @@ def call(tool, **arguments):
         return text
 
 
+def call_many(calls, at_once=6):
+    """Several calls at the same time (2.49.0). calls: a list of (tool, arguments) pairs, arguments a dict.
+    Returns the answers in the same order; a call that failed gives its ToolError in its place instead of
+    stopping the others. at_once: how many run together (1 to 12)."""
+    from concurrent.futures import ThreadPoolExecutor
+    calls = [(c[0], dict(c[1]) if len(c) > 1 and c[1] else {}) for c in calls]
+
+    def one(pair):
+        try:
+            return call(pair[0], **pair[1])
+        except ToolError as exc:
+            return exc
+    if not calls:
+        return []
+    with ThreadPoolExecutor(max_workers=max(1, min(12, int(at_once or 1), len(calls)))) as pool:
+        return list(pool.map(one, calls))
+
+
 def tools():
-    """The tools of connected services this code may call: {name: description}."""
+    """The tools this code may call: {name: description}."""
     return _post("/tools", {})["tools"]

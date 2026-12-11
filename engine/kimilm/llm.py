@@ -67,13 +67,22 @@ class LLM:
         return [{k: v for k, v in m.items() if not k.startswith("_")} for m in messages]
 
     def _body(self, messages, *, tools=None, schema=None, max_tokens=1024, temperature=0.4, thinking=False,
-              stream=False, tool_choice=None, stop=None):
+              stream=False, tool_choice=None, stop=None, think_tokens=None, parallel_tools=False):
         body = {"messages": messages, "max_tokens": max_tokens, "temperature": temperature, "stream": stream,
                 "cache_prompt": True, "chat_template_kwargs": {"enable_thinking": bool(thinking)}}
+        if thinking and think_tokens is not None:
+            # 2.49.0: thinking has a budget of its own (llama-server reads it per request since b9982: when it is
+            # used up the thinking is closed and the answer starts). An older build ignores the field, and the
+            # caller then cuts thinking that runs far over (Turn.stream_text).
+            body["reasoning_budget_tokens"] = int(think_tokens)
         if stream:
             body["stream_options"] = {"include_usage": True}
         if tools:
             body["tools"] = tools
+            if parallel_tools:
+                # 2.49.0: a reply may hold several tool calls (llama-server allows one unless asked; models whose
+                # template cannot do it are not affected). Three look-ups are then one reply, not three.
+                body["parallel_tool_calls"] = True
             if tool_choice:
                 body["tool_choice"] = tool_choice
         if schema is not None:
@@ -370,7 +379,7 @@ class LLM:
         raise last
 
     async def stream(self, messages, *, tools=None, max_tokens=2048, temperature=0.4, thinking=False, timeout=1800,
-                     tool_choice=None, server=None, on_status=None):
+                     tool_choice=None, server=None, on_status=None, think_tokens=None, parallel_tools=False):
         """Yields ('reasoning', text), ('token', text), then ('end', {...tool_calls, timings, finish_reason})."""
         picked = self._pick(server)
         if getattr(picked, "kind", None) == "cloud":
@@ -381,7 +390,8 @@ class LLM:
             return
         await self.prepare(picked, messages, tools, on_status)
         body = self._body(self._local(messages), tools=tools, max_tokens=max_tokens, temperature=temperature,
-                          thinking=thinking, stream=True, tool_choice=tool_choice)
+                          thinking=thinking, stream=True, tool_choice=tool_choice, think_tokens=think_tokens,
+                          parallel_tools=parallel_tools)
         async for item in self._events(picked, body):
             yield item
 

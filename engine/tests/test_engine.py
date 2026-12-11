@@ -5223,3 +5223,96 @@ def test_every_agent_can_load_a_skill_whatever_its_tools(engine):
         assert "call load_skill first" not in say(c, chat["id"], "show system prompt")["content"]
     finally:
         c.put("/api/settings", json={"skills_any_time": True})
+
+
+# ---------------------------------------------------------------------------------------------- 2.49.0
+def test_thinking_is_held_to_its_time(engine):
+    """A reply thinks for as long as the model writes in `thinking_seconds`. A model server that knows the budget
+    keeps to it; one that does not is cut by the app, and the answer is asked for without thinking."""
+    c = engine["client"]
+    chat = c.post("/api/chats", json={"harness": "chat", "thinking": False}).json()
+    say(c, chat["id"], "say hello")                  # the model's speed is measured (30 to 110 tokens a second here)
+    c.put("/api/settings", json={"thinking_seconds": 2})
+    try:
+        chat = c.post("/api/chats", json={"harness": "chat", "thinking": True}).json()
+        kept = say(c, chat["id"], "ponder at length; this model keeps to its budget; then say hello")
+        budget = kept["meta"]["stats"]["think_tokens"]
+        assert 48 <= budget <= 230, kept["meta"]["stats"]                   # two seconds of this model's writing
+        assert kept["content"].strip() and kept["meta"]["stats"]["model_calls"] == 1
+        assert not any(s["type"] == "note" for s in kept["meta"]["steps"])
+        chat = c.post("/api/chats", json={"harness": "chat", "thinking": True}).json()
+        cut = say(c, chat["id"], "ponder at length, then say hello")
+        assert any(s["type"] == "note" and "Thinking was cut" in s["text"] for s in cut["meta"]["steps"]), cut["meta"]["steps"]
+        assert cut["content"].strip() and cut["meta"]["stats"]["model_calls"] == 2
+        assert budget < cut["meta"]["stats"]["think_tokens"] < 400           # cut long before the 400 it wanted
+        # no limit by time: it thinks as long as it likes, as before 2.49.0
+        c.put("/api/settings", json={"thinking_seconds": 0})
+        chat = c.post("/api/chats", json={"harness": "chat", "thinking": True}).json()
+        free = say(c, chat["id"], "ponder at length, then say hello")
+        assert free["meta"]["stats"]["think_tokens"] == 400 and free["meta"]["stats"]["model_calls"] == 1
+    finally:
+        c.put("/api/settings", json={"thinking_seconds": 30})
+
+
+def lookup_chat(c, engine, name):
+    """An agent chat with a folder that holds a.txt, b.txt and c.txt."""
+    folder = engine["tmp"] / name
+    folder.mkdir(exist_ok=True)
+    for n in "abc":
+        (folder / f"{n}.txt").write_text(f"file {n} says {n * 3}", encoding="utf-8")
+    return c.post("/api/chats", json={"harness": "agent", "folders": [str(folder)], "thinking": False}).json()
+
+
+def test_look_ups_of_one_reply_run_together(engine):
+    c = engine["client"]
+    chat = lookup_chat(c, engine, "lookups")
+    msg = say(c, chat["id"], "do three look-ups at once")
+    tools = [s for s in msg["meta"]["steps"] if s["type"] == "tool"]
+    assert [t["name"] for t in tools] == ["read_file"] * 3 and all(t["ok"] for t in tools), tools
+    assert sorted(t["result"].strip()[-3:] for t in tools) == ["aaa", "bbb", "ccc"]
+    assert msg["meta"]["stats"]["model_calls"] == 2 and msg["meta"]["stats"]["at_once"] == 3      # one reply asked, one answered
+    assert "All three files are read" in msg["content"]
+    # switched off: one look-up per reply, as before 2.49.0
+    c.put("/api/settings", json={"parallel_tool_calls": False})
+    try:
+        chat = lookup_chat(c, engine, "lookups-one-by-one")
+        msg = say(c, chat["id"], "do three look-ups at once")
+        assert msg["meta"]["stats"]["model_calls"] == 4 and not msg["meta"]["stats"].get("at_once")
+    finally:
+        c.put("/api/settings", json={"parallel_tool_calls": True})
+
+
+def test_code_can_call_the_agents_own_look_ups(engine):
+    """The model in the report wrote one program for three searches and was told "There is no tool called
+    'web_search'"."""
+    c = engine["client"]
+    chat = lookup_chat(c, engine, "lookups-by-code")
+    msg = say(c, chat["id"], "look up by code")
+    run = next(s for s in msg["meta"]["steps"] if s["type"] == "tool" and s["name"] == "run_python")
+    assert run["ok"] and run["result"].startswith("exit code 0"), run["result"]
+    out = run["result"]
+    assert "3 [" in out and "read_file" in out                           # three answers, and the look-ups are listed
+    assert all(f"says {n * 3}" in out for n in "abc"), out
+    assert msg["meta"]["stats"]["model_calls"] == 2
+
+
+def test_a_plan_of_one_step_is_not_answered_twice(engine):
+    c = engine["client"]
+    chat = c.post("/api/chats", json={"harness": "planner"}).json()
+    msg = say(c, chat["id"], "a one-step plan: say hello")
+    assert len(msg["meta"]["plan"]) == 1 and msg["meta"]["plan"][0]["state"] == "done"
+    assert [s["title"] for s in msg["meta"]["steps"] if s["type"] == "plan_step"] == ["Say hello"]     # no "Final answer"
+    assert msg["content"].strip() and msg["meta"]["stats"]["model_calls"] == 2        # the plan, and the step
+    # a plan of several steps still ends with the answer
+    chat = c.post("/api/chats", json={"harness": "planner"}).json()
+    msg = say(c, chat["id"], "tidy my notes")
+    assert [s["title"] for s in msg["meta"]["steps"] if s["type"] == "plan_step"][-1] == "Final answer"
+
+
+def test_agents_are_told_to_put_independent_calls_in_one_reply(engine):
+    c = engine["client"]
+    chat = c.post("/api/chats", json={"harness": "agent"}).json()
+    prompt = say(c, chat["id"], "show system prompt")["content"]
+    assert "go in ONE reply" in prompt and "call_many" in prompt
+    chat = c.post("/api/chats", json={"harness": "chat"}).json()            # a chat without tools is not told
+    assert "go in ONE reply" not in say(c, chat["id"], "show system prompt")["content"]

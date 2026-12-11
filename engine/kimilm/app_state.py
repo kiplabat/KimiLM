@@ -74,6 +74,11 @@ DEFAULT_SETTINGS = {
     # 2.48.0: confine_code: code that agents run (run_python, run_command) can read and change only the chat's
     # folders, where the kernel can enforce it (Linux with Landlock; confine.py). Elsewhere it has no effect.
     "confine_code": True,
+    # 2.49.0: thinking_seconds: a reply may think for as long as this model writes in so many seconds on this
+    # computer (0: no limit by time, up to thinking_tokens as before); parallel_tool_calls: a reply may hold several
+    # tool calls, and look-ups among them run at the same time; weather_api_url / weather_places_url: another
+    # Open-Meteo server (one's own, or the paid one) for the weather tool
+    "thinking_seconds": 30, "parallel_tool_calls": True, "weather_api_url": "", "weather_places_url": "",
     "writing_budget_seconds": 180,
     # 2.8.0: learned_model_choice: a step whose model nobody fixed runs on the model that did such steps best here
     "learned_model_choice": True, "runs_kept": 300,
