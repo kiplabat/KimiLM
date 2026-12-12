@@ -5748,3 +5748,14 @@ def test_the_weather_tracker_of_the_report_runs_by_its_routine(engine):
         c.delete(f"/api/schedules/{sid}")
         c.put("/api/settings", json={"weather_places_url": "", "weather_api_url": ""})
         server.shutdown()
+
+
+def test_a_draft_model_is_refused_when_it_is_added(engine):
+    """2.54.0: a draft model (the header says what it is) is not added as a model; the reason is said."""
+    c, tmp = engine["client"], engine["tmp"]
+    before = {m["id"] for m in c.get("/api/models").json()["models"]}
+    tiny_gguf(tmp / "aux-Qwen4-35B-A3B-Q8_0.gguf", arch="dflash", name="Qwen4 35B A3B DFlash2")
+    r = c.post("/api/models/import", json={"path": str(tmp / "aux-Qwen4-35B-A3B-Q8_0.gguf")})
+    assert r.status_code == 400, r.text
+    assert "is a draft model" in r.text and "cannot answer on its own" in r.text, r.text
+    assert {m["id"] for m in c.get("/api/models").json()["models"]} == before

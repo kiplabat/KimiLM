@@ -53,11 +53,12 @@ type AreaProps = {
   onUnzoom?: () => void;
   empty?: string;
   minTop?: number;             // the y axis reaches at least this (so a quiet chart does not magnify noise)
+  levels?: { value: number; label: string }[];   // 2.54.0: named heights drawn across the chart (where memory ends)
 };
 
 /** Areas over time with a crosshair. Several series are drawn over each other, or stacked when they add up to a
  *  whole (KimiLM + everything else). Drag across it to zoom into that time; double-click to go back. */
-export function AreaChart({ t, series, height, stacked, yMax, format, axisFormat, marks = [], domain, onZoom, onUnzoom, empty, minTop = 0 }: AreaProps) {
+export function AreaChart({ t, series, height, stacked, yMax, format, axisFormat, marks = [], domain, onZoom, onUnzoom, empty, minTop = 0, levels = [] }: AreaProps) {
   const [box, width] = useWidth<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
   const [brush, setBrush] = useState<[number, number] | null>(null);
@@ -158,6 +159,10 @@ export function AreaChart({ t, series, height, stacked, yMax, format, axisFormat
         </g>)}
         {xt.map((v, k) => <text key={k} x={sx(v)} y={H - 5} className="chart-axis"
           textAnchor={k === 0 ? "start" : k === xt.length - 1 ? "end" : "middle"}>{clock(v, x1 - x0 < 1800)}</text>)}
+        {levels.filter((l) => l.value > 0 && l.value <= top).map((l) => <g key={l.label}>
+          <line x1={pad.l} x2={W - pad.r} y1={sy(l.value)} y2={sy(l.value)} stroke="currentColor" strokeOpacity={0.55} strokeDasharray="5 4" />
+          <text x={W - pad.r - 4} y={sy(l.value) - 4} textAnchor="end" className="chart-axis" fillOpacity={0.9}>{l.label}</text>
+        </g>)}
         {marks.map((m, k) => m.t >= x0 && m.t <= x1 && <g key={k} className={`chart-mark mark-${m.kind || "info"}`}>
           <line x1={sx(m.t)} x2={sx(m.t)} y1={pad.t} y2={pad.t + ih} />
           <circle cx={sx(m.t)} cy={pad.t + 3} r={3} />
