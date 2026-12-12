@@ -112,6 +112,37 @@ def sparse_share(meta=None, name=None):
     return None
 
 
+# 2.54.0: GGUF files that are parts or helpers of a model, not a model one can talk to. Reported on 12 December:
+# in unsloth/Qwen4-35B-A3B-GGUF (models of 21 to 113 GB) the app recommended MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf,
+# 431 MB: a draft model, the only "Q8_0" that fitted. It loads only beside its target model, so every chat and
+# every evaluation on it failed ("failed to create_context").
+HELPER_FOLDERS = {"mtp", "dflash", "dflash2", "dspark", "draft", "drafts", "drafter", "drafters", "engram",
+                  "speculative", "imatrix", "mmproj", "lora", "loras", "adapters"}
+HELPER_NAME = re.compile(r"^(mmproj|dflash2?|dspark|mtp|eagle3?|draft|drafter|engram|imatrix|lora|adapter)[-_.]"
+                         r"|[-_.](mmproj|dflash2?|dspark|drafter|imatrix|engram)([-_.]|$)", re.I)
+# architectures (general.architecture) that only work beside another model
+HELPER_ARCHS = {"dflash": "a draft model: a small helper that makes one particular model answer faster",
+                "clip": "the vision part of a model", "mmproj": "the vision part of a model"}
+
+
+def helper_kind(path):
+    """What a GGUF file in a repository is when it is not a model: 'vision', 'draft' or 'other'; None for a
+    model. By its name and folder only (the file is not opened)."""
+    p = Path(str(path))
+    name = p.name.lower()
+    if "mmproj" in name:
+        return "vision"
+    folders = {part.lower() for part in p.parts[:-1]}
+    if HELPER_NAME.search(p.stem) or folders & HELPER_FOLDERS:
+        return "draft" if re.search(r"dflash|dspark|mtp|eagle|draft", name + " " + " ".join(folders)) else "other"
+    return None
+
+
+def helper_arch(meta):
+    """Why a GGUF file cannot be used as a model on its own, from its header; None when it can."""
+    return HELPER_ARCHS.get(str((meta or {}).get("architecture") or "").lower())
+
+
 def pick_mmproj(entries):
     """Best vision projector file from a repo listing: F16 first (what llama.cpp recommends)."""
     if not entries:
@@ -199,6 +230,9 @@ class Models:
             meta = gguf.read_metadata(path)
         except Exception as exc:
             raise ValueError(f"That file is not a usable GGUF model ({exc})") from exc
+        why = helper_arch(meta)
+        if why:                                  # 2.54.0: said when it is added, not at every load that fails
+            raise ValueError(f"{path.name} is {why}. It cannot answer on its own: add the model it belongs to.")
         files = files or [str(path)]
         size = sum(Path(f).stat().st_size for f in files if Path(f).exists())
         for row in self.db.all("SELECT * FROM models"):
@@ -294,13 +328,17 @@ class Models:
     async def repo_files(self, repo):
         """GGUF files in a repository, grouped so split models (-00001-of-00003) appear once."""
         tree = await fetch_json(f"{HF}/api/models/{repo}/tree/main?recursive=true", self._hf_headers())
-        groups = {}
+        groups, helpers = {}, []
         for f in tree:
             path = f.get("path", "")
             if f.get("type") != "file" or not path.endswith(".gguf"):
                 continue
             name = Path(path).name
-            if "mmproj" in name.lower():
+            kind = helper_kind(path)
+            if kind:                             # a vision part, a draft model, an n-gram table: not a model
+                if kind != "vision":
+                    helpers.append({"path": path, "kind": kind,
+                                    "size": (f.get("lfs") or {}).get("size") or f.get("size") or 0})
                 continue
             size = (f.get("lfs") or {}).get("size") or f.get("size") or 0
             sha = (f.get("lfs") or {}).get("oid")
@@ -323,12 +361,16 @@ class Models:
             rec["recommended"] = True
         best = pick_mmproj(mmproj)
         return {"repo": repo, "files": files, "mmproj": mmproj, "vision": bool(best),
-                "mmproj_file": best, "hardware": hw}
+                "mmproj_file": best, "hardware": hw, "helpers": helpers}
 
     def recommend_file(self, files, hw):
         """The best quality file that fits comfortably (Q4_K_M is the usual sweet spot)."""
         order = ["Q4_K_M", "UD-Q4_K_XL", "Q4_K_S", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q3_K_M", "UD-Q3_K_XL",
                  "IQ3_XXS", "UD-Q2_K_XL", "IQ2_M", "Q8_0", "MXFP4", "MXFP4_MOE"]
+        # 2.54.0: a file under a hundredth of the repository's largest is not one of its quantizations (a helper
+        # the name did not give away): never the recommended one
+        top = max((f["size"] for f in files), default=0)
+        files = [f for f in files if f["size"] >= top / 100]
         small = files and min(f["size"] for f in files) < 2.5 * 2**30
         if small:   # small models: higher precision costs little
             order = ["Q8_0", "Q6_K", "Q5_K_M"] + order

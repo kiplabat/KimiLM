@@ -594,6 +594,11 @@ class Runtime:
         server.need_bytes = self._need_bytes(model, plan)
         cmd = self._command(model, plan, server.port)
         started = None
+        refused = self.not_a_model(model)
+        if refused:                               # no process is started for a file that is not a model
+            self.status = {"state": "failed", "model_id": model["id"], "error": refused}
+            self._publish()
+            raise RuntimeError_(refused)
         self.status = {"state": "loading", "model_id": model["id"], "backend": plan["backend"], "since": time.time()}
         self._publish()
         log = self.log_path.open("ab")
@@ -685,6 +690,19 @@ class Runtime:
                  "kv_on": s.plan.get("kv_on"), "moe_cpu": s.plan.get("moe_cpu"),
                  "speed": {k: s.plan.get(k) for k in ("threads", "threads_batch", "kv_type", "spec", "priority")}}
                 for s in self.servers.values()]
+
+    @staticmethod
+    def not_a_model(model):
+        """Why this file cannot be loaded as a model (2.54.0), or None: a draft model or a vision part that was
+        added as a model before the app told them apart."""
+        from .models import helper_arch, helper_kind
+        why = helper_arch(model.get("meta"))
+        if not why and helper_kind(Path(str(model.get("path") or "")).name) == "draft":
+            why = "a draft model: a small helper that makes one particular model answer faster"
+        if not why:
+            return None
+        return (f"{Path(str(model.get('path') or model.get('id'))).name} is {why}. It cannot answer on its own. "
+                "Remove it in Models and download the model itself (in its repository, the files of many gigabytes).")
 
     def friendly_error(self, tail):
         low = tail.lower()

@@ -97,6 +97,10 @@ export default function Performance() {
   };
   const tail = (k: string) => rows.slice(-60).map((r) => r[k] as number | null);
   const memTotal = latest?.mem_total_mb || info?.ram_mb || 0;
+  // 2.54.0: virtual memory (swap) is part of what the Memory tile and chart show: how much there is beyond the
+  // computer's own memory, of what kind, and how much of it is in use
+  const swapTotal = latest?.swap_total_mb ?? info?.swap_mb ?? 0;
+  const swapKinds = [info?.swap_compressed_mb ? `${fmt.mb(info.swap_compressed_mb)} compressed` : "", info?.swap_drive_mb ? `${fmt.mb(info.swap_drive_mb)} on the drive` : ""].filter(Boolean).join(", ");
   const isWide = (id: string) => wide.includes(id);
   const flip = (id: string) => setWide(isWide(id) ? wide.filter((x) => x !== id) : [...wide, id]);
   const props = (id: string) => ({ id, wide: isWide(id), onWide: () => flip(id) });
@@ -139,7 +143,7 @@ export default function Performance() {
           sub={cpu ? `KimiLM ${fmt.pct(latest?.kimilm_cpu || 0)} · peak ${fmt.pct(cpu.max)}` : ""}
           title={`${info?.cpu || ""} · ${info?.cores || "?"} cores, ${info?.threads || "?"} threads${latest?.cpu_mhz ? ` · ${latest.cpu_mhz} MHz` : ""}`} />
         <Tile label="Memory" value={latest ? fmt.mb(latest.mem_used_mb) : "—"} spark={<Spark values={tail("mem_used_mb")} max={memTotal} color="var(--s2)" />}
-          sub={latest ? `of ${fmt.mb(memTotal)} · KimiLM ${fmt.mb(latest.kimilm_mem_mb || 0)}` : ""}
+          sub={latest ? `of ${fmt.mb(memTotal)} · KimiLM ${fmt.mb(latest.kimilm_mem_mb || 0)}${swapTotal ? ` · virtual ${fmt.mb(latest.swap_used_mb || 0)} of ${fmt.mb(swapTotal)}` : ""}` : ""}
           tone={latest && memTotal && latest.mem_avail_mb / memTotal < 0.08 ? "bad" : latest && memTotal && latest.mem_avail_mb / memTotal < 0.15 ? "warn" : undefined} />
         <Tile label={gpuIsClock ? "Graphics clock" : "Graphics"} value={(gpuIsClock ? latest?.gpu_clock : latest?.gpu) != null ? fmt.pct(gpuIsClock ? latest.gpu_clock : latest.gpu) : "—"}
           spark={<Spark values={tail(gpuIsClock ? "gpu_clock" : "gpu")} max={100} color="var(--s7)" />}
@@ -168,11 +172,13 @@ export default function Performance() {
             series={[{ key: "k", label: "KimiLM and its models", color: SLOTS[0], values: col("kimilm_cpu") },
               { key: "o", label: "Everything else", color: OTHER, values: diff("cpu", "kimilm_cpu") }]} />}
         </ChartCard>
-        <ChartCard {...props("mem")} title="Memory" help={latest ? `${fmt.mb(latest.mem_avail_mb)} free of ${fmt.mb(memTotal)}${latest.slice_max_mb ? ` · KimiLM may use up to ${fmt.mb(latest.slice_max_mb)} (KimiOS)` : ""}${latest.swap_used_mb ? ` · ${fmt.mb(latest.swap_used_mb)} swapped` : ""}` : ""}
-          legend={<Legend items={[{ label: "KimiLM and its models", color: SLOTS[1] }, { label: "Everything else", color: OTHER }]} />}>
-          {(h: number) => <AreaChart {...chartBase} height={h} stacked yMax={memTotal || undefined} format={fmt.mb}
+        <ChartCard {...props("mem")} title="Memory" help={latest ? `${fmt.mb(latest.mem_avail_mb)} free of ${fmt.mb(memTotal)}${swapTotal ? ` · virtual memory ${fmt.mb(swapTotal)} more${swapKinds ? ` (${swapKinds})` : ""}, ${fmt.mb(latest.swap_used_mb || 0)} in use` : " · no virtual memory"}${latest.slice_max_mb ? ` · KimiLM may use up to ${fmt.mb(latest.slice_max_mb)} (KimiOS)` : ""}` : ""}
+          legend={<Legend items={[{ label: "KimiLM and its models", color: SLOTS[1] }, { label: "Everything else", color: OTHER }, ...(swapTotal ? [{ label: "Moved to virtual memory", color: SLOTS[3] }] : [])]} />}>
+          {(h: number) => <AreaChart {...chartBase} height={h} stacked yMax={(memTotal + swapTotal) || undefined} format={fmt.mb}
+            levels={swapTotal && memTotal ? [{ value: memTotal, label: `memory ${fmt.mb(memTotal)} · above this line: virtual memory` }] : []}
             series={[{ key: "k", label: "KimiLM and its models", color: SLOTS[1], values: col("kimilm_mem_mb") },
-              { key: "o", label: "Everything else", color: OTHER, values: diff("mem_used_mb", "kimilm_mem_mb") }]} />}
+              { key: "o", label: "Everything else", color: OTHER, values: diff("mem_used_mb", "kimilm_mem_mb") },
+              ...(swapTotal ? [{ key: "s", label: "Moved to virtual memory", color: SLOTS[3], values: col("swap_used_mb") }] : [])]} />}
         </ChartCard>
         <ChartCard {...props("gpu")} title={gpuIsClock ? "Graphics (clock)" : "Graphics"}
           help={gpuIsClock ? "This driver reports how fast the graphics run, not how busy they are; KimiOS reads busy time." : (latest?.gpus || []).map((g: any) => `${g.label || g.name}${g.mem_used_mb != null ? ` · ${fmt.mb(g.mem_used_mb)}${g.mem_total_mb ? ` of ${fmt.mb(g.mem_total_mb)}` : ""}` : ""}`).join(" · ") || "No graphics reading on this system"}

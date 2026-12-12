@@ -23,7 +23,7 @@ from pathlib import Path
 
 import psutil
 
-from .hardware import NO_WINDOW, cpu_name, gpus as list_gpus
+from .hardware import NO_WINDOW, cpu_name, gpus as list_gpus, virtual_memory
 
 FINE_SECONDS = 3600          # one sample a second for an hour
 COARSE_MINUTES = 1440        # one a minute for a day
@@ -202,6 +202,8 @@ class Telemetry:
         self.info = {"cpu": cpu_name(), "cores": psutil.cpu_count(logical=False) or 1,
                      "threads": psutil.cpu_count() or 1, "ram_mb": int(vm.total / 2**20),
                      "swap_mb": int(psutil.swap_memory().total / 2**20),
+                     # 2.54.0: of what kind the virtual memory is (compressed memory, a file or partition on a drive)
+                     **{k: v for k, v in virtual_memory().items() if k in ("swap_compressed_mb", "swap_drive_mb")},
                      "gpus": [{k: g.get(k) for k in ("name", "vram_mb", "integrated", "vendor")} for g in cards],
                      "os": f"{platform.system()} {platform.release()}", "interval": self.interval}
         try:
@@ -410,7 +412,9 @@ class Telemetry:
         s["mem_avail_mb"] = int(vm.available / 2**20)
         s["mem_total_mb"] = int(vm.total / 2**20)
         try:
-            s["swap_used_mb"] = int(psutil.swap_memory().used / 2**20)
+            sw = psutil.swap_memory()
+            s["swap_used_mb"] = int(sw.used / 2**20)
+            s["swap_total_mb"] = int(sw.total / 2**20)     # 2.54.0: it can change while the app runs (kimios-swap set)
         except Exception:
             s["swap_used_mb"] = None
 

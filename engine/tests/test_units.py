@@ -2377,3 +2377,72 @@ def test_the_weather_tool_gives_code_the_numbers():
         assert asyncio.run(web.weather(ctx, ["Nairobi"], as_json="false")).startswith("Nairobi, ")
     finally:
         server.shutdown()
+
+
+# ---------------------------------------------------------------------------------------------- 2.54.0
+def test_a_models_helper_files_are_not_offered_as_models():
+    """Reported on 12 December: in unsloth/Qwen4-35B-A3B-GGUF the app recommended a 431 MB draft model, the only
+    "Q8_0" that fitted; every chat and evaluation on it failed to load."""
+    from types import SimpleNamespace as NS
+    from kimilm.models import Models, helper_arch, helper_kind
+    for path, kind in (("MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf", "draft"), ("dflash-Qwen4-35B-A3B-Q4_K_M.gguf", "draft"),
+                       ("MTP/mtp-Qwen4-35B-A3B-Q4_K.gguf", "draft"), ("mmproj-Qwen4-35B-A3B-F16.gguf", "vision"),
+                       ("engram/Qwen4-35B-A3B-engram-Q8_0.gguf", "other"), ("Qwen4-35B-A3B.imatrix.gguf", "other"),
+                       ("LFM2.5-VL-3B-DFlash-drafter.gguf", "draft"), ("dflash-draft-3.6-q8_0.gguf", "draft"),
+                       ("Qwen4-35B-A3B-UD-Q4_K_M.gguf", None), ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", None),
+                       ("Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf", None), ("gemma-4-26B-A4B-agentic.i1-Q3_K_M.gguf", None),
+                       ("Qwen3.5-9B-Q4_K_M.gguf", None), ("Storyteller-First-Draft-12B-Q4_K_M.gguf", None)):
+        assert helper_kind(path) == kind, (path, helper_kind(path))
+    assert "draft model" in helper_arch({"architecture": "dflash"}) and helper_arch({"architecture": "qwen35moe"}) is None
+    # the repository of the report: the recommended file is a model, never the helper that happens to fit
+    GB = 2**30
+    tree = [{"type": "file", "path": p, "size": int(s * GB)} for p, s in (
+        ("Qwen4-35B-A3B-UD-IQ1_S.gguf", 21.3), ("Qwen4-35B-A3B-UD-Q3_K_XL.gguf", 30.9),
+        ("Qwen4-35B-A3B-UD-Q4_K_M.gguf", 35.2), ("Qwen4-35B-A3B-Q8_0.gguf", 60.0),
+        ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 18.0),
+        ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", 18.2),
+        ("MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf", 0.431), ("MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf", 0.24),
+        ("MTP/mtp-Qwen4-35B-A3B-Q4_K.gguf", 1.58), ("mmproj-F16.gguf", 0.9), ("README.md", 0.0))]
+    models = object.__new__(Models)
+    models.db = NS(setting=lambda k, d=None: d)
+    models._hf_headers = lambda: {}
+    import kimilm.models as M
+    real_fetch, real_snap = M.fetch_json, None
+    hw = {"ram_mb": 31 * 1024, "gpus": []}
+
+    async def fake_fetch(url, headers=None):
+        return tree
+    M.fetch_json = fake_fetch
+    import kimilm.hardware as H
+    real_snap, H.snapshot = H.snapshot, lambda: hw
+    try:
+        out = asyncio.run(models.repo_files("unsloth/Qwen4-35B-A3B-GGUF"))
+    finally:
+        M.fetch_json, H.snapshot = real_fetch, real_snap
+    names = [f["file"] for f in out["files"]]
+    assert names == ["Qwen4-35B-A3B-UD-IQ1_S.gguf", "Qwen4-35B-A3B-UD-Q3_K_XL.gguf", "Qwen4-35B-A3B-UD-Q4_K_M.gguf",
+                     "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL.gguf", "Qwen4-35B-A3B-Q8_0.gguf"], names
+    assert sorted(h["path"] for h in out["helpers"]) == ["MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf",
+                                                         "MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf", "MTP/mtp-Qwen4-35B-A3B-Q4_K.gguf"]
+    assert out["vision"] and len(next(f for f in out["files"] if "XL-" not in f["file"] and "Q4_K_XL" in f["file"])["parts"]) == 2
+    fits = {f["file"]: f["fit"]["cpu"] for f in out["files"]}
+    assert fits["Qwen4-35B-A3B-UD-IQ1_S.gguf"] == "tight" and fits["Qwen4-35B-A3B-UD-Q4_K_M.gguf"] == "drive"   # a mixture of experts
+    assert not any(f.get("recommended") for f in out["files"] if f["size"] < GB)
+    # a helper whose name gives nothing away is still never the recommended file: far too small to be a quantization
+    files = [{"file": "model-Q4_K_M.gguf", "quant": "Q4_K_M", "size": 40 * GB, "fit": {"cpu": "too_big", "gpu": None}},
+             {"file": "aux-Q8_0.gguf", "quant": "Q8_0", "size": int(0.3 * GB), "fit": {"cpu": "fits", "gpu": None}}]
+    assert models.recommend_file(files, hw) is None
+    small = [{"file": "tiny-Q4_K_M.gguf", "quant": "Q4_K_M", "size": int(0.8 * GB), "fit": {"cpu": "fits", "gpu": None}},
+             {"file": "tiny-Q8_0.gguf", "quant": "Q8_0", "size": int(1.4 * GB), "fit": {"cpu": "fits", "gpu": None}}]
+    assert models.recommend_file(small, hw)["file"] == "tiny-Q8_0.gguf"                 # small models: as before
+
+
+def test_a_helper_file_is_refused_with_its_reason_not_started():
+    from kimilm.runtime import Runtime
+    said = Runtime.not_a_model({"id": "dflash-qwen4-35b-a3b-q8-0", "meta": {"architecture": "dflash"},
+                                "path": "/models/unsloth__Qwen4-35B-A3B-GGUF/dflash-Qwen4-35B-A3B-Q8_0.gguf"})
+    assert "dflash-Qwen4-35B-A3B-Q8_0.gguf is a draft model" in said and "cannot answer on its own" in said
+    # one added before its header was read for this: its name is enough
+    assert Runtime.not_a_model({"id": "x", "meta": {}, "path": "/m/dflash-Qwen4-35B-A3B-Q8_0.gguf"})
+    assert Runtime.not_a_model({"id": "q", "meta": {"architecture": "qwen35moe"}, "path": "/m/Qwen3.6-35B-A3B-Q4_K_M.gguf"}) is None
+    assert Runtime.not_a_model({"id": "q", "meta": {"architecture": "qwen3next"}, "path": "/m/Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf"}) is None
