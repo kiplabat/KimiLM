@@ -16,7 +16,7 @@ import re
 from datetime import date
 
 from .db import new_id, now
-from .llm import LLMError
+from .llm import LLMError, estimate_tokens
 
 SECRET_RE = re.compile(r"(dv_(sk|co)_\w+|sk-[A-Za-z0-9]{16,}|ghp_\w{20,}|hf_\w{20,}|AKIA[0-9A-Z]{16}|"
                        r"password\s*[:=]|\b\d{12,19}\b|-----BEGIN)", re.I)
@@ -238,7 +238,9 @@ class Memory:
             return []
         from .cloud import USAGE
         USAGE.set({"chat_id": chat_id, "purpose": "memory"})
-        async with self.app.runtime.lease(model_id, as_loaded=True):   # never reloads a model just to learn
+        # need (2.55.0): a model whose replies share one pool lets small work like this in at once
+        async with self.app.runtime.lease(model_id, as_loaded=True,   # never reloads a model just to learn
+                                          need=estimate_tokens(system + user) + 400 + 256):
             try:
                 out = await self.app.llm.json([{"role": "system", "content": system},
                                                {"role": "user", "content": user}], schema, max_tokens=400)
@@ -329,7 +331,8 @@ class Memory:
         user = (f"Task: {title}\nAlready known lessons:\n" + ("\n".join(f"- {k}" for k in known) or "(none)") +
                 f"\n\nOutcome:\n{outcome_text[-3500:]}")
         try:
-            async with self.app.runtime.lease(model_id, as_loaded=True):
+            async with self.app.runtime.lease(model_id, as_loaded=True,
+                                              need=estimate_tokens(system + user) + 300 + 256):
                 out = await self.app.llm.json([{"role": "system", "content": system},
                                                {"role": "user", "content": user}], LESSON_SCHEMA, max_tokens=300)
         except Exception:

@@ -61,7 +61,12 @@ class Snapshots:
             self.tag, model.get("path"), model.get("size"), server.plan.get("kv_type") or "f16",
             server.plan.get("backend"), server.plan.get("compute")))
         slots = int(server.plan.get("parallel") or 1)
-        if slots > 1:
+        if server.plan.get("pooled"):
+            # 2.55.0: a state saved by a model whose replies share one pool restores into any slot of any such
+            # server, whatever its number of slots and the size of its pool (measured on b12207 between 1, 2, 4
+            # and 8 slots and pools of 8,192 to 32,768 tokens), and not into a server with a share per slot.
+            ident += "|pool"
+        elif slots > 1:
             # A state saved by a server with one number of reply slots does not load into a server with another
             # (measured on llama.cpp b12207: "No available space in KV cache or invalid slot save file" between
             # 1, 2, 3 and 4 slots; any slot of the same server, and a larger context, are fine). Files of

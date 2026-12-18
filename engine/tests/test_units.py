@@ -2446,3 +2446,300 @@ def test_a_helper_file_is_refused_with_its_reason_not_started():
     assert Runtime.not_a_model({"id": "x", "meta": {}, "path": "/m/dflash-Qwen4-35B-A3B-Q8_0.gguf"})
     assert Runtime.not_a_model({"id": "q", "meta": {"architecture": "qwen35moe"}, "path": "/m/Qwen3.6-35B-A3B-Q4_K_M.gguf"}) is None
     assert Runtime.not_a_model({"id": "q", "meta": {"architecture": "qwen3next"}, "path": "/m/Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf"}) is None
+
+
+# ---------------------------------------------------------------------------------------------- 2.55.0
+def _pool_plan(**more):
+    from kimilm.runtime import PLAN_KEYS
+    return {**{k: None for k in PLAN_KEYS}, "pooled": True, "hybrid": False, "ctx": 12288, "parallel": 2,
+            "threads": 4, "exe": "llama-server", "compute": "cpu", **more}
+
+
+def test_a_loaded_model_is_one_pool_of_context_that_replies_book():
+    """Asked on 18 December: agents that use the same model should share the model that is loaded. Its weights
+    were shared since 2.31.0; its context was cut into equal shares fixed at load, so a wider team or one larger
+    reply meant loading the model again. Now it is one pool, and each reply books what it needs."""
+    from kimilm.runtime import Runtime, Server, pool_slots, pool_tokens
+    plan = _pool_plan()
+    assert pool_tokens(plan) == 24576 and pool_slots(plan) == 6          # a slot for every 4,096 tokens
+    assert pool_slots({**plan, "hybrid": True}) == 4                     # hybrid models keep checkpoints per slot
+    assert pool_slots({**plan, "pooled": False}) == 2                    # switched off: a share for each, as before
+    assert pool_slots(_pool_plan(ctx=4096, parallel=1)) == 1
+    assert pool_slots(_pool_plan(ctx=32768, parallel=4)) == 8            # never more than eight
+    # the model server is started with one pool, and with a share for each slot when switched off
+    rt = object.__new__(Runtime)
+    rt.api_key = "k"
+    cmd = rt._command({"id": "m", "path": "/m.gguf"}, plan, 1234)
+    assert "--kv-unified" in cmd and "--no-cache-idle-slots" in cmd and "--no-kv-unified" not in cmd
+    assert cmd[cmd.index("-c") + 1] == "24576" and cmd[cmd.index("-np") + 1] == "6"
+    cmd = rt._command({"id": "m", "path": "/m.gguf"}, {**plan, "pooled": False}, 1234)
+    assert "--no-kv-unified" in cmd and "--kv-unified" not in cmd and cmd[cmd.index("-np") + 1] == "2"
+
+    async def scene():
+        s = Server({"id": "m"}, plan, "k")
+        # it serves every request whose one reply fits the pool, however many at once the request hoped for
+        assert s.serves({**plan, "ctx": 16384, "parallel": 4}) and s.serves({**plan, "ctx": 24576, "parallel": 1})
+        assert not s.serves({**plan, "ctx": 32768}) and not s.serves({**plan, "threads": 3})
+        fixed = Server({"id": "m"}, {**plan, "pooled": False}, "k")
+        assert fixed.serves({**plan, "pooled": False, "ctx": 8192}) and not fixed.serves({**plan, "pooled": False, "ctx": 16384})
+        assert not fixed.serves({**plan, "pooled": False, "parallel": 3})            # as before 2.55.0
+        leave = {}
+
+        async def run(name, need, owner, got):
+            assert s.admits(need), name
+            task = s.hold(need, owner)
+            got[name] = s.slots[task]
+            leave[name] = asyncio.Event()
+            await leave[name].wait()
+            s.let_go(task)
+
+        async def start(name, need, owner, got):
+            t = asyncio.create_task(run(name, need, owner, got))
+            await asyncio.sleep(0)
+            return t
+
+        got = {}
+        a = await start("a", 12288, "chat-a", got)
+        b = await start("b", 8192, "chat-b", got)
+        assert got == {"a": 0, "b": 1} and s.in_use == 20480 and s.users == 2
+        assert not s.admits(8192) and s.admits(4096)                     # 20,480 of 24,576 are spoken for
+        leave["b"].set()
+        await b
+        assert s.admits(8192) and s.in_use == 12288
+        # a chat comes back to its own slot; somebody new gets a slot nobody used; a's conversation stays put
+        again = {}
+        b2 = await start("b", 8192, "chat-b", again)
+        z = await start("z", 4096, "chat-z", again)
+        assert again == {"b": 1, "z": 2}
+        for name in ("a", "b", "z"):
+            leave[name].set()
+        await asyncio.gather(a, b2, z)
+        assert s.users == 0 and s.in_use == 0 and not s.booked and not s.slots
+        back = {}
+        a2 = await start("a", 12288, "chat-a", back)
+        assert back == {"a": 0}
+        # every slot used once: a newcomer takes the one used longest ago among the free ones
+        more = {}
+        tasks = [await start(n, 2048, n, more) for n in ("p", "q", "r")]
+        assert [more[n] for n in ("p", "q", "r")] == [3, 4, 5]
+        for n in ("p", "q", "r"):
+            leave[n].set()
+        await asyncio.gather(*tasks)
+        y = await start("y", 2048, "chat-y", more)
+        assert more["y"] == 1                                            # b's, left first; never a's, which is in use
+        leave["a"].set(), leave["y"].set()
+        await asyncio.gather(a2, y)
+        # every slot taken: no room, whatever the pool says
+        many = Server({"id": "m"}, _pool_plan(ctx=8192, parallel=1), "k")
+        assert many.n_slots == 2
+        t1, t2 = await start_on(many, 1024), await start_on(many, 1024)
+        assert not many.admits(1024)
+        for t, ev in (t1, t2):
+            ev.set()
+            await t
+
+    async def start_on(server, need):
+        ev = asyncio.Event()
+
+        async def run():
+            task = server.hold(need)
+            await ev.wait()
+            server.let_go(task)
+        t = asyncio.create_task(run())
+        await asyncio.sleep(0)
+        return t, ev
+    asyncio.run(scene())
+
+
+def test_runs_take_turns_on_a_loaded_model_and_it_loads_again_only_for_a_reply_larger_than_its_pool():
+    from types import SimpleNamespace as NS
+    from kimilm import runtime as R
+    GB = 2**30
+    settings = {"max_loaded_models": 3, "spare_slots": 1}
+
+    async def scene():
+        rt = object.__new__(R.Runtime)
+        rt.db = NS(setting=lambda k, d=None: settings.get(k, d), update=lambda *a, **k: None,
+                   get=lambda table, mid: {"id": mid, "path": "/m.gguf", "settings": {}})
+        rt.bus = NS(publish=lambda *a, **k: None)
+        rt.servers, rt.loading, rt.queues, rt.reserved = {}, {}, {}, 0
+        rt.cond, rt.cloud, rt.status, rt.last_server, rt.last_used = asyncio.Condition(), None, {"state": "idle"}, None, 0
+        rt._free_bytes = lambda: 64 * GB
+        rt._need_bytes = lambda model, plan: GB
+        rt.plan = lambda model, compute, overrides: _pool_plan(**{"ctx": 8192, "parallel": 1, **(overrides or {})})
+        loads = []
+
+        async def start(model, plan):
+            s = R.Server(model, plan, "k")
+            s.proc = NS(poll=lambda: None, terminate=lambda: None, wait=lambda t=None: 0, kill=lambda: None)
+            loads.append((plan["ctx"], plan["parallel"]))
+            rt.servers[model["id"]] = s
+            return s
+        rt._start = start
+        order, said, leave = [], [], {}
+
+        async def run(name, ctx, hoped=1):
+            leave[name] = asyncio.Event()
+            async with rt.lease("m", overrides={"ctx": ctx, "parallel": hoped}, owner=name,
+                                on_wait=lambda text: said.append((name, text))) as server:
+                order.append(name)
+                assert R.Runtime.limit_for(server) == ctx and R.Runtime.slot_for(server) is not None
+                await leave[name].wait()
+
+        async def go(name, ctx, hoped=1):
+            t = asyncio.create_task(run(name, ctx, hoped))
+            for _ in range(20):
+                await asyncio.sleep(0)
+            return t
+
+        async def end(name, task):
+            leave[name].set()
+            await task
+            for _ in range(20):
+                await asyncio.sleep(0)
+
+        planner = await go("planner", 8192)
+        assert loads == [(8192, 2)]                                 # loaded once, with room for one more reply
+        server = rt.servers["m"]
+        slot = server.slots[next(iter(server.slots))]
+        await end("planner", planner)
+        # a team of three that hoped to run four at once: no loading again; two at a time on the pool there is
+        a1, a2, a3 = [await go(n, 8192, 4) for n in ("a1", "a2", "a3")]
+        assert order == ["planner", "a1", "a2"] and loads == [(8192, 2)] and rt.servers["m"] is server
+        assert said == [("a3", "Waiting for room on m: 2 runs are using 16,384 of its 16,384 tokens of context; "
+                               "this needs 8,192…")]
+        # small background work (learning from a chat) is let in at once and books nothing, and it uses the
+        # model as it is loaded even when the settings have changed meanwhile: it never loads it again
+        seen = {}
+
+        async def learn():
+            async with rt.lease("m", as_loaded=True, need=1500) as s:
+                seen["light"] = (R.Runtime.limit_for(s), s.in_use, s.users)
+        await asyncio.wait_for(learn(), 2)
+        assert seen["light"] == (2048, 16384, 3)
+        planned = rt.plan
+        rt.plan = lambda model, compute, overrides: {**planned(model, compute, overrides), "pooled": False}
+        await asyncio.wait_for(learn(), 2)
+        rt.plan = planned
+        assert loads == [(8192, 2)] and rt.servers["m"] is server and server.users == 2
+        await end("a1", a1)
+        assert order[-1] == "a3"
+        # the planner looks at a result while two agents work: it waits its turn and gets its own slot back
+        again = await go("planner", 8192)
+        await end("a2", a2)
+        assert order[-1] == "planner" and server.slots[again] == slot
+        await end("a3", a3)
+        # first come, first served: a small request does not slip past a large one that waits
+        large = await go("large", 16384)
+        small = await go("small", 4096)
+        assert order[-1] == "planner" and len(rt.queues["m"]) == 2
+        await end("planner", again)
+        assert order[-1] == "large" and loads == [(8192, 2)]        # a reply of the whole pool, without loading again
+        await end("large", large)
+        assert order[-1] == "small"
+        # a waiting lease that is stopped gives up its place
+        blocked = await go("blocked", 16384)
+        blocked.cancel()
+        await asyncio.gather(blocked, return_exceptions=True)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert rt.queues["m"] == []
+        await end("small", small)
+        # one reply larger than the whole pool: now, and only now, the model loads again
+        huge = await go("huge", 32768)
+        assert loads == [(8192, 2), (32768, 2)] and rt.servers["m"] is not server and rt.servers["m"].pool == 65536
+        await end("huge", huge)
+        # a run sizing its team asks how many replies the loaded model holds, not what memory would allow
+        rt.ceiling = lambda mid: 65536
+        assert rt.pool_holds("m", 12000) == 5 and rt.pool_holds("m", 30000) == 2 and rt.pool_holds("m", 60000) == 1
+        assert rt.pool_holds("m", 100000, top=131072) is None and rt.pool_holds("other", 8000) is None
+    asyncio.run(scene())
+
+
+def test_prompt_snapshots_move_between_pooled_models():
+    from types import SimpleNamespace as NS
+    from kimilm.snapshots import Snapshots
+    snap = object.__new__(Snapshots)
+    snap.tag = "b1"
+    model = {"path": "/m.gguf", "size": 5}
+    messages = [{"role": "system", "content": "You are an agent. " * 400}]
+    def name(**plan):
+        return snap.key(NS(plan={"kv_type": "f16", "backend": "cpu", "compute": "cpu", **plan}), model, messages, None)[0]
+    assert name(pooled=True, parallel=1) == name(pooled=True, parallel=2) == name(pooled=True, parallel=4)
+    assert name(pooled=False, parallel=2) != name(pooled=False, parallel=3)        # as measured for fixed shares
+    assert name(pooled=True, parallel=2) not in (name(pooled=False, parallel=1), name(pooled=False, parallel=2))
+
+
+def test_work_started_by_a_lease_holder_runs_under_its_booking_and_never_waits_for_it():
+    """With leases that wait for room, a run that holds a model and waits for work it started in another task
+    (tool calls side by side, an app asking the model) would wait for itself. Such work joins the lease it was
+    started under; the model server takes the requests of one reply slot one after the other."""
+    from types import SimpleNamespace as NS
+    from kimilm import runtime as R
+    GB = 2**30
+
+    async def scene():
+        rt = object.__new__(R.Runtime)
+        rt.db = NS(setting=lambda k, d=None: {"max_loaded_models": 3, "spare_slots": 1}.get(k, d),
+                   update=lambda *a, **k: None, get=lambda table, mid: {"id": mid, "path": "/m.gguf", "settings": {}})
+        rt.bus = NS(publish=lambda *a, **k: None)
+        rt.servers, rt.loading, rt.queues, rt.reserved = {}, {}, {}, 0
+        rt.cond, rt.cloud, rt.status, rt.last_server, rt.last_used = asyncio.Condition(), None, {"state": "idle"}, None, 0
+        rt._free_bytes, rt._need_bytes = (lambda: 64 * GB), (lambda model, plan: GB)
+        rt.plan = lambda model, compute, overrides: _pool_plan(**{"ctx": 8192, "parallel": 1, **(overrides or {})})
+
+        async def start(model, plan):
+            s = R.Server(model, plan, "k")
+            s.proc = NS(poll=lambda: None, terminate=lambda: None, wait=lambda t=None: 0, kill=lambda: None)
+            rt.servers[model["id"]] = s
+            return s
+        rt._start = start
+        seen, go_on, child_done = {}, asyncio.Event(), asyncio.Event()
+
+        async def child():
+            async with rt.lease("m", as_loaded=True) as server:            # the pool is full: it must not wait
+                seen["child"] = (server.slots[asyncio.current_task()], R.Runtime.limit_for(server), server.in_use)
+                async with rt.lease("m", overrides={"ctx": 8192}):       # and a lease of its own inside that one
+                    seen["inner"] = server.in_use
+                await go_on.wait()
+                seen["after"] = (server.in_use, R.Runtime.limit_for(server), R.Runtime.slot_for(server))
+            child_done.set()
+
+        async def holder():
+            async with rt.lease("m", overrides={"ctx": 16384}, owner="chat") as server:
+                seen["holder"] = (server.slots[asyncio.current_task()], server.in_use, server.pool)
+                task = asyncio.create_task(child())                      # started under the lease
+                for _ in range(30):
+                    await asyncio.sleep(0)
+                return task                                              # the holder ends before its work does
+
+        task = await asyncio.wait_for(holder(), 5)
+        server = rt.servers["m"]
+        assert seen["holder"] == (0, 16384, 32768)
+        assert seen["child"] == (0, 16384, 16384) and seen["inner"] == 16384       # same slot, same room, nothing more
+        assert server.in_use == 16384 and server.users == 1              # the booking passed to the work still going
+        entered, leave = asyncio.Event(), asyncio.Event()
+
+        async def large():
+            async with rt.lease("m", overrides={"ctx": 32768}):
+                entered.set()
+                await leave.wait()
+        other = asyncio.create_task(large())
+        for _ in range(30):
+            await asyncio.sleep(0)
+        assert not entered.is_set()                                      # so nobody is let in on top of it
+        go_on.set()
+        await asyncio.wait_for(child_done.wait(), 5)
+        await task
+        assert seen["after"] == (16384, 16384, 0)
+        await asyncio.wait_for(entered.wait(), 5)
+        assert server.in_use == 32768 and not server.guests
+        # a call under no lease: counted while there is room, and never made to wait
+        with rt.walk_in(server):
+            assert server.in_use == 32768                                # no room: it goes ahead uncounted
+        leave.set()
+        await other
+        with rt.walk_in(server):
+            assert server.in_use == 16384 and R.Runtime.limit_for(server) == 16384 and R.Runtime.slot_for(server) is not None
+        assert server.in_use == 0 and server.users == 0
+    asyncio.run(scene())

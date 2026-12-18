@@ -1082,12 +1082,21 @@ class Orchestra:
                                                                 and t["status"] == "waiting"))
             if width <= 1 or self.fit.slots.get(model, 1) >= width + 1:
                 continue
-            n = self.app.runtime.slots_for(model, self.fit.tokens(model), width + 1, top=self.fit.top.get(model))
+            held = self.app.runtime.pool_holds(model, self.fit.tokens(model), top=self.fit.top.get(model))
+            if held is not None:
+                # 2.55.0: the model is loaded, and everything on it shares one pool of context. The run uses it
+                # as it is: as many agents at a time as the pool holds (the planner takes its turn in the same
+                # pool; nothing is kept aside for it), and no loading again for a wider team.
+                n = min(width, held) + 1
+            else:
+                n = self.app.runtime.slots_for(model, self.fit.tokens(model), width + 1, top=self.fit.top.get(model))
             if n > self.fit.slots.get(model, 1):
                 self.fit.slots[model] = n
             agents = max(1, self.fit.slots.get(model, 1) - 1)
             lines.append(f"{agents} agent{'s' if agents > 1 else ''} at a time on {self.model_name(model)}"
-                         + (f" (the plan has {width} parts that can run together; memory allows {agents})"
+                         + (f" (the plan has {width} parts that can run together; the model is loaded with room "
+                            f"for {agents})" if agents < width and held is not None else
+                            f" (the plan has {width} parts that can run together; memory allows {agents})"
                             if agents < width else ""))
         return "; ".join(lines)
 
@@ -1513,9 +1522,7 @@ class Orchestra:
         turn = self.turn
         self.checks += 1
         turn.status(f"Checking the result of {t['id']}…")
-        ctx = 8192
-        if turn.server:
-            ctx = int(turn.server.plan.get("ctx") or 8192)
+        ctx = turn.ctx_tokens()
         room = max(1500, min(9000, (ctx - 1200) * 3))
         user = (f"Task: {_clip(t['goal'], 600)}\n\nAcceptance test (done when): {t['done_when']}\n\n"
                 f"Result:\n{handover.with_evidence(t['output'], t.get('evidence'), room)}"
@@ -2270,7 +2277,7 @@ class Orchestra:
         open_ = [t for t in self.tasks.values() if t["status"] != "done" or t.get("partial")]
         try:
             await turn.hold_model()
-            ctx = int(turn.server.plan.get("ctx") or 8192) if turn.server else 8192
+            ctx = turn.ctx_tokens()
             budget = max(1500, int((ctx - turn.max_reply - 3000) * 3 / max(1, len(self.tasks) + 2)))
             turn.status("The planner is writing the answer…")
             messages.append({"role": "user", "content": (

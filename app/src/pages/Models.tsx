@@ -294,7 +294,7 @@ function Installed() {
           {modelStatus.state === "failed" && <div className="error-line">{modelStatus.error}</div>}
           {(data.loaded || []).map((l: any) => (
             <div key={l.model_id} className="loaded-row">
-              <div><b>{l.model_id}</b> {l.vision && <Eye size={13} className="accent" />} <span className="muted small">· {l.compute?.toUpperCase()} ({l.backend}) · context {l.ctx?.toLocaleString()}{l.parallel > 1 ? ` · ${l.parallel} replies at once` : ""} · about {(l.memory_mb / 1024).toFixed(1)} GB{l.users ? ` · in use by ${(l.held_by || []).join(", ") || l.users}` : ""}</span>
+              <div><b>{l.model_id}</b> {l.vision && <Eye size={13} className="accent" />} <span className="muted small">· {l.compute?.toUpperCase()} ({l.backend}) · {l.pooled ? `context ${l.pool?.toLocaleString()} shared by everything that uses it${l.in_use ? `, ${l.in_use.toLocaleString()} spoken for` : ""}` : `context ${l.ctx?.toLocaleString()}${l.parallel > 1 ? ` · ${l.parallel} replies at once` : ""}`} · about {(l.memory_mb / 1024).toFixed(1)} GB{l.users ? ` · in use by ${(l.held_by || []).join(", ") || l.users}` : ""}</span>
                 <div className="small">{placementText(l)}</div>
                 {l.note && <div className="warn-line small"><AlertTriangle size={12} /> {l.note}</div>}</div>
               {(() => {

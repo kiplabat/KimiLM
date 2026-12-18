@@ -138,6 +138,11 @@ class Jobs:
         return row
 
     async def _run(self, row, coro_factory, notify, on_done=None):
+        # 2.55.0: a job is work of its own. Started by a run that holds a model (a planner sending an agent back
+        # to work), it must not count as part of that run's lease: it takes its own.
+        from .runtime import ACTIVE, SLOT
+        ACTIVE.set(None)
+        SLOT.set(None)
         job_id = row["id"]
         self.seen[job_id] = time.time()
         self.set_status(job_id, "running", started=now())

@@ -369,9 +369,11 @@ export default function Settings({ section }: { section?: string }) {
             <Field label="Reading time per tool result (seconds)" help="How much of a web page, file or command output a model is given follows its measured reading speed: about this many seconds of reading. 0 = always 6,000 characters.">
               <input className="input narrow" type="number" min={0} step={10} value={s.reading_budget_seconds ?? 60} onChange={(e) => set({ reading_budget_seconds: Number(e.target.value) })} />
             </Field>
-            <Field label="Spare reply slots" help="A local model is loaded with this many reply slots more than the request needs, when memory allows (a slot costs its context memory; the model itself is loaded once). A second chat or scheduled task then starts on the loaded model at once, on a slot of its own, instead of waiting for the first to end. Two replies at the same time share the processor: each is about half as fast. 0 = as before.">
+            <Field label="Room for more replies" help="A local model is loaded with context for this many replies more than the request needs, when memory allows (context costs memory; the model itself is loaded once). A second chat, agent or scheduled task then starts on the loaded model at once instead of waiting for the first to end. A team of agents runs as many at a time as this room holds: raise it for wider teams on a computer with memory to spare. Replies at the same time share the processor. 0 = no extra room.">
               <input className="input narrow" type="number" min={0} max={4} step={1} value={s.spare_slots ?? 1} onChange={(e) => set({ spare_slots: Number(e.target.value) })} />
             </Field>
+            <Toggle checked={s.context_pool ?? true} onChange={(v: boolean) => set({ context_pool: v })}
+              label="Everything that uses a model shares the one that is loaded: it is loaded once with one pool of context; each chat, agent and scheduled task books the context it needs and comes back to its own conversation, and the model loads again only when one reply needs more than the whole pool (off: a fixed share of context for each reply slot, as before 2.55.0; switch it off if a model misbehaves)" />
             <Field label="Thinking time per reply (seconds)" help="A model that thinks before it answers may think for as long as it writes in this many seconds on this computer: about 60 tokens at 2 tokens a second, 600 at 20, and never more than the thinking limit in tokens. Under about 50 tokens it answers straight away. 0 = no limit by time.">
               <input className="input narrow" type="number" min={0} step={5} value={s.thinking_seconds ?? 30} onChange={(e) => set({ thinking_seconds: Number(e.target.value) })} />
             </Field>
@@ -397,7 +399,7 @@ export default function Settings({ section }: { section?: string }) {
             </select>
           </Field>
           <Field label="Order of steps" help={(s.agent_order || "auto") === "auto"
-            ? "Parts of a request that do not need each other run at the same time, each on its own agent. They share one loaded model (its weights load once; each agent gets its own reply slot), as many as memory allows; steps on another local model wait their turn. Long-running tasks can give several steps at once too."
+            ? "Parts of a request that do not need each other run at the same time, each on its own agent. They share one loaded model (its weights and its context load once; each agent books the context it needs), as many at a time as the loaded model has room for; steps on another local model wait their turn. Long-running tasks can give several steps at once too."
             : (s.agent_order === "parallel" ? "Steps that do not need each other run together, as far as each model's own Simultaneous replies allow, and several local models may be loaded at once. Uses the most memory."
               : "One step at a time, in plan order: the least memory, and the slowest.")}>
             <select className="input" value={s.agent_order || "auto"} onChange={(e) => set({ agent_order: e.target.value })}>

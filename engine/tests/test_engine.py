@@ -5438,17 +5438,21 @@ def test_a_second_run_starts_on_a_loaded_model_at_once(engine):
     assert c.get(f"/api/jobs/{slow['job_id']}").json()["status"] in ("running", "queued"), "the first run had ended"
     assert wait_job(c, slow["job_id"])["status"] == "done"
     a, b = reply_slot(last_assistant(c, first["id"])), reply_slot(quick)
-    assert a[1] == b[1] == 2 and {a[0], b[0]} == {0, 1}, (a, b)           # one model, two slots, one each
+    # one model, a slot each (2.55.0: its context is one pool, with a slot for every 4,096 tokens of it)
+    assert a[1] == b[1] and a[1] >= 2 and {a[0], b[0]} == {0, 1}, (a, b)
     loaded = [m for m in loaded_models(c) if m["model_id"] == mid]
-    assert len(loaded) == 1 and loaded[0]["parallel"] == 2, loaded            # loaded once, with the spare slot
-    # switched off: one slot, as before, and nothing is said about slots to the model server
-    c.put("/api/settings", json={"spare_slots": 0})
+    assert len(loaded) == 1 and loaded[0]["parallel"] == 2, loaded            # loaded once, with the spare room
+    assert loaded[0]["pooled"] and loaded[0]["pool"] == 2 * loaded[0]["ctx"] and a[1] == loaded[0]["slots"], loaded
+    # no spare room and a share of context for each slot (as before 2.51.0): one slot, and nothing is said
+    # about slots to the model server
+    c.put("/api/settings", json={"spare_slots": 0, "context_pool": False})
     try:
         unload_all(c)
         chat = c.post("/api/chats", json={"harness": "chat", "thinking": False}).json()
         assert reply_slot(say(c, chat["id"], "which reply slot is this")) == (None, 1)
+        assert not next(m for m in loaded_models(c) if m["model_id"] == mid)["pooled"]
     finally:
-        c.put("/api/settings", json={"spare_slots": 1})
+        c.put("/api/settings", json={"spare_slots": 1, "context_pool": True})
         unload_all(c)
 
 
@@ -5469,10 +5473,26 @@ def test_a_model_with_two_slots_keeps_its_snapshots(engine):
     stats = say(c, chat["id"], "say hello")["meta"]["stats"]
     now_loaded = next(m for m in loaded_models(c) if m["model_id"] == mid)
     assert now_loaded["snapshot"]["restored"] is True and "instructions" not in stats.get("time", {}), (now_loaded, stats)
-    # a state saved with two slots is not offered to a model loaded with one (b12207 would refuse it): the
-    # instructions are read once more and saved under a name of their own
+    # 2.55.0: a state saved by a model whose replies share one pool loads into one loaded with another amount
+    # of room (measured on b12207): nothing is read again
     c.put("/api/settings", json={"spare_slots": 0})
     try:
+        unload_all(c)
+        chat = c.post("/api/chats", json={"harness": "agent", "thinking": False}).json()
+        stats = say(c, chat["id"], "say hello")["meta"]["stats"]
+        now_loaded = next(m for m in loaded_models(c) if m["model_id"] == mid)
+        assert now_loaded["parallel"] == 1 and now_loaded["snapshot"]["restored"] is True, now_loaded
+        assert "instructions" not in stats.get("time", {}), stats
+        # with a share of context for each slot, a state saved with two slots is not offered to a model loaded
+        # with one (b12207 would refuse it), nor is the pool's: the instructions are read once more and saved
+        # under a name of their own
+        c.put("/api/settings", json={"spare_slots": 1, "context_pool": False})
+        unload_all(c)
+        chat = c.post("/api/chats", json={"harness": "agent", "thinking": False}).json()
+        say(c, chat["id"], "say hello")
+        now_loaded = next(m for m in loaded_models(c) if m["model_id"] == mid)
+        assert now_loaded["parallel"] == 2 and now_loaded["snapshot"]["restored"] is False, now_loaded
+        c.put("/api/settings", json={"spare_slots": 0})
         unload_all(c)
         chat = c.post("/api/chats", json={"harness": "agent", "thinking": False}).json()
         stats = say(c, chat["id"], "say hello")["meta"]["stats"]
@@ -5480,10 +5500,10 @@ def test_a_model_with_two_slots_keeps_its_snapshots(engine):
         assert now_loaded["parallel"] == 1 and now_loaded["snapshot"]["restored"] is False, now_loaded
         assert stats["time"].get("instructions") is not None or stats.get("instructions_tokens"), stats
     finally:
-        c.put("/api/settings", json={"spare_slots": 1})
+        c.put("/api/settings", json={"spare_slots": 1, "context_pool": True})
         unload_all(c)
     after = c.get("/api/runtime").json()["snapshots"]
-    assert after["saved"] >= before["saved"] + 2 and after["restored"] >= before["restored"] + 1, (before, after)
+    assert after["saved"] >= before["saved"] + 3 and after["restored"] >= before["restored"] + 2, (before, after)
 
 
 def test_models_load_and_unload_without_holding_each_other_up(engine):
@@ -5759,3 +5779,245 @@ def test_a_draft_model_is_refused_when_it_is_added(engine):
     assert r.status_code == 400, r.text
     assert "is a draft model" in r.text and "cannot answer on its own" in r.text, r.text
     assert {m["id"] for m in c.get("/api/models").json()["models"]} == before
+
+
+# ---------------------------------------------------------------------------------------------- 2.55.0
+def pool_of(c, mid):
+    return next(m for m in loaded_models(c) if m["model_id"] == mid)
+
+
+def chat_with(c, ctx=None, harness="chat"):
+    chat = c.post("/api/chats", json={"harness": harness, "thinking": False}).json()
+    if ctx:
+        c.put(f"/api/chats/{chat['id']}", json={"settings": {"ctx": ctx}})
+    return chat
+
+
+def start(c, chat, text):
+    return c.post(f"/api/chats/{chat['id']}/messages", json={"text": text}).json()["job_id"]
+
+
+def wait_for(check, timeout=20, what="it", show=None):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        got = check()
+        if got:
+            return got
+        time.sleep(0.05)
+    raise AssertionError(f"{what} did not happen in {timeout} s" + (f": {show()}" if show else ""))
+
+
+def quiet_pool(c):
+    """Nothing but the test's own runs on the model: no learning from its chats in the background. Returns the
+    settings to put back."""
+    now = c.get("/api/bootstrap").json()["settings"]
+    c.put("/api/settings", json={"learn_enabled": False, "spare_slots": 1, "context_pool": True})
+    deadline = time.time() + 90                                # learning that earlier chats started ends first
+    while time.time() < deadline:
+        info = c.get("/api/runtime").json()
+        if not info["learning"] and not any(m["users"] for m in info["loaded"]) and info["status"].get("state") != "loading":
+            break
+        time.sleep(0.2)
+    return {k: now.get(k, d) for k, d in (("learn_enabled", True), ("spare_slots", 1), ("context_pool", True))}
+
+
+def test_everything_on_one_model_shares_the_model_that_is_loaded(engine):
+    """Asked on 18 December: agents on the same model should share the model that is loaded. One load serves
+    three replies at once on a model loaded for two, a reply larger than an equal share, and a chat that comes
+    back to its own conversation; it loads again only for a reply larger than its whole pool."""
+    c = engine["client"]
+    mid = model_id(c)
+    was = (c.get(f"/api/models/{mid}").json().get("settings") or {}).get("ctx")
+    c.put(f"/api/models/{mid}", json={"ctx": 8192})
+    quiet = quiet_pool(c)
+    unload_all(c)
+    try:
+        one, two, three = chat_with(c, 8192), chat_with(c, 4096), chat_with(c, 4096)
+        first = start(c, one, "take your time, then say which reply slot this is")
+        wait_for(lambda: any(m["model_id"] == mid and m["users"] for m in loaded_models(c)), what="the first run")
+        loaded = pool_of(c, mid)
+        assert loaded["pooled"] and loaded["pool"] == 16384 and loaded["slots"] == 4 and loaded["in_use"] == 8192, loaded
+        since = loaded["loaded_at"]
+        second = start(c, two, "take your time, then say which reply slot this is")
+        wait_for(lambda: pool_of(c, mid)["in_use"] == 12288, what="the second run", show=lambda: loaded_models(c))
+        third = say(c, three["id"], "which reply slot is this")          # the third at once, on a model loaded for two
+        assert c.get(f"/api/jobs/{first}").json()["status"] == "running" and \
+            c.get(f"/api/jobs/{second}").json()["status"] == "running"
+        assert wait_job(c, first)["status"] == "done" and wait_job(c, second)["status"] == "done"
+        slots = [reply_slot(m)[0] for m in (last_assistant(c, one["id"]), last_assistant(c, two["id"]), third)]
+        assert sorted(slots) == [0, 1, 2], slots
+        # one reply that needs more than an equal share of the pool, and fits the pool: served as it is loaded
+        wide = chat_with(c, 12288)
+        told = say(c, wide["id"], "what does the pool hold")["content"]
+        assert told.startswith("pool 16384 in 4 slots:") and told.endswith("this is slot 3"), told
+        assert c.get(f"/api/chats/{wide['id']}").json()["effective"]["ctx"] == 12288
+        # a chat comes back to the reply slot that holds its conversation
+        assert reply_slot(say(c, three["id"], "which reply slot is this"))[0] == slots[2]
+        assert reply_slot(say(c, one["id"], "which reply slot is this"))[0] == slots[0]
+        loaded = pool_of(c, mid)
+        assert loaded["loaded_at"] == since and loaded["users"] == 0 and loaded["in_use"] == 0, loaded
+        assert len([m for m in loaded_models(c) if m["model_id"] == mid]) == 1
+        # one reply larger than the whole pool: the model loads again, larger
+        huge = chat_with(c, 32768)
+        say(c, huge["id"], "say hello")
+        loaded = pool_of(c, mid)
+        assert loaded["loaded_at"] > since and loaded["pool"] >= 32768, loaded
+    finally:
+        c.put(f"/api/models/{mid}", json={"ctx": was or 8192})
+        c.put("/api/settings", json=quiet)
+        unload_all(c)
+
+
+def test_a_run_waits_its_turn_when_the_models_context_is_spoken_for(engine):
+    c = engine["client"]
+    mid = model_id(c)
+    was = (c.get(f"/api/models/{mid}").json().get("settings") or {}).get("ctx")
+    c.put(f"/api/models/{mid}", json={"ctx": 8192})
+    quiet = quiet_pool(c)
+    unload_all(c)
+    try:
+        one, two, three = chat_with(c, 8192), chat_with(c, 8192), chat_with(c, 8192)
+        first = start(c, one, "take your time, then say hello")
+        wait_for(lambda: any(m["model_id"] == mid and m["users"] for m in loaded_models(c)), what="the first run")
+        since = pool_of(c, mid)["loaded_at"]
+        second = start(c, two, "take your time, then say hello")
+        wait_for(lambda: pool_of(c, mid)["in_use"] == 16384, what="the second run", show=lambda: loaded_models(c))
+        third = start(c, three, "which reply slot is this")
+        time.sleep(0.6)
+        loaded = pool_of(c, mid)                                          # the pool is spoken for: the third waits
+        assert loaded["users"] == 2 and loaded["in_use"] == 16384 and loaded["loaded_at"] == since, loaded
+        assert c.get(f"/api/jobs/{third}").json()["status"] == "running"
+        for job in (first, second, third):
+            assert wait_job(c, job)["status"] == "done"
+        msg = last_assistant(c, three["id"])
+        assert reply_slot(msg)[0] in (0, 1, 2) and msg["meta"]["stats"]["time"]["model"] >= 0.5, msg["meta"]["stats"]
+        assert pool_of(c, mid)["loaded_at"] == since                      # it waited; the model was not loaded again
+    finally:
+        c.put(f"/api/models/{mid}", json={"ctx": was or 8192})
+        c.put("/api/settings", json=quiet)
+        unload_all(c)
+
+
+def test_a_reply_stays_in_the_context_it_booked_and_gets_more_of_the_pool_when_it_outgrows_it(engine):
+    """The model server lets one reply fill the whole pool, and fails every reply when they outgrow it together.
+    The app keeps each reply to what its lease booked: a prompt that is larger is stopped before it is read, and
+    the chat goes on with more of the pool, without loading the model again."""
+    c = engine["client"]
+    mid = model_id(c)
+    was = (c.get(f"/api/models/{mid}").json().get("settings") or {}).get("ctx")
+    c.put(f"/api/models/{mid}", json={"ctx": 8192})
+    quiet = quiet_pool(c)
+    unload_all(c)
+    try:
+        warm = chat_with(c, 8192)
+        say(c, warm["id"], "say hello")
+        since = pool_of(c, mid)["loaded_at"]
+        chat = chat_with(c)
+        msg = say(c, chat["id"], "This request weighs 9000 tokens. Then: what does the pool hold")
+        assert "outgrew the context it had on the model (8,192 tokens). Going on with 16,384." in json.dumps(msg["meta"]), msg["meta"]
+        assert "holds 9016" in msg["content"], msg["content"]              # read once, after it had the room
+        loaded = pool_of(c, mid)
+        assert loaded["loaded_at"] == since and loaded["pool"] == 16384, loaded
+    finally:
+        c.put(f"/api/models/{mid}", json={"ctx": was or 8192})
+        c.put("/api/settings", json=quiet)
+        unload_all(c)
+
+
+def test_a_team_runs_on_the_model_as_it_is_loaded(engine):
+    """Before 2.55.0 a run that planned a wider team loaded its model again with more reply slots, and every
+    agent read its instructions again. The team now runs on the pool that is loaded, as many at a time as it
+    holds."""
+    c = engine["client"]
+    mid = model_id(c)
+    quiet = quiet_pool(c)
+    quiet["agent_order"] = c.get("/api/bootstrap").json()["settings"].get("agent_order", "auto")
+    c.put("/api/settings", json={"agent_order": "auto"})         # an earlier test leaves one step at a time
+    unload_all(c)
+    warm = chat_with(c)
+    say(c, warm["id"], "say hello")
+    since = pool_of(c, mid)["loaded_at"]
+    chat, status, msg = run_team(c, "As a team in parts: hellos and goodbyes, then combine them.")
+    assert status == "done", msg
+    team = team_of(msg)
+    tasks = {t["id"]: t for t in team["tasks"]}
+    span = {}
+    for tid, t in tasks.items():
+        rows = c.get(f"/api/chats/{t['chat_id']}").json()["messages"]
+        span[tid] = (rows[0]["created"], rows[-1]["created"])
+    assert span["t1"][0] < span["t2"][1] and span["t2"][0] < span["t1"][1], span     # two agents at the same time
+    log = " ".join(line["text"] for line in team["log"])
+    assert "2 agents at a time" in log, log
+    loaded = pool_of(c, mid)
+    assert loaded["loaded_at"] == since and loaded["parallel"] == 2, loaded            # one load for all of it
+    c.put("/api/settings", json=quiet)
+    unload_all(c)
+
+
+@pytest.mark.skipif(not os.environ.get("KIMILM_TEST_LLAMA_SERVER"), reason="real llama-server not configured")
+def test_real_llama_server_shares_one_pool_of_context_between_runs():
+    """Against the real llama.cpp server (2.55.0): a model is loaded once with one pool of context; two agents
+    fill it, a third run waits its turn and is answered without a reload; what each read stays in the model; a
+    reply that outgrows what it booked is stopped before it is read and goes on with more of the pool."""
+    tmp = Path(tempfile.mkdtemp(prefix="kimilm-real-pool-"))
+    port = free_port()
+    env = {**os.environ, "KIMILM_TOKEN": "t", "KIMILM_LLAMA_SERVER": os.environ["KIMILM_TEST_LLAMA_SERVER"],
+           "KIMILM_SECRETS": "file", "PYTHONPATH": str(ENGINE)}
+    proc = subprocess.Popen([sys.executable, "-m", "kimilm", "serve", "--port", str(port), "--data-dir", str(tmp)],
+                            cwd=str(ENGINE), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert proc.stdout.readline().startswith("KIMILM_READY")
+    c = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": "Bearer t"}, timeout=180,
+                     trust_env=False)
+
+    def loaded():
+        return c.get("/api/runtime").json()["loaded"]
+
+    def log():
+        return (tmp / "logs" / "llama-server.log").read_text(encoding="utf-8", errors="replace")
+    try:
+        m = c.post("/api/models/import", json={"path": os.environ["KIMILM_TEST_GGUF"]}).json()
+        c.put(f"/api/models/{m['id']}", json={"compute": "cpu", "ctx": 8192})
+        c.put("/api/settings", json={"max_reply_tokens": 8, "learn_enabled": False, "team_mode": "off"})
+        agents = [c.post("/api/chats", json={"harness": "agent", "model": m["id"]}).json() for _ in range(2)]
+        small = c.post("/api/chats", json={"harness": "chat", "model": m["id"]}).json()
+        c.put(f"/api/chats/{small['id']}", json={"settings": {"ctx": 4096}})
+        jobs = [c.post(f"/api/chats/{ch['id']}/messages", json={"text": f"hi from chat {i}"}).json()
+                for i, ch in enumerate(agents)]                        # two agents: the whole pool is spoken for
+        deadline = time.time() + 120
+        while time.time() < deadline and not (loaded() and loaded()[0]["in_use"] == loaded()[0]["pool"]):
+            time.sleep(0.1)
+        state = loaded()
+        assert len(state) == 1 and state[0]["pooled"] and state[0]["parallel"] == 2, state
+        assert state[0]["pool"] == 2 * state[0]["ctx"] == state[0]["in_use"] and state[0]["users"] == 2, state
+        since = state[0]["loaded_at"]
+        jobs.append(c.post(f"/api/chats/{small['id']}/messages", json={"text": "hi from the third"}).json())
+        for j in jobs:
+            assert wait_job(c, j["job_id"], timeout=170)["status"] in ("done", "failed")
+        assert "--kv-unified" in log() and "--no-cache-idle-slots" in log()
+        assert all(f"id  {n} | task" in log() for n in (0, 1, 2)), log()[-1500:]   # each run on a slot of its own
+        assert "Context size has been exceeded" not in log()
+        # a follow-up in each agent's chat reads only what is new: the third run pushed neither out of the model
+        for i, ch in enumerate(agents):
+            job = c.post(f"/api/chats/{ch['id']}/messages", json={"text": "and again"}).json()
+            assert wait_job(c, job["job_id"], timeout=170)["status"] in ("done", "failed")
+            stats = last_assistant(c, ch["id"])["meta"]["stats"]
+            assert stats["cached_tokens"] > 3 * stats["prompt_tokens"], (i, stats)
+        assert loaded()[0]["loaded_at"] == since
+        # a prompt larger than what its chat booked: stopped before it is read, then answered with more of the pool
+        c.post("/api/runtime/unload", json={})
+        c.put(f"/api/models/{m['id']}", json={"compute": "cpu", "ctx": 4096})
+        chat = c.post("/api/chats", json={"harness": "chat", "model": m["id"]}).json()
+        job = c.post(f"/api/chats/{chat['id']}/messages", json={"text": "hello"}).json()
+        assert wait_job(c, job["job_id"], timeout=170)["status"] in ("done", "failed")
+        state = loaded()[0]
+        assert state["pool"] == 8192 and state["ctx"] == 4096, state
+        big = c.post("/api/chats", json={"harness": "chat", "model": m["id"]}).json()
+        job = c.post(f"/api/chats/{big['id']}/messages", json={"text": "7 " * 2100}).json()   # about 4,300 tokens
+        assert wait_job(c, job["job_id"], timeout=170)["status"] in ("done", "failed")
+        meta = json.dumps(last_assistant(c, big["id"])["meta"])
+        assert "outgrew the context it had on the model (4,096 tokens). Going on with 8,192." in meta, meta[:1500]
+        assert loaded()[0]["loaded_at"] == state["loaded_at"] and "Context size has been exceeded" not in log()
+        assert "exceeds the available context size" not in log()        # stopped by the app, before the server read it
+    finally:
+        c.post("/api/shutdown")
+        proc.wait(timeout=20)
