@@ -63,6 +63,14 @@ not load into a server with another number, as measured on llama.cpp b12207. A m
 "slowload" takes three seconds to start. "take your time" answers after three seconds without holding up other
 requests.
 
+One pool (2.55.0). Started with --kv-unified, the -c context is one pool for all reply slots, as measured on
+llama.cpp b12207: a reply may fill more than an equal share; a conversation stays in its slot; when room is short
+the idle conversation used longest ago is cleared; when the replies being written together outgrow the pool every
+one of them fails with "Context size has been exceeded"; a request larger than the pool is refused with 400. A
+request with return_progress is told its prompt size before the reply starts. "what does the pool hold" answers
+with the pool's size, what each slot holds and which slots were cleared. A request weighs 200 tokens unless its
+words say "weighs N tokens". A state saved by a pooled server loads into any pooled server, and into no other.
+
 Routines (2.53.0). "keep a tally" runs a program that adds a line to tally.txt and prints the count; it stops with
 an error when the folder holds break.flag. Told about routines (the request says "routine=true") it marks the
 program as the task's routine; shown a routine that failed, it runs a repaired one (without the flag check).
@@ -96,6 +104,8 @@ p.add_argument("--spec-type", default="none")
 p.add_argument("--slot-save-path")
 p.add_argument("--cache-ram", default="8192")
 p.add_argument("-np", type=int, default=1)
+p.add_argument("-c", type=int, default=0)
+p.add_argument("--kv-unified", action="store_true")
 # The engine's random API key can start with "-" (about 1 start in 64); argparse would then read it as a flag
 # and exit, which looked like a rare random test failure. Pass it as --api-key=VALUE. llama-server is not affected.
 argv = sys.argv[1:]
@@ -115,6 +125,8 @@ if args.list_devices:
     print("Available devices:\n" + os.environ.get("FAKE_DEVICES", "  Vulkan0: Fake GPU (8192 MiB, 8000 MiB free)"))
     sys.exit(0)
 SLOTS = args.np
+POOL = args.c if args.kv_unified else 0     # 2.55.0: tokens all reply slots share (0: a share for each slot)
+HELD, BUSY, ORDER, PURGED = {}, {}, {}, []  # slot -> tokens it holds; -> tokens of the reply being written; use order
 app = FastAPI()
 
 
@@ -193,6 +205,10 @@ def decide(body):
             "print(f\"{w['place']}: {w['temperature']} {w['units']['temperature']} at {w['time']}\")\n")})}
     if "which reply slot" in text and not after_tool:          # 2.51.0: the slot the app chose for this lease
         return {"text": f"reply slot {body.get('id_slot')} of {SLOTS}"}
+    if "what does the pool hold" in text and not after_tool:
+        held = ", ".join(f"slot {s} holds {n}" for s, n in sorted(HELD.items())) or "nothing"
+        return {"text": f"pool {POOL} in {SLOTS} slots: {held}; cleared {sorted(set(PURGED))}; "
+                        f"this is slot {body.get('id_slot')}"}
     if ("name your tools" in text or ("name your tools" in said and "Now do step" in text)) and not after_tool:
         left = next((ln for ln in said.splitlines() if ln.startswith("Tools not loaded")), "nothing left out")
         return {"text": "TOOLS " + " ".join(sorted(tools)) + " || " + left}
@@ -558,14 +574,41 @@ TIMINGS = {"prompt_n": 50, "prompt_ms": 100.0, "predicted_n": 10, "predicted_ms"
 CACHED = []     # recent prompts (llama-server keeps several in RAM with --cache-ram and picks the best match)
 
 
+def rendered_of(body):
+    msgs = body.get("messages") or []
+    system = msgs[0] if msgs and msgs[0]["role"] == "system" else None
+    return (text_of(system.get("content")) if system else "") + json.dumps(body.get("tools") or []) + \
+        "".join(m["role"] + text_of(m.get("content")) for m in msgs if m is not system)
+
+
+def prompt_tokens(body):
+    """What a request counts for in the pool and in the progress it is told. The stand-in has no tokenizer and
+    never had a context limit: a request weighs 200 tokens unless its words say "weighs N tokens"."""
+    import re
+    said = re.findall(r"weighs (\d+) tokens", rendered_of(body))
+    return int(said[-1]) if said else 200
+
+
+def pool_take(slot, tokens):
+    """One pool for all slots (2.55.0), as b12207 does it. Returns False when the replies being written together
+    do not fit: the real server then fails every one of them; here the one that arrives fails."""
+    if sum(n for s, n in BUSY.items() if s != slot) + tokens > POOL:
+        return False
+    idle = sorted((s for s in HELD if s != slot and s not in BUSY), key=lambda s: ORDER.get(s, 0))
+    while idle and sum(n for s, n in HELD.items() if s != slot) + tokens > POOL:
+        PURGED.append(idle[0])                      # the idle conversation used longest ago is cleared
+        HELD.pop(idle.pop(0), None)
+    HELD[slot] = BUSY[slot] = tokens
+    ORDER[slot] = max(ORDER.values(), default=0) + 1
+    return True
+
+
 def timings(body):
     """Like llama-server: speed depends on threads (best at 6 here), CPU vs GPU, and speculative decoding on
     repetitive output; a prompt cache reuses the longest common prefix of the rendered prompt (system, then
     tools, then the conversation — the order of Qwen's chat template)."""
     msgs = body.get("messages") or []
-    system = msgs[0] if msgs and msgs[0]["role"] == "system" else None
-    rendered = (text_of(system.get("content")) if system else "") + json.dumps(body.get("tools") or []) + \
-        "".join(m["role"] + text_of(m.get("content")) for m in msgs if m is not system)
+    rendered = rendered_of(body)
     common = 0
     for prev in CACHED:
         n = 0
@@ -757,13 +800,15 @@ async def slots(slot: int, request: Request):
     if action == "save":
         if not CACHED:
             return JSONResponse({"error": {"message": "empty slot"}}, 400)
-        path.write_text(f"slots={args.np}\n" + CACHED[0], encoding="utf-8")
+        path.write_text(("pool" if POOL else f"slots={args.np}") + "\n" + CACHED[0], encoding="utf-8")
         return {"id_slot": slot, "filename": path.name, "n_saved": len(CACHED[0]) // 4}
     if action == "restore":
         if not path.exists():
             return JSONResponse({"error": {"message": "no such file"}}, 404)
         head, _, text = path.read_text(encoding="utf-8").partition("\n")
-        if head != f"slots={args.np}":           # b12207: a state does not move between servers with other slot counts
+        # b12207: a state does not move between servers with other slot counts; one saved by a server with one
+        # pool for all slots loads into any such server (2.55.0)
+        if head != ("pool" if POOL else f"slots={args.np}"):
             return JSONResponse({"error": {"message": "Unable to restore slot: No available space in KV cache or "
                                                       "invalid slot save file"}}, 400)
         if CACHED:
@@ -783,6 +828,47 @@ async def tokenize(request: Request):
 @app.post("/v1/chat/completions")
 async def chat(request: Request):
     body = await request.json()
+    if not POOL:
+        return await answer(body)
+    # 2.55.0: one pool of context for all reply slots
+    slot = body.get("id_slot")
+    if slot is None:
+        slot = min((s for s in range(SLOTS) if s not in BUSY), key=lambda s: ORDER.get(s, 0), default=0)
+    tokens = prompt_tokens(body)
+    if tokens > POOL:
+        return JSONResponse({"error": {"code": 400, "type": "exceed_context_size_error", "n_prompt_tokens": tokens,
+                                       "n_ctx": POOL, "message": f"request ({tokens} tokens) exceeds the available "
+                                       f"context size ({POOL} tokens), try increasing it"}}, 400)
+    if not pool_take(slot, tokens + 16):
+        return JSONResponse({"error": {"code": 500, "message": "Context size has been exceeded.",
+                                       "type": "server_error"}}, 500)
+    try:
+        out = await answer(body)
+    except BaseException:
+        BUSY.pop(slot, None)
+        raise
+    if not isinstance(out, StreamingResponse):
+        BUSY.pop(slot, None)
+        return out
+    inner = out.body_iterator
+
+    async def held():
+        try:
+            if body.get("return_progress"):          # the prompt's size, before anything is read, then when read
+                for processed in (0, tokens):
+                    yield "data: " + json.dumps({"choices": [{"index": 0, "delta": {"role": "assistant", "content": None},
+                                                              "finish_reason": None}],
+                                                 "prompt_progress": {"total": tokens, "cache": 0, "processed": processed,
+                                                                     "time_ms": 0}}) + "\n\n"
+            async for part in inner:
+                yield part
+        finally:
+            BUSY.pop(slot, None)
+    out.body_iterator = held()
+    return out
+
+
+async def answer(body):
     said = " ".join(text_of(m.get("content")) for m in body["messages"] if m["role"] == "user")
     if "hang-once" in said and HUNG is not None and not HUNG.exists():
         HUNG.write_text("hung once")

@@ -776,7 +776,10 @@ def create_app(data_dir=None, resources_dir=None, token=None):
 
     @api.get("/api/runtime")
     async def runtime_info():
-        return await asyncio.to_thread(A().runtime.info)
+        a = A()
+        info = await asyncio.to_thread(a.runtime.info)
+        info["learning"] = len(getattr(a.memory, "pending", None) or {})   # chats not yet learned from (2.55.0)
+        return info
 
     @api.post("/api/runtime/install")
     async def runtime_install(request: Request):

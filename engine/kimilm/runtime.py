@@ -24,7 +24,23 @@ loaded model whose settings were exactly its own, and a busy model cannot be res
 - each lease works on a reply slot of its own (Server.hold, SLOT; the request carries `id_slot`), so two runs do
   not push each other's conversation out of the model's memory;
 - a model loads, and models unload, outside the lock that guards the table of loaded models (Runtime.lease,
-  _end): a load no longer makes every other request wait, and several models unload at the same time."""
+  _end): a load no longer makes every other request wait, and several models unload at the same time.
+
+One loaded model, shared (2.55.0). Asked on 18 December: agents that use the same model should share the one that
+is loaded. The weights were shared; the context was cut into equal shares fixed at load, so a wider team or one
+larger reply meant loading the model again, and its saved prompt states did not survive that. Now (setting
+`context_pool`):
+- a loaded model has one pool of context for all its replies (llama-server --kv-unified --no-cache-idle-slots),
+  with a reply slot for every 4,096 tokens of it; the memory is what it was (`ctx` x `parallel`);
+- a lease books the context its replies may fill and is let in when the pool holds it beside the others; it
+  waits its turn otherwise, first come, first served (Server.admits, Runtime._admit). The model server fails
+  every reply at once when replies together outgrow the pool, so this is never exceeded, and each reply is kept
+  to what it booked by the call itself (limit_for; LLM._stream);
+- a model that can serve a reply is not loaded again: not for a wider team, not for a reply larger than an equal
+  share. It loads again only for a reply larger than the whole pool, or changed settings, once nobody uses it;
+- a chat comes back to the reply slot that holds its conversation (Server.hold); work that a lease-holder
+  starts in another task runs under its booking instead of waiting for it (Server.join); small background work
+  books nothing and uses a loaded model as it is (as_loaded, need)."""
 import asyncio
 import contextlib
 import contextvars
@@ -100,28 +116,110 @@ class Server:
         self.snapshot = None        # the last snapshot used: {"tokens": n, "restored": bool}
         self.slots = {}             # asyncio task -> the reply slot its lease works on (2.51.0)
         self.served_slots = set()   # reply slots that have answered a request (their prompt is worth keeping)
+        # 2.55.0: one pool of context for every reply on this model (see Runtime.lease)
+        self.booked = {}            # asyncio task -> tokens of the pool its lease may use
+        self.owners = {}            # reply slot -> who used it last (a chat comes back to its own conversation)
+        self.slot_used = {}         # reply slot -> when it was last taken or given back
+        self.guests = {}            # asyncio task -> the task whose booking and slot it works under (Server.join)
+
+    @property
+    def pooled(self):
+        """Its replies share one pool of context (2.55.0) instead of having a fixed share each."""
+        return bool(self.plan.get("pooled"))
+
+    @property
+    def pool(self):
+        """Tokens of context this model was loaded with, for all its replies together."""
+        return pool_tokens(self.plan)
+
+    @property
+    def n_slots(self):
+        return pool_slots(self.plan)
+
+    @property
+    def in_use(self):
+        """Tokens of the pool that the replies using the model right now may fill."""
+        self.users                                   # forget leases whose tasks are gone
+        return sum(self.booked.values())
+
+    def admits(self, need):
+        """Room for one more reply that may fill `need` tokens: the pool holds it beside the ones in use, and a
+        reply slot is free. The model server fails every reply at once when replies together outgrow the pool
+        (measured on b12207: "Context size has been exceeded" for all three of three), so this is never exceeded."""
+        task = asyncio.current_task()
+        if task in self.booked or task in self.guests:   # a lease inside a lease of the same task shares its room
+            return True
+        return self.in_use + int(need) <= self.pool and len(set(self.slots.values())) < self.n_slots
 
     @property
     def users(self):
         """Leases held right now. A lease whose task has ended without giving the model back (a leak) no longer
         counts, so a model is never "in use" by work that is gone."""
         for task in [t for t in self.holders if t is not None and t.done()]:
-            self.holders.pop(task, None)
-            self.slots.pop(task, None)
+            self._forget(task)
         return sum(self.holders.values())
 
-    def hold(self):
+    def _forget(self, task):
+        """A task's lease is over. Work that ran under its booking and is still going (Server.join) keeps the
+        booking and the slot: they pass to the first of it."""
+        self.holders.pop(task, None)
+        if task in self.slots:
+            self.slot_used[self.slots[task]] = time.monotonic()
+        self.slots.pop(task, None)
+        self.guests.pop(task, None)
+        room = self.booked.pop(task, None)
+        under = [g for g, root in self.guests.items() if root is task]
+        if under:
+            heir = under[0]
+            del self.guests[heir]
+            if room is not None:
+                self.booked[heir] = room
+            for g in under[1:]:
+                self.guests[g] = heir
+
+    def join(self, root):
+        """2.55.0: a lease taken by work that a lease-holder started in another task and waits for (tool calls
+        run side by side, an app that asks the model). It waits for nothing: it works in the room its starter
+        booked and on its starter's reply slot, where the model server takes requests one after the other
+        (measured on b12207), so everything under one booking together stays inside it."""
+        task = asyncio.current_task()
+        root = self.guests.get(root, root)
+        self.holders[task] = self.holders.get(task, 0) + 1
+        if task is not root and task not in self.booked:
+            self.guests[task] = root
+            if root in self.slots:
+                self.slots.setdefault(task, self.slots[root])
+        return task
+
+    def hold(self, need=None, owner=None, light=False):
         """Count a lease for the current task and give it a reply slot of its own when one is free (2.51.0): its
         conversation stays in that slot, so another run's replies do not push it out. With every slot taken the
-        lease has none and llama-server chooses, as before."""
+        lease has none and llama-server chooses, as before.
+        2.55.0, a pooled model: the lease books `need` tokens of the pool, and `owner` (a chat) gets the slot it
+        used last when that slot is free, otherwise one nobody has used, otherwise one that background work used
+        (it comes back to nothing), otherwise the one used longest ago, so that conversations stay in the model
+        for whoever comes back to them. light: small background work
+        (learning from a chat) books nothing and waits for nothing (Runtime.lease)."""
         task = asyncio.current_task()
         self.users                                   # forget leases whose tasks are gone
         self.holders[task] = self.holders.get(task, 0) + 1
+        if self.pooled and task not in self.guests and not light:
+            room = max(0, self.pool - sum(v for t, v in self.booked.items() if t is not task))
+            self.booked[task] = min(room, max(int(need or self.plan["ctx"]), self.booked.get(task, 0)))
         if task not in self.slots:
             taken = set(self.slots.values())
-            free = next((i for i in range(int(self.plan.get("parallel") or 1)) if i not in taken), None)
-            if free is not None:
-                self.slots[task] = free
+            free = [i for i in range(self.n_slots) if i not in taken]
+            pick = free[0] if free else None
+            if self.pooled and free:
+                mine = [i for i in free if owner is not None and self.owners.get(i) == owner]
+                fresh = [i for i in free if i not in self.slot_used]
+                nobodys = [i for i in free if self.owners.get(i) is None]
+                pick = mine[0] if mine else fresh[0] if fresh else \
+                    min(nobodys or free, key=lambda i: self.slot_used[i])
+            if pick is not None:
+                self.slots[task] = pick
+                self.owners[pick] = owner
+                self.slot_used[pick] = time.monotonic()
         return task
 
     def let_go(self, task):
@@ -129,12 +227,11 @@ class Server:
         if n > 0:
             self.holders[task] = n
         else:
-            self.holders.pop(task, None)
-            self.slots.pop(task, None)
+            self._forget(task)
 
     def free_slots(self):
         self.users
-        return int(self.plan.get("parallel") or 1) - len(set(self.slots.values()))
+        return self.n_slots - len(set(self.slots.values()))
 
     def holder_tasks(self):
         return [t for t in self.holders if t is not None and not t.done()]
@@ -154,23 +251,51 @@ class Server:
     @property
     def current(self):
         return {"model_id": self.model_id, **{k: v for k, v in self.plan.items() if k != "exe"}, "port": self.port,
-                "loaded_at": self.loaded_at, "users": self.users, "vision": bool(self.plan.get("mmproj"))}
+                "loaded_at": self.loaded_at, "users": self.users, "vision": bool(self.plan.get("mmproj")),
+                "pool": self.pool, "slots": self.n_slots, "in_use": self.in_use}
 
     def matches(self, plan):
         return all(self.plan.get(k) == plan.get(k) for k in PLAN_KEYS)
 
     def serves(self, plan):
         """Loaded the way this request needs, or larger: the same settings, with at least the context and the
-        reply slots it asks for (2.51.0). A larger context or a spare slot is no reason to reload a model."""
-        return all(self.plan.get(k) == plan.get(k) for k in PLAN_KEYS if k not in ("ctx", "parallel")) \
-            and int(self.plan.get("ctx") or 0) >= int(plan.get("ctx") or 0) \
+        reply slots it asks for (2.51.0). A larger context or a spare slot is no reason to reload a model.
+        2.55.0, a pooled model: it serves every request whose one reply fits its pool. How many replies the
+        request hoped to run at the same time is no reason to load the model again: they take turns on the room
+        there is (Runtime.lease)."""
+        same = all(self.plan.get(k) == plan.get(k) for k in PLAN_KEYS if k not in ("ctx", "parallel"))
+        if self.pooled:
+            return same and int(plan.get("ctx") or 0) <= self.pool
+        return same and int(self.plan.get("ctx") or 0) >= int(plan.get("ctx") or 0) \
             and int(self.plan.get("parallel") or 1) >= int(plan.get("parallel") or 1)
+
+
+# 2.55.0: one pool of context per loaded model. Measured on llama.cpp b12207 (--kv-unified --no-cache-idle-slots):
+# a reply may use more than an equal share; a conversation stays in its slot between replies; when room is short
+# the server clears the idle conversation used longest ago; reply slots cost no memory (the pool does: it is
+# cleared when the model loads); a saved prompt state restores into any slot, slot count and pool size.
+LIGHT_TOKENS = 4096         # background work that fills no more than this books nothing (Runtime.lease)
+POOL_SLOT_TOKENS = 4096     # a pool has a reply slot for every so many tokens …
+POOL_SLOTS_MAX = 8          # … at most this many, and never fewer than the replies it was sized for
+
+
+def pool_tokens(plan):
+    return int(plan.get("ctx") or 0) * int(plan.get("parallel") or 1)
+
+
+def pool_slots(plan):
+    shares = int(plan.get("parallel") or 1)
+    if not plan.get("pooled"):
+        return shares
+    # hybrid models keep checkpoints for every slot that is used (memory): few more slots than replies
+    top = min(POOL_SLOTS_MAX, shares + 2) if plan.get("hybrid") else POOL_SLOTS_MAX
+    return max(shares, min(top, pool_tokens(plan) // POOL_SLOT_TOKENS))
 
 
 # a loaded model restarts when any of these change
 PLAN_KEYS = ("compute", "backend", "ctx", "parallel", "mmproj", "gpu_layers", "kv_on", "moe_cpu", "mmproj_on",
              "device", "threads", "threads_batch", "kv_type", "flash_attn", "priority", "ubatch", "spec", "draft",
-             "hybrid")
+             "hybrid", "pooled")
 KV_TYPES = {"f16": 2.0, "q8_0": 1.0625, "q4_0": 0.5625}          # bytes per value in the context cache
 PRIORITY = {"normal": 0, "medium": 1, "high": 2}
 # context sizes a run may ask for: few steps, so a model is not reloaded for every small change in need
@@ -197,6 +322,7 @@ class Runtime:
         self.api_key = secrets.token_urlsafe(24)
         self.servers = {}            # model_id -> Server
         self.cond = asyncio.Condition()
+        self.queues = {}             # model id -> leases waiting for room in its pool, in order (2.55.0)
         self.loading = {}            # model_id -> the plan it is being loaded with (2.51.0: loads run outside the lock)
         self.reserved = 0            # bytes promised to models that are loading
         self.last_used = time.monotonic()
@@ -435,7 +561,9 @@ class Runtime:
                 "flash_attn": settings.get("flash_attn") if settings.get("flash_attn") in ("on", "off") else "auto",
                 "priority": settings.get("priority") if settings.get("priority") in PRIORITY else "normal",
                 "ubatch": int(settings.get("ubatch") or 0) or None, "spec": spec, "draft": draft,
-                "hybrid": gguf.is_hybrid(meta)}
+                "hybrid": gguf.is_hybrid(meta),
+                # 2.55.0: every reply on the model draws from one pool of context (setting `context_pool`)
+                "pooled": bool(self.db.setting("context_pool", True))}
         # 2.52.0: a model larger than the memory that is free runs from the drive (its file is mapped, the kernel
         # reads what is used): say so where the loaded model is shown, so that a slow reply has its reason
         if not note and compute == "cpu":
@@ -478,9 +606,14 @@ class Runtime:
         # --no-kv-unified (2.51.0): every slot keeps a context of its own. With one shared pool and the in-memory
         # prompt cache on, b12207 read both conversations again in full at every reply (measured: 1,851 and 2,051
         # tokens each time, against 19 with separate contexts).
+        # 2.55.0, a pooled model: the same -c is one pool for all reply slots (--kv-unified). Idle slots are not
+        # saved to the prompt cache and cleared at every new request (--no-cache-idle-slots): that is what made
+        # both conversations be read again in 2.51.0's measurement. The server clears an idle slot only when the
+        # pool is full, the one used longest ago first.
+        shared = ["--kv-unified", "--no-cache-idle-slots"] if plan.get("pooled") else ["--no-kv-unified"]
         cmd = [plan["exe"], "-m", model["path"], "--host", "127.0.0.1", "--port", str(port),
                "--api-key", self.api_key, "-c", str(plan["ctx"] * plan["parallel"]), "-t", str(plan["threads"]),
-               "-np", str(plan["parallel"]), "--no-kv-unified", "--jinja", "--reasoning-format", "deepseek",
+               "-np", str(pool_slots(plan)), *shared, "--jinja", "--reasoning-format", "deepseek",
                "--no-webui",
                "--alias", model["id"], "--cache-reuse", "256",
                # the in-memory prompt cache has a stated size (llama.cpp's default allows 8 GB)
@@ -570,7 +703,7 @@ class Runtime:
         if kv is None:
             kv = max(0.35, size / 2**30 * 0.12) * (plan["ctx"] * plan["parallel"] / 8192) * 2**30 * per_value / 2
         if plan.get("hybrid"):
-            kv += HYBRID_CHECKPOINTS * HYBRID_STATE_MB * 2**20 * plan["parallel"]
+            kv += HYBRID_CHECKPOINTS * HYBRID_STATE_MB * 2**20 * pool_slots(plan)
         if plan.get("draft"):
             try:
                 size += Path(plan["draft"]).stat().st_size
@@ -682,6 +815,9 @@ class Runtime:
     def loaded(self):
         return [{"model_id": s.model_id, "backend": s.plan["backend"], "compute": s.plan["compute"],
                  "ctx": s.plan["ctx"], "parallel": s.plan["parallel"], "users": s.users,
+                 # 2.55.0: the context all its replies share, how much of it is spoken for, and its reply slots
+                 "pooled": s.pooled, "pool": s.pool, "in_use": s.in_use, "slots": s.n_slots,
+                 "loaded_at": s.loaded_at,
                  "vision": bool(s.plan.get("mmproj")), "memory_mb": s.need_bytes // 2**20,
                  "placement": getattr(s, "placement", {}), "note": s.plan.get("note"),
                  "read_tps": round(s.read_tps, 1), "write_tps": round(s.write_tps, 2),
@@ -821,12 +957,22 @@ class Runtime:
         return plan
 
     @asynccontextmanager
-    async def lease(self, model_id, compute=None, on_wait=None, overrides=None, as_loaded=False):
+    async def lease(self, model_id, compute=None, on_wait=None, overrides=None, as_loaded=False, owner=None,
+                    need=None):
         """Use a model for the duration of a block; yields its Server. Loads it if needed (alongside the models
         already loaded when memory allows), otherwise waits for a busy model to finish. Online models
         ("cloud:…") are leased from cloud.Cloud: nothing to load.
         as_loaded: small background work (learning from a chat) uses the model the way it is loaded right now
-        instead of reloading it with its full settings; if it is not loaded, it gets a small context."""
+        instead of reloading it with its full settings; if it is not loaded, it gets a small context.
+        2.55.0: a model is loaded once and everything that uses it shares it: the weights, and one pool of
+        context. A lease books the context its replies may fill (its `ctx`); it is let in when the pool holds
+        that beside the leases already in, and waits its turn otherwise (first come, first served). The model is
+        loaded again only when one reply needs more than the whole pool, or its settings changed, and then only
+        once nobody is using it. owner: who is asking (a chat); it gets back the reply slot it used last.
+        as_loaded uses a loaded model exactly as it is, whatever the settings say by now: it never loads a model
+        that is loaded. need: the tokens small background work will fill (as_loaded only). Up to LIGHT_TOKENS it
+        is let in at once and books nothing, so that learning from a chat neither waits behind the agents nor
+        keeps one of them waiting; replies seldom fill what they booked, and that slack is what it uses."""
         if self.cloud is not None and str(model_id or "").startswith("cloud:"):
             async with self.cloud.lease(model_id, on_wait=on_wait) as server:
                 yield server
@@ -835,6 +981,8 @@ class Runtime:
         if not model:
             raise RuntimeError_(f"Model {model_id!r} is not installed. Download it in Models.")
         plan, said, vision_off = None, None, False
+        ticket = object()                                      # this lease's place in the model's queue
+        small = int(need or 0)                                 # (`need` below is the bytes a load takes)
 
         def waiting(text):
             nonlocal said
@@ -844,84 +992,126 @@ class Runtime:
 
         # 2.51.0: what to do is decided under the lock; unloading and loading happen outside it, so that a model
         # that takes a minute to load does not make every other request wait, and several models unload at once.
-        while True:
-            ending, load, need = [], None, 0
-            async with self.cond:
-                if plan is None:
+        try:
+            while True:
+                ending, load, need, giving = [], None, 0, 0
+                async with self.cond:
+                    # decided again after every wait (2.55.0): what is loaded and the settings may have changed
                     current = self.servers.get(model_id)
-                    if as_loaded and overrides is None:
-                        if current and current.alive:
-                            overrides = {"ctx": current.plan["ctx"], "parallel": current.plan["parallel"]}
-                        else:
-                            overrides = self.fit(model_id, 8192, 1)
-                    plan = self.plan(model, compute, overrides)
-                if vision_off:
-                    plan = {**plan, "mmproj": None}
-                if model_id in self.loading:                   # another request is loading this model: use that one
-                    waiting(f"Waiting for {model_id} to finish loading…")
-                    await self.cond.wait()
-                    continue
-                server = self.servers.get(model_id)
-                if server and not server.alive:
-                    ending.append(self._drop(server))
-                    server = None
-                if server and server.serves(plan):
-                    holder = server.hold()
-                    self.last_server = server
-                    break
-                giving = 0
-                if server and server.users == 0:
-                    giving = int(server.need_bytes or 0)
-                    ending.append(self._drop(server))          # same model, different settings: restart it
-                    server = None
-                if not server:
-                    want = plan if as_loaded else self._roomy(model, plan, giving)
-                    need = self._need_bytes(model, want)
-                    fits, victims = self._room(need, giving)
-                    if not fits and want is not plan:          # no room for the spare slot after all
-                        want, need = plan, self._need_bytes(model, plan)
-                        fits, victims = self._room(need, giving)
-                    ending += [self._drop(v) for v in victims]
-                    if fits:
-                        load = want
-                        self.loading[model_id] = want
-                        self.reserved += need
-                if load is None and not ending:
-                    if server:                                 # loaded, in use, and too small for this request
-                        waiting(f"Waiting for {model_id}: it is in use with {server.plan['ctx']:,} tokens of context "
-                                f"and {server.plan['parallel']} reply slot(s); this needs {plan['ctx']:,} and "
-                                f"{plan['parallel']}…")
+                    light = 0
+                    if as_loaded and overrides is None and current and current.alive:
+                        plan = dict(current.plan)              # as it is loaded: never a reason to load it again
+                        if current.pooled and 0 < small <= LIGHT_TOKENS:
+                            light = max(1024, -(-small // 1024) * 1024)
+                    elif as_loaded and overrides is None:
+                        plan = self.plan(model, compute, self.fit(model_id, 8192, 1))
                     else:
-                        busy = ", ".join(s.model_id for s in self.servers.values() if s.users) or "another task"
-                        waiting(f"Waiting for memory: {busy} is busy…")
-                    await self.cond.wait()
-                    continue
-            # outside the lock: models unload (at the same time), then this one loads
-            try:
-                await self._end_all(ending)
-                if load is not None:
-                    if (self.servers or len(self.loading) > 1) and need > (self._free_now() + need) * 0.9:
-                        continue                               # unloading gave back less than counted: decide again
-                    try:
-                        server = await self._start(model, load)
-                        server.fitted = bool(overrides and "ctx" in overrides)   # sized for a run, not by its setting
-                    except RuntimeError_:
-                        if not load.get("mmproj"):
-                            raise
-                        # the vision part does not load with this build or model: run without it, say so
-                        settings = {**(model.get("settings") or {}), "vision": False,
-                                    "vision_error": self.status.get("error") or "the vision part could not be loaded"}
-                        self.db.update("models", model_id, {"settings": settings})
-                        self.bus.publish("models_changed")
-                        if on_wait:
-                            on_wait("The model's vision part could not be loaded; continuing without vision")
-                        vision_off = True
-            finally:
-                if load is not None:
-                    self.loading.pop(model_id, None)
-                    self.reserved = max(0, self.reserved - need)
+                        plan = self.plan(model, compute, overrides)
+                    if vision_off:
+                        plan = {**plan, "mmproj": None}
+                    if model_id in self.loading:                   # another request is loading this model: use that one
+                        waiting(f"Waiting for {model_id} to finish loading…")
+                        await self.cond.wait()
+                        continue
+                    server = self.servers.get(model_id)
+                    if server and not server.alive:
+                        ending.append(self._drop(server))
+                        server = None
+                    if server and server.pooled and getattr(server, "background", False) and not as_loaded \
+                            and server.users == 0 and server.serves(plan) \
+                            and pool_tokens(self._roomy(model, plan, int(server.need_bytes or 0))) > server.pool:
+                        # loaded by background work for itself (a small pool) and idle: a run loads it with the
+                        # room a run is given; nothing a chat would come back to is lost
+                        giving = int(server.need_bytes or 0)
+                        ending.append(self._drop(server))
+                        server = None
+                    if server and server.serves(plan):
+                        under = self._held(server) if server.pooled else None
+                        if under and under[3] is not asyncio.current_task():
+                            holder = server.join(under[3])     # started by a lease-holder that waits for it
+                            self.last_server = server
+                            break
+                        if light:                              # small background work: at once, nothing booked
+                            holder = server.hold(light=True)
+                            self.last_server = server
+                            break
+                        if not server.pooled or self._admit(server, int(plan["ctx"]), ticket):
+                            holder = server.hold(int(plan["ctx"]), owner)
+                            self.last_server = server
+                            if not as_loaded:
+                                server.background = False      # a run's conversation is in it now
+                            break
+                        runs = server.users
+                        waiting(f"Waiting for room on {model_id}: {runs} run{'s are' if runs != 1 else ' is'} using "
+                                f"{server.in_use:,} of its {server.pool:,} tokens of context; this needs "
+                                f"{int(plan['ctx']):,}…")
+                        await self.cond.wait()
+                        continue
+                    giving = giving if server is None else 0
+                    if server and server.users == 0:
+                        giving = int(server.need_bytes or 0)
+                        ending.append(self._drop(server))          # same model, different settings: restart it
+                        server = None
+                    if not server:
+                        want = plan if as_loaded else self._roomy(model, plan, giving)
+                        need = self._need_bytes(model, want)
+                        fits, victims = self._room(need, giving)
+                        if not fits and want is not plan:          # no room for the spare slot after all
+                            want, need = plan, self._need_bytes(model, plan)
+                            fits, victims = self._room(need, giving)
+                        ending += [self._drop(v) for v in victims]
+                        if fits:
+                            load = want
+                            self.loading[model_id] = want
+                            self.reserved += need
+                    if load is None and not ending:
+                        if server and server.pooled and server.matches({**server.plan, **{
+                                k: plan.get(k) for k in PLAN_KEYS if k not in ("ctx", "parallel")}}):
+                            # loaded and in use, and one reply of this request needs more than its whole pool
+                            waiting(f"Waiting for {model_id}: it is in use with {server.pool:,} tokens of context; "
+                                    f"this needs {plan['ctx']:,}, so it loads again once it is free…")
+                        elif server:                               # loaded, in use, and too small for this request
+                            waiting(f"Waiting for {model_id}: it is in use with {server.plan['ctx']:,} tokens of context "
+                                    f"and {server.plan['parallel']} reply slot(s); this needs {plan['ctx']:,} and "
+                                    f"{plan['parallel']}…")
+                        else:
+                            busy = ", ".join(s.model_id for s in self.servers.values() if s.users) or "another task"
+                            waiting(f"Waiting for memory: {busy} is busy…")
+                        await self.cond.wait()
+                        continue
+                # outside the lock: models unload (at the same time), then this one loads
+                try:
+                    await self._end_all(ending)
+                    if load is not None:
+                        if (self.servers or len(self.loading) > 1) and need > (self._free_now() + need) * 0.9:
+                            continue                               # unloading gave back less than counted: decide again
+                        try:
+                            server = await self._start(model, load)
+                            server.fitted = bool(overrides and "ctx" in overrides)   # sized for a run, not by its setting
+                            server.background = bool(as_loaded)                      # loaded by background work (2.55.0)
+                        except RuntimeError_:
+                            if not load.get("mmproj"):
+                                raise
+                            # the vision part does not load with this build or model: run without it, say so
+                            settings = {**(model.get("settings") or {}), "vision": False,
+                                        "vision_error": self.status.get("error") or "the vision part could not be loaded"}
+                            self.db.update("models", model_id, {"settings": settings})
+                            self.bus.publish("models_changed")
+                            if on_wait:
+                                on_wait("The model's vision part could not be loaded; continuing without vision")
+                            vision_off = True
+                finally:
+                    if load is not None:
+                        self.loading.pop(model_id, None)
+                        self.reserved = max(0, self.reserved - need)
+                    self._wake()
+        finally:
+            queue = self.queues.get(model_id) or []
+            if ticket in queue:                                # stopped or failed while it waited: the next one is up
+                queue.remove(ticket)
                 self._wake()
-        slot = SLOT.set((server, server.slots[holder]) if holder in server.slots else None)
+        room = server.booked.get(server.guests.get(holder, holder)) or (light or None)
+        slot = SLOT.set((server, server.slots[holder], room, holder) if holder in server.slots else None)
         token = ACTIVE.set(server)
         try:
             server.last_used = self.last_used = time.monotonic()
@@ -938,14 +1128,67 @@ class Runtime:
             async with self.cond:
                 self.cond.notify_all()
 
+    def _admit(self, server, need, ticket):
+        """Whether a lease may use a pooled model now: there is room for it, and nobody has waited longer."""
+        queue = self.queues.setdefault(server.model_id, [])
+        if asyncio.current_task() in server.booked or asyncio.current_task() in server.guests:
+            return True
+        if (not queue or queue[0] is ticket) and server.admits(need):
+            if ticket in queue:
+                queue.remove(ticket)
+            return True
+        if ticket not in queue:
+            queue.append(ticket)
+        return False
+
+    @staticmethod
+    def _held(server):
+        """(server, slot, room, task) of the lease this context works under on `server`, or None. Contexts are
+        copied into the tasks a lease-holder starts, so on a pooled model the lease counts only while the task
+        that took it still holds it."""
+        held = SLOT.get()
+        if not held or held[0] is not server:
+            return None
+        if getattr(server, "pooled", False) and not (len(held) > 3 and held[3] in server.holders):
+            return None
+        return held
+
     @staticmethod
     def slot_for(server):
         """The reply slot the lease held in this context works on, or None (a model with one slot, an online
         model, or a lease that found every slot taken)."""
-        held = SLOT.get()
-        if held and held[0] is server and int(getattr(server, "plan", {}).get("parallel") or 1) > 1:
+        held = Runtime._held(server)
+        if held and pool_slots(getattr(server, "plan", {})) > 1:
             return held[1]
         return None
+
+    @staticmethod
+    def limit_for(server):
+        """Tokens of a pooled model's context that the lease held in this context may fill (what it booked), or
+        None. The model server would let one reply fill the whole pool, so the limit is kept here (LLM._stream)."""
+        held = Runtime._held(server)
+        if held and getattr(server, "pooled", False):
+            return held[2]
+        return None
+
+    @contextlib.contextmanager
+    def walk_in(self, server):
+        """A model call made under no lease (2.55.0, a pooled model): it books a share of the pool for as long
+        as it lasts when there is room and nobody waits, so that the leases that follow count it. It never
+        waits: whoever started it may hold a lease and be waiting for it."""
+        if not getattr(server, "pooled", False) or self._held(server) or asyncio.current_task() in server.holders \
+                or self.queues.get(server.model_id) or not server.admits(min(int(server.plan["ctx"]), server.pool)):
+            yield
+            return
+        holder = server.hold(min(int(server.plan["ctx"]), server.pool))
+        token = SLOT.set((server, server.slots[holder], server.booked.get(holder), holder))
+        try:
+            yield
+        finally:
+            server.let_go(holder)
+            with contextlib.suppress(ValueError):
+                SLOT.reset(token)
+            self._wake()
 
     def active(self):
         """The server leased by the current task, else the most recently used one."""
@@ -1039,7 +1282,9 @@ class Runtime:
         want = max(min(want, top), min(4096, top))
         parallel = max(1, int(parallel or 1))
         s = self.servers.get(model_id)
-        if s and s.alive and int(s.plan.get("parallel") or 1) >= parallel and want <= int(s.plan.get("ctx") or 0) <= want * 2:
+        # (a pooled model serves any reply that fits its pool, so a run books what it needs and no more: 2.55.0)
+        if s and s.alive and not s.pooled and int(s.plan.get("parallel") or 1) >= parallel \
+                and want <= int(s.plan.get("ctx") or 0) <= want * 2:
             want = int(s.plan["ctx"])
         return {"ctx": want, "parallel": parallel}
 
@@ -1057,12 +1302,26 @@ class Runtime:
                 return n
         return 1
 
+    def pool_holds(self, model_id, need_tokens, top=None):
+        """2.55.0: how many replies of `need_tokens` each the model holds at the same time as it is loaded now,
+        or None when it is not loaded with one pool of context (or one such reply does not fit it). A run shares
+        the loaded model as it is: it is not loaded again for a wider team."""
+        s = self.servers.get(model_id)
+        if not (s and s.alive and s.pooled):
+            return None
+        share = self.fit(model_id, need_tokens, 1, top=top)["ctx"]
+        return max(1, min(s.pool // share, s.n_slots)) if share <= s.pool else None
+
     def keep(self, model_id, need_tokens):
         """A model that a run loaded with a smaller context stays as it is for the chats that follow, as long as
         it is large enough for them: no reload back to the full setting until something needs it."""
         s = self.servers.get(model_id)
         if s and s.alive and getattr(s, "fitted", False) and int(s.plan.get("ctx") or 0) >= need_tokens:
             return {"ctx": s.plan["ctx"], "parallel": s.plan["parallel"]}
+        if s and s.alive and getattr(s, "fitted", False) and s.pooled and s.pool >= need_tokens:
+            # 2.55.0: larger than one share of the pool the run left, and still inside the pool
+            step = next((c for c in CTX_STEPS if c >= need_tokens), s.pool)
+            return {"ctx": min(step, s.pool), "parallel": s.plan["parallel"]}
         return None
 
     def need_for(self, model_id, overrides=None):
@@ -1083,6 +1342,8 @@ class Runtime:
         # 2.51.0: loaded large enough counts as loaded (Server.serves): nothing more is needed for it
         same = bool(loaded and loaded.alive and all(int(loaded.plan.get(k) or 0) >= int(v or 0)
                                                     for k, v in (overrides or {}).items() if k in ("ctx", "parallel")))
+        if loaded and loaded.alive and loaded.pooled:          # 2.55.0: one reply that fits the pool is served
+            same = int((overrides or {}).get("ctx") or 0) <= loaded.pool
         if model_id and not same:
             need = self.need_for(model_id, overrides)
             if loaded and loaded.users == 0:

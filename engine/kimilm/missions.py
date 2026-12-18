@@ -1001,7 +1001,7 @@ class Mission(Orchestra):
         open_ = [h for h in self.handoffs if h["status"] != "done"]
         try:
             await turn.hold_model()
-            ctx = int(turn.server.plan.get("ctx") or 8192) if turn.server else 8192
+            ctx = turn.ctx_tokens()
             room = max(2000, int((ctx - turn.max_reply - 3500) * 3))
             recent = self.handoffs[-3:]
             each = max(600, (room - 2500) // max(1, len(recent)))

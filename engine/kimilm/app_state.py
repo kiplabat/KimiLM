@@ -86,6 +86,9 @@ DEFAULT_SETTINGS = {
     # 2.51.0: spare_slots: reply slots a local model is loaded with beyond what the request needs, when memory
     # allows, so that a second run starts on a loaded model at once (0: as before, the second run waits or queues)
     "spare_slots": 1,
+    # 2.55.0: context_pool: every reply on a loaded local model draws from one pool of context (llama-server
+    # --kv-unified) and books what it needs; off: a fixed share for each reply slot, as before
+    "context_pool": True,
     # 2.53.0: schedule_routines: a scheduled task whose run is the same steps every time may keep the program
     # that did it; later runs execute the program without a model (Scheduler.routine). schedule_shared_folder:
     # every run of a scheduled task works in the task's own folder, so a file kept there is there next time

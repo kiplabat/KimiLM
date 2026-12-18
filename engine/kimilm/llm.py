@@ -13,6 +13,7 @@ that does not fit raises LLMContextFull. The caller (runner.Turn) restarts the m
 Before a local call, LLM.prepare gives a freshly loaded model its prompt snapshot back (snapshots.py, 2.6.0): the
 system prompt and tool list are read from a file in about a second instead of being read again by the model."""
 import asyncio
+import contextlib
 import json
 import time
 
@@ -140,7 +141,7 @@ class LLM:
         # lease without a slot of its own (every slot taken) goes without, as every multi-slot model did before.
         slot_for = getattr(self.runtime, "slot_for", None)
         slot = slot_for(server) if slot_for else None
-        if int(server.plan.get("parallel") or 1) > 1 and slot is None:
+        if int(getattr(server, "n_slots", 0) or server.plan.get("parallel") or 1) > 1 and slot is None:
             return
         slot = int(slot or 0)
         model = self.runtime.db.get("models", server.model_id) or {}
@@ -204,6 +205,11 @@ class LLM:
         call = tele.call_started(server) if tele else None
         t0 = time.monotonic()
         ended = failed = False
+        # 2.55.0: a call under no lease on a model whose replies share one pool is counted for as long as it lasts
+        walk_in = getattr(self.runtime, "walk_in", None)
+        counted = contextlib.ExitStack()
+        if walk_in is not None:
+            counted.enter_context(walk_in(server))
         slot_for = getattr(self.runtime, "slot_for", None)
         slot = slot_for(server) if slot_for else None
         if slot is not None and "id_slot" not in body:
@@ -227,6 +233,7 @@ class LLM:
                                    purpose=purpose)
             raise
         finally:
+            counted.close()
             if call is not None:
                 tele.call_ended(call)
             if not ended and not failed and meter:          # stopped by the user, or the caller went away
@@ -239,6 +246,16 @@ class LLM:
         timings, usage, finish = {}, {}, None
         content, reasoning = [], []
         started = False
+        # 2.55.0: on a model whose replies share one pool of context, the model server would let this reply fill
+        # the whole pool, and when replies together outgrow it every one of them fails. The room this lease
+        # booked is therefore kept here: the server says how large the prompt is before it reads it
+        # (return_progress), and a reply stops where its room ends, as it did at the end of a context of its own.
+        limit_for = getattr(self.runtime, "limit_for", None)
+        room = limit_for(server) if limit_for else None
+        if room and body.get("stream"):
+            body = {**body, "return_progress": True}
+        prompt_tokens, written = 0, 0
+        began = time.monotonic()
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10), trust_env=False) as http:
                 request = http.build_request("POST", server.base_url + "/v1/chat/completions", json=body,
@@ -255,6 +272,9 @@ class LLM:
                         if r.status_code in (400, 413) and "context" in low and (
                                 "exceed" in low or "too long" in low or "too large" in low or "available" in low):
                             raise LLMContextFull(f"the prompt does not fit the model's context: {text[:200]}")
+                        if r.status_code == 500 and "context size has been exceeded" in low:
+                            # a shared pool that filled up after all (2.55.0): the same remedy, more room or less text
+                            raise LLMContextFull(f"the model's shared context is full: {text[:200]}")
                         raise LLMError(f"model server HTTP {r.status_code}: {text[:300]}")
                     if "text/event-stream" not in r.headers.get("content-type", ""):
                         # a server that answers in one piece: read it whole (still under the first-token limit)
@@ -287,6 +307,8 @@ class LLM:
                     lines = r.aiter_lines().__aiter__()
                     while True:
                         limit = stall if started else first
+                        if room and not started and first:   # reading is reported as it goes: one limit for all of it
+                            limit = max(1.0, first - (time.monotonic() - began))
                         try:
                             line = await asyncio.wait_for(lines.__anext__(), limit)
                         except StopAsyncIteration:
@@ -308,6 +330,15 @@ class LLM:
                             continue
                         if chunk.get("error"):
                             raise LLMError(str(chunk["error"])[:300])
+                        progress = chunk.get("prompt_progress")
+                        if room and isinstance(progress, dict):
+                            prompt_tokens = int(progress.get("total") or 0)
+                            if prompt_tokens >= room:
+                                raise LLMContextFull(
+                                    "the prompt does not fit the context this reply has on the model: "
+                                    f'{{"n_prompt_tokens": {prompt_tokens}, "n_ctx": {int(room)}}}')
+                            if not started and int(progress.get("processed") or 0) < prompt_tokens:
+                                continue                      # still reading: the reply has not started
                         started = True
                         timings = chunk.get("timings") or timings
                         usage = chunk.get("usage") or usage
@@ -331,6 +362,12 @@ class LLM:
                                     slot["arguments"] += fn["arguments"]
                             if choice.get("finish_reason"):
                                 finish = choice["finish_reason"]
+                            if room and prompt_tokens and (delta.get("content") or delta.get("reasoning_content")
+                                                           or delta.get("tool_calls")):
+                                written += 1
+                        if room and prompt_tokens and not finish and prompt_tokens + written >= room:
+                            finish = "length"                 # its room is full: stop here (closing the call stops
+                            break                             # the model server writing)
                 finally:
                     await r.aclose()
         except httpx.TimeoutException as exc:

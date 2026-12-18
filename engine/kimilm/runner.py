@@ -327,7 +327,8 @@ SAVE_RULE = ("Tool results: any tool call can take one more argument, save_to (a
              "with run_python; do not call the tool again for the same thing.")
 
 
-def describe_settings(app, harness, model_id, limits, auto=False, route_reason="", server=None, run_fit=None):
+def describe_settings(app, harness, model_id, limits, auto=False, route_reason="", server=None, run_fit=None,
+                      ctx=None):
     """2.26.0: what a chat runs with, and who set each value: you (the chat's limits), the harness, the app's
     settings, or KimiLM sizing it for the chat. Shown in the chat's pickers, before and after a reply."""
     lim, h, db = limits or {}, harness or {}, app.db
@@ -354,6 +355,10 @@ def describe_settings(app, harness, model_id, limits, auto=False, route_reason="
     if not plan and local:                     # nothing running yet: as it is loaded now, else its own setting
         loaded = app.runtime.servers.get(model_id)
         plan = loaded.plan if loaded is not None and loaded.alive else {}
+    if ctx and plan:                           # 2.55.0: what this chat booked of the model's shared context
+        plan = {**plan, "ctx": int(ctx)}
+    elif plan.get("pooled") and lim.get("ctx"):   # not running: its own limit, which the loaded pool serves
+        plan = {**plan, "ctx": min(int(lim["ctx"]), int(plan.get("ctx") or 0) * int(plan.get("parallel") or 1))}
     ceiling = app.runtime.ceiling(model_id) if local else 0
     if lim.get("ctx"):
         out["ctx"], out["ctx_by"] = int(plan.get("ctx") or lim["ctx"]), "you"
@@ -448,6 +453,7 @@ class Turn:
         self.flagged = None                       # the register entry this agent wrote, once it could not finish
         self.guard = LoopGuard(self)
         self.ctx_need = 0                         # context this turn found it needs (it ran out once): 2.26.0
+        self._room = None                         # tokens of the model's shared context this turn booked (2.55.0)
 
     # ------------------------------------------------------------------ approving on its own (2.29.0)
     @property
@@ -497,7 +503,9 @@ class Turn:
                 overrides = self.run_fit.overrides(self.app.runtime, self.model_id)
             elif not is_cloud(self.model_id) and self.model_id:
                 overrides = self.chat_overrides()
-            self._lease = self.app.runtime.lease(self.model_id, on_wait=self.status, overrides=overrides)
+            # owner (2.55.0): on a model whose replies share one pool, a chat comes back to its own reply slot
+            self._lease = self.app.runtime.lease(self.model_id, on_wait=self.status, overrides=overrides,
+                                                 owner=self.chat["id"])
             waited = time.monotonic()
             try:
                 self.server = await self._lease.__aenter__()
@@ -511,6 +519,8 @@ class Turn:
             # 2.50.0: where the time of a reply goes (shown under it): getting the model, reading the instructions
             # for the first time, reading, writing, tools
             self.spent("model", time.monotonic() - waited)
+            limit_for = getattr(self.app.runtime, "limit_for", None)
+            self._room = limit_for(self.server) if limit_for else None
             self._prep_seen = float(getattr(self.server, "prep_seconds", 0) or 0)
             self._prep_tokens_seen = int(getattr(self.server, "prep_tokens", 0) or 0)
             plan = getattr(self.server, "plan", None)
@@ -542,9 +552,17 @@ class Turn:
             return rt.size_for(self.model_id, need)
         return None
 
+    def ctx_tokens(self, default=8192):
+        """The context this turn's replies may fill. On a model whose replies share one pool (2.55.0) that is
+        what this turn's lease booked, not what the model was loaded with."""
+        if self.server is None:
+            return default
+        return int(self._room or (getattr(self.server, "plan", None) or {}).get("ctx") or default)
+
     def effective(self):
         return describe_settings(self.app, self.harness, self.model_id, self.limits, auto=self.auto,
-                                 route_reason=self.route_reason, server=self.server, run_fit=self.run_fit)
+                                 route_reason=self.route_reason, server=self.server, run_fit=self.run_fit,
+                                 ctx=self._room)
 
     def record_effective(self):
         try:
@@ -558,6 +576,7 @@ class Turn:
     async def drop_model(self):
         lease, self._lease = self._lease, None
         self.server = None
+        self._room = None
         if lease is not None:
             await lease.__aexit__(None, None, None)
 
@@ -1137,7 +1156,7 @@ class Turn:
             self.note("This model cannot see images or videos, so it only knows the file names. Pick a model with "
                       "the eye icon (vision) to have them analysed.")
             return messages
-        ctx = self.server.plan["ctx"]
+        ctx = self.ctx_tokens()
         frames = max(3, min(8, (ctx - 3000) // 700))
         parts = [{"type": "text", "text": messages[-1]["content"]}]
         self.status("Looking at the attached media…")
@@ -1150,7 +1169,7 @@ class Turn:
         return messages
 
     async def fit_history(self, system, tools, messages):
-        ctx_tokens = self.server.plan["ctx"] if self.server else 8192
+        ctx_tokens = self.ctx_tokens()
         # 2.47.0: a step sized to write a lot has a large reply limit. Room kept for a reply that may come must
         # not push out the request that is there: a 6,144-token reserve in an 8,192-token context cut the end off
         # an agent's brief. The reserve is the reply limit up to 2,048 tokens, beyond that at most a third of
@@ -1226,7 +1245,7 @@ class Turn:
                                    json.dumps(m.get("content"), default=str)) for m in messages)
         size += estimate_tokens(json.dumps([t.schema() for t in tools])) if tools else 0
         self.run_fit.want(self.model_id, int((size + min(max_steps * 900, 6000) + self.max_reply) * 1.3))
-        if self.run_fit.overrides(self.app.runtime, self.model_id).get("ctx") != self.server.plan.get("ctx"):
+        if self.run_fit.overrides(self.app.runtime, self.model_id).get("ctx") != self.ctx_tokens(0):
             await self.drop_model()
             await self.hold_model()
 
@@ -1571,7 +1590,7 @@ class Turn:
                                                                else json.dumps(x.get("content"), default=str))
                                                for x in messages)
         need = int((prompt + reply_tokens) * 1.25) + 2048
-        current = int((self.server.plan or {}).get("ctx") or 0) if self.server is not None else 0
+        current = self.ctx_tokens(0)
         bigger = None
         if self.run_fit is not None:
             self.run_fit.grow(self.model_id, need)
@@ -1580,11 +1599,11 @@ class Turn:
             self.ctx_need = max(self.ctx_need, need)
             bigger = self.app.runtime.size_for(self.model_id, need)
         if bigger and int(bigger.get("ctx") or 0) > current:
-            self.note(f"The conversation outgrew the model's context ({current:,} tokens). Loading it with "
-                      f"{int(bigger['ctx']):,} and going on.")
+            self.note(f"The conversation outgrew the context it had on the model ({current:,} tokens). Going on "
+                      f"with {int(bigger['ctx']):,}.")
             await self.drop_model()
             await self.hold_model()
-            if int((self.server.plan or {}).get("ctx") or 0) > current:
+            if self.ctx_tokens(0) > current:
                 return
         if self.shorten_results(messages):
             self.note(f"The model's context ({current:,} tokens) is full and memory does not allow a larger one: "
@@ -2492,7 +2511,7 @@ class Turn:
             if page["kind"] == "binary" or (page["kind"] == "pdf" and want_files):
                 downloads.append(r["url"])
         # 4. extract facts, page by page ----------------------------------------
-        ctx_chars = max(4000, min(14000, (self.server.plan["ctx"] - 2200) * 3))
+        ctx_chars = max(4000, min(14000, (self.ctx_tokens() - 2200) * 3))
         sources = []
         for r, page in pages:
             if page["kind"] in ("error", "binary") or not (page.get("text") or "").strip():
