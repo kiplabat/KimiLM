@@ -322,7 +322,7 @@ export default function Settings({ section }: { section?: string }) {
     models: () => <>
         <div className="card stack-s">
           <h3>Models</h3>
-          <Field label="Models folder" help={`Where downloads go (models are large: pick a drive with space, e.g. D:\\models). Currently: ${boot.models_dir}. Existing models stay where they are.`}>
+          <Field label="Models folder" help={`Where downloads go (models are large: pick a drive with space, e.g. D:\\models). Currently: ${boot.models_dir}. Existing models stay where they are.${boot.models_dir_missing ? ` ${boot.models_dir_missing} is on a drive that is not mounted: open the drive in your file manager and it is used again.` : ""}`}>
             <div className="row gap-s"><FolderInput value={modelsDir} onChange={setModelsDir} /><Button onClick={() => set({ models_dir: modelsDir })}>Save</Button></div>
           </Field>
           <div className="row gap-m wrap">
@@ -384,6 +384,7 @@ export default function Settings({ section }: { section?: string }) {
         <div className="card stack-s">
           <h3>How agents work</h3>
           <Toggle checked={s.thinking_default ?? true} onChange={(v: boolean) => set({ thinking_default: v })} label="Think before answering, in new chats and in every agent a planner starts (planners are told so)" />
+          <Toggle checked={s.design_harnesses ?? true} onChange={(v: boolean) => set({ design_harnesses: v })} label="A planner may design a harness for a step when none of the installed ones fits (they are kept on the Harnesses page)" />
           <Toggle checked={s.unattended_auto_approve ?? true} onChange={(v: boolean) => set({ unattended_auto_approve: v })} label="Scheduled and long-running tasks approve their own actions (paying, sending your files to a website and sending private material online still ask)" />
           <Toggle checked={s.install_programs ?? true} onChange={(v: boolean) => set({ install_programs: v })} label="Agents install programs they need (browsers, command-line tools, Python and Node packages, apps) instead of stopping" />
           <div className="muted small">Switching Auto-approve on in a chat also answers what its agents are waiting for, at once.</div>
@@ -487,6 +488,8 @@ export default function Settings({ section }: { section?: string }) {
         <ProgramsCard />
         <div className="card stack-s">
           <h3>Safety</h3>
+          <Toggle checked={s.local_checks ?? true} onChange={(v: boolean) => set({ local_checks: v })} label="Local checks: hold agents to the folders of their chat, confine their code, and ask before they change something" />
+          {!(s.local_checks ?? true) && <div className="warn-line">Off: agents may read, change and delete any file you can, and run any program, without asking. A web page or an imported skill can mislead an agent, so keep a backup and use this on a computer or an account set aside for experiments. Paying, sending your files to a website, sending private material to an online model, and moving a real device still ask.</div>}
           <Toggle checked={s.allow_python} onChange={(v: boolean) => set({ allow_python: v })} label="Let the agent run code: Python and commands such as tests and git (always asks first unless auto-approve is on)" />
           <Toggle checked={s.confine_code ?? true} onChange={(v: boolean) => set({ confine_code: v })} label="Confine code to the chat's folders: what an agent runs can read and change only the folders its chat may use (and read the system), nothing else on this computer" />
           <div className="small muted">{s.code_confinement

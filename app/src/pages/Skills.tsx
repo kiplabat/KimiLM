@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { BookOpen, Copy, Lightbulb, MessageSquarePlus, Plus, Trash2, Upload } from "lucide-react";
+import { BookOpen, Download, Lightbulb, MessageSquarePlus, Plus, RotateCcw, Trash2, Upload } from "lucide-react";
 import { api, enc } from "../api";
 import { go, useApp, useEvent } from "../store";
 import { Badge, Button, ConfirmButton, Field, Markdown, Modal, PageHeader, Spinner, Toggle } from "../components/ui";
@@ -26,6 +26,53 @@ function NewSkill({ onClose, onDone }: any) {
   );
 }
 
+// 2.56.0: skills made for Claude or ChatGPT are the same kind of folder and are brought in as they are.
+const said = (r: any) => `Added: ${r.added.join(", ")}${r.skipped?.length ? `. Left out: ${r.skipped.join("; ")}` : ""}`;
+
+function ImportSkills({ onClose, onDone }: any) {
+  const { toast } = useApp();
+  const [found, setFound] = useState<any[] | null>(null);
+  const [pick, setPick] = useState<string[]>([]);
+  const [folder, setFolder] = useState("");
+  const [replace, setReplace] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const look = () => api.get("/skills-found").then((r) => setFound(r.skills)).catch(() => setFound([]));
+  useEffect(() => { look(); }, []);
+  const run = async (job: () => Promise<any>) => {
+    setBusy(true);
+    try { const r = await job(); toast(said(r), "ok"); onDone(); look(); setPick([]); } catch (e: any) { toast(e.message, "error"); }
+    setBusy(false);
+  };
+  return (
+    <Modal wide title="Import skills from Claude or ChatGPT" onClose={onClose}>
+      <p className="muted small">A skill can hold instructions and programs that your agents will follow. Import only skills whose source you trust, and read them first.</p>
+      <Field label="From a file" help="The .skill or .zip that Claude or ChatGPT gave you (one skill or several), or a single SKILL.md.">
+        <label className="btn btn-default"><Upload size={14} /><span>Choose files</span>
+          <input type="file" accept=".zip,.skill,.md" multiple hidden disabled={busy} onChange={(e) => {
+            const files = Array.from(e.target.files || []); e.target.value = "";
+            if (files.length) run(async () => {
+              const all: any = { added: [], skipped: [] };
+              for (const f of files) try { const r = await api.upload(`/skills-upload?replace=${replace}`, f); all.added.push(...r.added); all.skipped.push(...r.skipped); } catch (err: any) { all.skipped.push(`${f.name}: ${err.message}`); }
+              if (!all.added.length) throw new Error(all.skipped.join("; "));
+              return all;
+            });
+          }} /></label>
+      </Field>
+      <Field label="Found on this computer" help="Skills of Claude Code (~/.claude/skills), Codex (~/.codex/skills) and the shared folder (~/.agents/skills).">
+        {found === null ? <Spinner /> : found.length === 0 ? <div className="muted small">None.</div> : <>
+          {found.map((f) => <label key={f.path} className="check" title={f.path}><input type="checkbox" disabled={f.have && !replace} checked={pick.includes(f.path)}
+            onChange={(e) => setPick(e.target.checked ? [...pick, f.path] : pick.filter((x) => x !== f.path))} /> <b>{f.name}</b> <span className="muted small">{f.app}{f.have ? " · you have it" : ""} · {f.description}</span></label>)}
+          <Button small disabled={!pick.length || busy} onClick={() => run(() => api.post("/skills-import", { folders: pick, replace }))}>Import the chosen ones</Button></>}
+      </Field>
+      <Field label="From a folder" help="A skill's folder, or a folder with several skills in it.">
+        <div className="row gap-s"><input className="input" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="/home/me/skills" />
+          <Button disabled={!folder || busy} onClick={() => run(() => api.post("/skills-import", { folders: [folder], replace }))}>Import</Button></div>
+      </Field>
+      <Toggle checked={replace} onChange={setReplace} label="Replace a skill I already have (the old one is moved aside, not deleted)" />
+    </Modal>
+  );
+}
+
 export default function Skills({ selected }: { selected?: string }) {
   const { toast } = useApp();
   const [data, setData] = useState<any>(null);
@@ -34,6 +81,7 @@ export default function Skills({ selected }: { selected?: string }) {
   const [raw, setRaw] = useState("");
   const [editing, setEditing] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [ask, setAsk] = useState("");
   const load = () => api.get("/skills").then(setData);
   useEffect(() => { load(); }, []);
@@ -49,7 +97,7 @@ export default function Skills({ selected }: { selected?: string }) {
           {!detail ? <div className="muted pad">Choose a skill to read or edit it.</div> : (
             <div className="card">
               <div className="row between"><div><h2>{detail.name}</h2><div className="muted small">{detail.description}</div></div>
-                <Badge>{detail.source === "plugin" ? `plugin ${detail.plugin}` : detail.source}</Badge></div>
+                <span className="row gap-s">{detail.changed && <Badge kind="accent">changed by you</Badge>}{detail.imported && <Badge>imported</Badge>}<Badge>{detail.source === "plugin" ? `plugin ${detail.plugin}` : detail.source}</Badge></span></div>
               {detail.files?.length > 0 && <div className="small muted mt">Files: {detail.files.join(", ")}</div>}
               {editing ? (
                 <>
@@ -62,10 +110,10 @@ export default function Skills({ selected }: { selected?: string }) {
               ) : <div className="mt"><Markdown>{detail.body}</Markdown></div>}
               {!editing && (
                 <div className="row gap-s mt">
-                  {detail.editable ? <Button onClick={() => setEditing(true)}>Edit</Button>
-                    : <Button icon={<Copy size={13} />} onClick={async () => { const s = await api.post(`/skills/${enc(detail.id)}/copy`); toast("Copied to your skills", "ok"); load(); go("skills", s.id); }}>Copy to my skills to edit</Button>}
+                  <Button onClick={() => setEditing(true)}>Edit</Button>
+                  {detail.changed && <ConfirmButton icon={<RotateCcw size={13} />} onConfirm={async () => { try { await api.post(`/skills/${enc(detail.id)}/reset`); toast("The shipped version is back", "ok"); load(); } catch (e: any) { toast(e.message, "error"); } }}>Reset to the shipped version</ConfirmButton>}
                   <Button onClick={() => startAgentChat(`Improve my skill "${detail.name}". Load it with load_skill, ask me what isn't working, then save the improved version with save_skill under the same name.`)}>Improve with the agent</Button>
-                  {detail.editable && <ConfirmButton icon={<Trash2 size={13} />} onConfirm={async () => { await api.del(`/skills/${enc(detail.id)}/delete`); go("skills"); load(); }}>Delete</ConfirmButton>}
+                  {detail.source === "user" && <ConfirmButton icon={<Trash2 size={13} />} onConfirm={async () => { await api.del(`/skills/${enc(detail.id)}/delete`); go("skills"); load(); }}>Delete</ConfirmButton>}
                 </div>
               )}
             </div>
@@ -75,11 +123,7 @@ export default function Skills({ selected }: { selected?: string }) {
     <div className="page">
       <PageHeader title="Skills" subtitle="Reusable instructions. Only each skill's one-line description is in the agent's prompt; it loads the full skill when a task matches."
         actions={<>
-          <label className="btn btn-default"><Upload size={14} /><span>Upload</span>
-            <input type="file" accept=".zip,.md" hidden onChange={async (e) => {
-              const file = e.target.files?.[0]; e.target.value = "";
-              if (file) try { const s = await api.upload("/skills-upload", file); toast("Skill added", "ok"); load(); go("skills", s.id); } catch (err: any) { toast(err.message, "error"); }
-            }} /></label>
+          <Button icon={<Download size={14} />} onClick={() => setImporting(true)}>Import</Button>
           <Button icon={<Plus size={14} />} onClick={() => setCreating(true)}>Write one</Button>
         </>} />
       <div className="card ask-card">
@@ -119,6 +163,7 @@ export default function Skills({ selected }: { selected?: string }) {
         </div>
         {!narrow && <div className="detail-col">{detailView}</div>}
       </SplitPane>
+      {importing && <ImportSkills onClose={() => setImporting(false)} onDone={load} />}
       {creating && <NewSkill onClose={() => setCreating(false)} onDone={load} />}
     </div>
   );

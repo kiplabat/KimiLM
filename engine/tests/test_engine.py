@@ -6021,3 +6021,72 @@ def test_real_llama_server_shares_one_pool_of_context_between_runs():
     finally:
         c.post("/api/shutdown")
         proc.wait(timeout=20)
+
+
+# ---------------------------------------------------------------------------------------------- 2.56.0
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="mount folders as on Linux")
+def test_the_app_starts_when_the_drive_of_its_models_folder_is_not_mounted(tmp_path):
+    """The report of 26 December, with the engine as it is started by the app."""
+    from kimilm.db import DB
+    from kimilm.paths import Paths
+    db = DB(Paths(tmp_path / "data").db)
+    db.set_setting("models_dir", "/run/media/nobody-here/Labatt/models")
+    db.set_setting("default_harness", "agent")                       # as an earlier release left it
+    port = free_port()
+    env = {**os.environ, "KIMILM_TOKEN": "t", "KIMILM_SECRETS": "file", "PYTHONPATH": str(ENGINE)}
+    proc = subprocess.Popen([sys.executable, "-m", "kimilm", "serve", "--port", str(port), "--data-dir", str(tmp_path / "data")],
+                            cwd=str(ENGINE), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        lines = [proc.stdout.readline() for _ in range(1)]
+        while lines[-1] and not lines[-1].startswith("KIMILM_READY"):        # (the developer port may be taken)
+            lines.append(proc.stdout.readline())
+        assert lines[-1].startswith("KIMILM_READY"), "".join(lines)
+        c = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": "Bearer t"}, timeout=30, trust_env=False)
+        boot = c.get("/api/bootstrap").json()
+        assert boot["models_dir"] == str(tmp_path / "data" / "models")
+        assert boot["models_dir_missing"] == "/run/media/nobody-here/Labatt/models"
+        assert boot["settings"]["models_dir"] == "/run/media/nobody-here/Labatt/models"      # the choice is kept
+        assert boot["settings"]["default_harness"] == "planner"
+        assert "not mounted" in (tmp_path / "data" / "logs" / "engine.log").read_text()
+        r = c.put("/api/settings", json={"models_dir": "/run/media/nobody-here/Other"})
+        assert r.status_code == 400 and "not mounted" in r.text
+        c.post("/api/shutdown")
+        proc.wait(timeout=20)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+def test_a_planner_designs_a_harness_and_its_agent_works_with_it(engine):
+    c = engine["client"]
+    chat, status, msg = run_team(c, "As a team, design a specialist for a greeting, then sum it up.", harness="planner")
+    assert status == "done", msg
+    tasks = {t["id"]: t for t in team_of(msg)["tasks"]}
+    hid = tasks["t1"]["harness"]
+    assert hid.startswith("made-greeting-expert-") and tasks["t2"]["harness"] == "writer", tasks
+    assert tasks["t1"]["status"] == tasks["t2"]["status"] == "done"
+    assert c.get(f"/api/chats/{tasks['t1']['chat_id']}").json()["harness"] == hid
+    assert any("designed a harness: Greeting expert" in line["text"] for line in team_of(msg)["log"])
+    listed = {h["id"]: h for h in c.get("/api/harnesses").json()["harnesses"]}
+    assert listed[hid]["source"] == "made" and listed[hid]["tools"] == ["files"]
+    assert hid not in {h["id"] for h in c.get("/api/bootstrap").json()["harnesses"]}         # in no menu
+    kept = c.post(f"/api/harnesses/{hid}/keep").json()
+    assert kept["id"] == "greeting-expert" and kept["system_prompt"].startswith("You are an expert in greetings")
+    c.delete("/api/harnesses/greeting-expert/delete")
+
+
+def test_shipped_harnesses_and_imported_skills_over_the_api(engine):
+    c = engine["client"]
+    h = c.put("/api/harnesses/writer/spec", json={"spec": {"max_steps": 9}, "prompt": "Write as I do."}).json()
+    assert h["id"] == "writer" and h["changed"] and h["max_steps"] == 9 and h["system_prompt"] == "Write as I do."
+    assert c.delete("/api/harnesses/writer/delete").status_code == 400
+    back = c.post("/api/harnesses/writer/reset").json()
+    assert not back["changed"] and back["system_prompt"] != "Write as I do."
+    folder = engine["tmp"] / "other-app" / "tone"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: tone\ndescription: Use for tone\n---\nUse the Bash tool.")
+    r = c.post("/api/skills-import", json={"folders": [str(folder.parent)]}).json()
+    assert r["added"] == ["tone"] and isinstance(c.get("/api/skills-found").json()["skills"], list)
+    assert c.post("/api/skills-import", json={"folders": [str(folder)]}).status_code == 400          # it is there already
+    assert c.post("/api/skills-import", json={"folders": [str(folder)], "replace": True}).json()["added"] == ["tone"]
+    c.delete("/api/skills/tone/delete")

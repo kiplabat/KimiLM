@@ -17,6 +17,7 @@ from .app_state import App
 from .db import new_id, now
 from .events import sse
 from .hardware import snapshot
+from .paths import drive_absent
 from .runtime import RuntimeError_
 
 TOKEN = os.environ.get("KIMILM_TOKEN", "")
@@ -105,6 +106,7 @@ def create_app(data_dir=None, resources_dir=None, token=None):
                                                 "chat_policy:", "chat_mission:"))}
         return {"version": VERSION, "settings": settings, "data_dir": str(a.paths.data),
                 "models_dir": str(a.paths.models_dir({"models_dir": a.db.setting("models_dir")})),
+                "models_dir_missing": a.paths.models_missing,       # 2.56.0: its drive is not there
                 "secrets_backend": a.secrets.backend, "secrets_secure": a.secrets.secure,
                 "models": a.models.installed(), "default_model": a.models.default_model(),
                 "cloud_models": a.providers.models(),
@@ -136,7 +138,12 @@ def create_app(data_dir=None, resources_dir=None, token=None):
             if key == "code_confinement":          # read only: what this computer can do, not a setting
                 continue
             if key == "models_dir" and value:
-                Path(value).mkdir(parents=True, exist_ok=True)
+                if drive_absent(value):
+                    raise ValueError(f"The drive of {value} is not mounted. Open it in your file manager first.")
+                try:
+                    Path(value).mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    raise ValueError(f"That folder cannot be used: {exc.strerror or exc}") from exc
             a.db.set_setting(key, value)
             if key == "telemetry_enabled":
                 await asyncio.to_thread(a.telemetry.set_enabled, bool(value))
@@ -1928,8 +1935,40 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         return {"ok": True}
 
     @api.post("/api/skills-upload")
-    async def skill_upload(file: UploadFile = File(...)):
-        return A().skills.install_upload(file.filename or "skill.md", await file.read())
+    async def skill_upload(file: UploadFile = File(...), replace: bool = False):
+        a = A()
+        out = await asyncio.to_thread(a.skills.install_upload, file.filename or "skill.md", await file.read(), replace)
+        a.bus.publish("skills_changed")
+        return out
+
+    @api.get("/api/skills-found")
+    async def skills_found():
+        """Skills of other apps on this computer (2.56.0)."""
+        return {"skills": await asyncio.to_thread(A().skills.found)}
+
+    @api.post("/api/skills-import")
+    async def skills_import(request: Request):
+        """Bring in folders on this computer: {"folders": [...], "replace": false}."""
+        a, data = A(), await body(request)
+        added, skipped = [], []
+        for folder in (data.get("folders") or [])[:200]:
+            try:
+                got = await asyncio.to_thread(a.skills.install_folder, folder, bool(data.get("replace")))
+                added += got["added"]
+                skipped += got["skipped"]
+            except ValueError as exc:
+                skipped.append(str(exc))
+        a.bus.publish("skills_changed")
+        if not added:
+            raise ValueError("; ".join(skipped) or "Choose a folder first")
+        return {"added": added, "skipped": skipped}
+
+    @api.post("/api/skills/{skill_id:path}/reset")
+    async def skill_reset(skill_id: str):
+        a = A()
+        s = a.skills.reset(skill_id)
+        a.bus.publish("skills_changed")
+        return s
 
     @api.post("/api/skill-suggestions/{sid}/{action}")
     async def skill_suggestion(sid: str, action: str):
@@ -1941,14 +1980,11 @@ def create_app(data_dir=None, resources_dir=None, token=None):
             skill = a.skills.get(sug["skill"])
             if not skill:
                 raise ValueError("That skill no longer exists")
-            if not skill["editable"]:
-                skill = a.skills.copy_to_user(skill["id"])
-                skill = a.skills.get(skill["id"])
             body_text = skill["body"].rstrip()
             if "## Learned adjustments" not in body_text:
                 body_text += "\n\n## Learned adjustments"
             body_text += f"\n- {sug['suggestion']}"
-            a.skills.save(skill["name"], skill["description"], body_text, skill_id=Path(skill["dir"]).name)
+            a.skills.save(skill["name"], skill["description"], body_text, skill_id=a.skills.own(skill["id"]))
         a.db.update("skill_suggestions", sid, {"status": "applied" if action == "apply" else "dismissed"})
         a.bus.publish("skills_changed")
         return {"ok": True}
@@ -1956,7 +1992,7 @@ def create_app(data_dir=None, resources_dir=None, token=None):
     # ------------------------------------------------------------------ harnesses
     @api.get("/api/harnesses")
     async def harnesses():
-        return {"harnesses": A().harnesses.all(), "default": A().harnesses.default_id()}
+        return {"harnesses": A().harnesses.all(made=True), "default": A().harnesses.default_id()}
 
     @api.get("/api/harnesses/{hid:path}/detail")
     async def harness_get(hid: str):
@@ -1973,8 +2009,24 @@ def create_app(data_dir=None, resources_dir=None, token=None):
 
     @api.put("/api/harnesses/{hid:path}/spec")
     async def harness_update(hid: str, request: Request):
-        data = await body(request)
-        return A().harnesses.update(hid, data.get("spec", {}), data.get("prompt"))
+        a, data = A(), await body(request)
+        h = a.harnesses.update(hid, data.get("spec", {}), data.get("prompt"))
+        a.bus.publish("harnesses_changed")
+        return h
+
+    @api.post("/api/harnesses/{hid:path}/reset")
+    async def harness_reset(hid: str):
+        a = A()
+        h = a.harnesses.reset(hid)
+        a.bus.publish("harnesses_changed")
+        return h
+
+    @api.post("/api/harnesses/{hid:path}/keep")
+    async def harness_keep(hid: str):
+        a = A()
+        h = a.harnesses.keep(hid)
+        a.bus.publish("harnesses_changed")
+        return h
 
     @api.put("/api/harnesses/{hid:path}/enabled")
     async def harness_enable(hid: str, request: Request):

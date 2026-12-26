@@ -167,13 +167,30 @@ def clean_grant(raw, keep_files=False):
     return out or None
 
 
-def _task_props(harness_ids, roles, agents=None, models=None, skills=None, use_skills=None, grant=None, sized=False):
+def make_prop(db):
+    """The field in which a planner designs a harness for a step (2.56.0); nothing when that is switched off."""
+    if not db.setting("design_harnesses", True):
+        return {}
+    return {"make": {"type": "object", "required": ["name", "instructions"], "properties": {
+        "name": {"type": "string", "maxLength": 40}, "instructions": {"type": "string", "maxLength": 1200},
+        "tools": {"type": "array", "maxItems": 8, "items": {"enum": list(GRANTABLE)}}}}}
+
+
+MAKE_TEXT = ("- make: your own harness for a step, when none of the listed ones fits its work: name (the kind of "
+             "specialist), instructions (its role, its method step by step, the rules of quality, what it hands back; "
+             "80 to 200 words) and tools (the groups it needs). With 'make', leave 'harness' out. Steps of the same "
+             "kind repeat the same 'make'. The listed harnesses are only a start: design one whenever a specialist "
+             "would do the step better.\n")
+
+
+def _task_props(harness_ids, roles, agents=None, models=None, skills=None, use_skills=None, grant=None, sized=False,
+                make=None):
     props = {"id": {"type": "string", "maxLength": 12}, "name": {"type": "string", "maxLength": 40},
              "goal": {"type": "string", "maxLength": 900}, "done_when": {"type": "string", "maxLength": 240},
              "depends_on": {"type": "array", "maxItems": 6, "items": {"type": "string", "maxLength": 12}},
              "loop": {"type": "boolean"}, "team": {"type": "boolean"},
              "expects": {"type": "array", "maxItems": 4, "items": {"type": "string", "maxLength": 80}},
-             "role": {"enum": list(roles)}, "harness": {"enum": list(harness_ids)}}
+             "role": {"enum": list(roles)}, "harness": {"enum": list(harness_ids)}, **(make or {})}
     if agents:
         props["agent"] = {"enum": list(agents)}
     if skills:    # 2.32.0: the kind of work a step is, and (from Check this setup) the model that does it best
@@ -192,7 +209,7 @@ def _task_props(harness_ids, roles, agents=None, models=None, skills=None, use_s
 
 
 def plan_schema(harness_ids, roles, max_tasks, allow_direct, agents=None, parts=False, models=None, skills=None,
-                planners=None, use_skills=None, grant=None, sized=False):
+                planners=None, use_skills=None, grant=None, sized=False, make=None):
     props = {"approach": {"enum": ["direct", "team"] if allow_direct else ["team"]},
              "reason": {"type": "string", "maxLength": 200}}
     if planners:  # 2.32.0: hand the planning of this request to a model that plans better
@@ -208,14 +225,14 @@ def plan_schema(harness_ids, roles, max_tasks, allow_direct, agents=None, parts=
         "tasks": {"type": "array", "minItems": 0 if (allow_direct or planners) else 1, "maxItems": max_tasks,
                   "items": {"type": "object", "required": ["id", "name", "goal", "done_when"],
                             "properties": _task_props(harness_ids, roles, agents, models, skills, use_skills,
-                                                      grant, sized)}},
+                                                      grant, sized, make)}},
         "final": {"type": "string", "maxLength": 300}}}
 
 
-def check_schema(harness_ids, roles, agents=None):
+def check_schema(harness_ids, roles, agents=None, make=None):
     props = {"do": {"enum": list(ACTIONS)}, "task": {"type": "string", "maxLength": 12},
              "text": {"type": "string", "maxLength": 900}}
-    props.update({k: v for k, v in _task_props(harness_ids, roles, agents).items() if k != "id"})
+    props.update({k: v for k, v in _task_props(harness_ids, roles, agents, make=make).items() if k != "id"})
     return {"type": "object", "required": ["actions"], "properties": {
         "summary": {"type": "string", "maxLength": 300},
         "actions": {"type": "array", "maxItems": 10, "items": {
@@ -380,6 +397,7 @@ class Orchestra:
         self.started = time.monotonic()
         self.fit = fit                        # RunFit when this run sizes its models (None: use them as loaded)
         self.used = set()                     # local models this run started steps on
+        self.designed = set()                 # harnesses the planner designed in this run (2.56.0)
         self.warm = set()                     # (model, harness) pairs whose fixed prompt part is already cached
         self.step = {"type": "orchestra", "id": self.id, "tasks": [], "log": [], "folder": str(self.dir),
                      "mode": self.order, "models": [], "totals": {}}
@@ -471,6 +489,19 @@ class Orchestra:
     def harness_ids(self):
         return [h["id"] for h in self.turn.team_harnesses()]
 
+    def harness_for(self, raw, default="agent"):
+        """The harness of a step or a team member: the one its planner designed for it (2.56.0), else the one it
+        named, if there is such a one."""
+        hs = self.app.harnesses
+        made = hs.design(raw.get("make"), raw.get("tools")) if raw.get("make") and make_prop(self.db) else None
+        if made:
+            if made not in self.designed:
+                self.designed.add(made)
+                self.logline(f"The planner designed a harness: {hs.get(made)['name']} (Harnesses page, to read or keep).")
+            return made
+        named = raw.get("harness")
+        return named if named in self.harness_ids or hs.usable(named) else default
+
     def roles(self):
         from .runner import ROLES
         return ROLES
@@ -541,7 +572,7 @@ class Orchestra:
             while tid in seen:
                 tid = f"t{len(seen) + i}"
             seen.add(tid)
-            harness = r.get("harness") if r.get("harness") in self.harness_ids else "agent"
+            harness = self.harness_for(r)
             role = r.get("role") if r.get("role") in self.roles() else None
             agent = (str(r.get("agent") or "").strip()[:40]) or None
             loop = bool(r.get("loop"))
@@ -868,7 +899,7 @@ class Orchestra:
             'compute the percentage change per product with Python and save changes.csv.","done_when":"changes.csv '
             'exists and lists every product with its change","depends_on":["t1"],"loop":true,"expects":["changes.csv"]}.\n'
             + (sizing.planner_text() if self.size_steps else "")
-            + self.assign_text() + self.models_text(allow_direct) +
+            + (MAKE_TEXT if make_prop(self.db) else "") + self.assign_text() + self.models_text(allow_direct) +
             "- 'final' says what the final answer must contain." + roster)
         # 2.32.0: a model that measured clearly better at planning may take the planning over (Settings → Teams)
         better = self.better_planners()
@@ -884,7 +915,7 @@ class Orchestra:
                              parts=not self.sequence, models=ids or None, skills=SKILL_IDS if ids else None,
                              planners=[c["id"] for c, _ in better[:3]] if handoff else None,
                              use_skills=self.skill_names() or None, grant=self.grantable() or None,
-                             sized=self.size_steps)
+                             sized=self.size_steps, make=make_prop(self.db))
         out = None
         try:
             if better and (self.db.setting("planner_model", "decide") or "decide") == "best":
@@ -2031,7 +2062,8 @@ class Orchestra:
                 "JSON only.")
             with usage_purpose("planner"):
                 out = (await turn.complete(messages + [{"role": "user", "content": prompt}],
-                                           schema=check_schema(self.harness_ids, self.roles(), self.agents()),
+                                           schema=check_schema(self.harness_ids, self.roles(), self.agents(),
+                                                               make_prop(self.db)),
                                            max_tokens=900, temperature=0.2))["json"]
         except Exception as exc:
             if isinstance(exc, asyncio.CancelledError):

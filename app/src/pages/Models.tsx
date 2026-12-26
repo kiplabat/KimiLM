@@ -685,11 +685,13 @@ function Hardware() {
 }
 
 export default function Models({ tab }: { tab?: string }) {
+  const { boot, refreshBoot } = useApp();
   const t = tab || "installed";
   return (
     <div className="page">
       <PageHeader title="Models" subtitle="Local models run on this computer and cost nothing; online models (GPT, Claude, Gemini and more) join them for hard reasoning. Pick a model, or Auto, per chat, project or scheduled task." />
       <Tabs value={t} onChange={(v: string) => go("models", v)} tabs={[{ id: "installed", label: "On this computer" }, { id: "online", label: "Online" }, { id: "discover", label: "Discover" }, { id: "hardware", label: "Hardware & GPU" }]} />
+      {boot?.models_dir_missing && <div className="warn-line"><AlertTriangle size={14} /> <span>Your models folder {boot.models_dir_missing} is on a drive that is not mounted, so its models cannot be loaded, and downloads go to {boot.models_dir}. Open the drive in your file manager, then <button className="link" onClick={() => refreshBoot()}>look again</button>.</span></div>}
       {t === "installed" && <Installed />}
       {t === "online" && <Online />}
       {t === "discover" && <Discover />}

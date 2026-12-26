@@ -111,6 +111,12 @@ class ToolContext:
         for root in allowed:
             if p == root or root in p.parents:
                 return p
+        # 2.56.0: with the local checks switched off any path may be used, except the app's own database and keys
+        if self.app is not None and not self.app.db.setting("local_checks", True):
+            data = self.app.paths.data.resolve()
+            if p.parent != data:
+                return p
+            raise ToolDenied(f"{p} belongs to KimiLM itself (its database, its stored keys): agents do not use it.")
         names = ", ".join(str(r) for r in self.roots)
         raise ToolDenied(f"{p} is outside the folders this chat may use ({names}). "
                          "Add the folder to the chat or project to allow it.")

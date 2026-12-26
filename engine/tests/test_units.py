@@ -2743,3 +2743,186 @@ def test_work_started_by_a_lease_holder_runs_under_its_booking_and_never_waits_f
             assert server.in_use == 16384 and R.Runtime.limit_for(server) == 16384 and R.Runtime.slot_for(server) is not None
         assert server.in_use == 0 and server.users == 0
     asyncio.run(scene())
+
+
+# ---------------------------------------------------------------------------------------------- 2.56.0
+def _paths_db(tmp_path, **settings):
+    from types import SimpleNamespace as NS
+    from kimilm.paths import Paths
+    return Paths(tmp_path / "data"), NS(setting=lambda k, d=None: settings.get(k, d), item_enabled=lambda kind, i: True)
+
+
+def test_a_models_folder_on_a_drive_that_is_not_there_does_not_stop_the_app(tmp_path, monkeypatch):
+    """Reported on 26 December: the models folder was on a partition that is mounted only when it is opened. After a
+    restart the engine tried to create it, was refused, and KimiLM did not start."""
+    import re
+    import kimilm.paths as P
+    paths, _ = _paths_db(tmp_path)
+    gone = "/run/media/nobody-here/Labatt/models"
+    assert P.drive_absent(gone) and not P.drive_absent(tmp_path / "new")
+    assert paths.models_dir({"models_dir": gone}) == paths.data / "models" and paths.models_missing == gone
+    fresh = tmp_path / "elsewhere" / "models"
+    assert paths.models_dir({"models_dir": str(fresh)}) == fresh and fresh.is_dir() and paths.models_missing is None
+    # the drive comes back while the app runs: its folder is used again at the next look
+    monkeypatch.setattr(P, "MOUNTS", re.compile(rf"^({re.escape(str(tmp_path))}/drive)"))
+    late = tmp_path / "drive" / "models"
+    assert paths.models_dir({"models_dir": str(late)}) == paths.data / "models" and not late.parent.exists()
+    late.mkdir(parents=True)
+    assert paths.models_dir({"models_dir": str(late)}) == late and paths.models_missing is None
+    # any other refusal is no reason to stop either
+    (tmp_path / "file").write_text("x")
+    assert paths.models_dir({"models_dir": str(tmp_path / "file" / "models")}) == paths.data / "models"
+    assert P.mount_drive(gone) is False                              # no such drive: nothing to mount, no error
+
+
+def test_a_shipped_harness_is_edited_where_it_is_and_can_be_put_back(tmp_path):
+    from kimilm.harness import Harnesses
+    paths, db = _paths_db(tmp_path)
+    plug = tmp_path / "plug"
+    for name, spec in (("helper", {"name": "Helper", "type": "loop"}), ("flow", {"name": "Flow", "type": "pipeline", "entry": "x.py"})):
+        (plug / "harnesses" / name).mkdir(parents=True)
+        (plug / "harnesses" / name / "harness.json").write_text(json.dumps(spec))
+    on = [{"id": "notes", "dir": str(plug)}]
+    from types import SimpleNamespace as NS
+    hs = Harnesses(paths, db, NS(enabled=lambda: on))
+    before = hs.get("researcher")
+    assert before["editable"] and not before["changed"] and hs.default_id() == "planner"
+    h = hs.update("researcher", {"pages": 3, "queries": None}, "My own way of researching.")
+    assert h["id"] == "researcher" and h["changed"] and h["source"] == "builtin" and h["pages"] == 3
+    assert h["system_prompt"] == "My own way of researching." and "queries" not in h and h["mode"] == before["mode"]
+    assert Path(before["dir"], "harness.json").read_text() and before["dir"] != h["dir"]      # the shipped file is untouched
+    assert [x["id"] for x in hs.all()].count("researcher") == 1
+    h = hs.update("researcher", {"pages": 4})                        # the prompt stays, the last version is kept
+    assert h["pages"] == 4 and h["system_prompt"].startswith("My own") and (Path(h["dir"]) / ".versions" / "harness.1.json").exists()
+    with pytest.raises(ValueError):
+        hs.update("researcher", {"pages": 99})
+    with pytest.raises(ValueError):
+        hs.delete("researcher")
+    back = hs.reset("researcher")
+    assert not back["changed"] and back["system_prompt"] == before["system_prompt"]
+    assert (paths.data / "harnesses" / ".replaced" / "researcher-1" / "prompt.md").exists()        # aside, not deleted
+    # a plugin's too, unless it is a program; and it goes when its plugin is switched off
+    assert hs.update("notes:helper", {"max_steps": 7})["max_steps"] == 7 and hs.get("notes:helper")["plugin"] == "notes"
+    with pytest.raises(ValueError):
+        hs.update("notes:flow", {"timeout_minutes": 5})
+    on.clear()
+    assert hs.get("notes:helper") is None and not any("__" in x["id"] for x in hs.all())
+    with pytest.raises(ValueError):                                  # a new one does not quietly replace a shipped one
+        hs.save({"name": "Coder", "type": "loop"}, "x")
+
+
+def test_a_planner_designs_a_harness(tmp_path):
+    from kimilm.harness import MADE_KEPT, Harnesses
+    paths, db = _paths_db(tmp_path)
+    hs = Harnesses(paths, db)
+    raw = {"name": "Grid analyst", "instructions": "You study power grids. Read the data, check units, report gaps.",
+           "tools": ["python", "nonsense", "agents"]}
+    hid = hs.design(raw)
+    assert hid.startswith("made-grid-analyst-") and hs.design(dict(raw)) == hid and hs.usable(hid)
+    h = hs.get(hid)
+    assert h["tools"] == ["files", "python"] and h["system_prompt"].startswith("You study") and h["source"] == "made"
+    assert hid not in [x["id"] for x in hs.all()] and hid in [x["id"] for x in hs.all(made=True)]
+    for bad in (None, "text", {"name": "x", "instructions": "too short"}, {"name": "Only a name"}):
+        assert hs.design(bad) is None
+    kept = hs.keep(hid)
+    assert kept["id"] == "grid-analyst" and kept["source"] == "user" and kept["system_prompt"] == h["system_prompt"]
+    for i in range(MADE_KEPT + 5):
+        hs.design({**raw, "name": f"Analyst {i}"})
+    assert len(list(hs.made_dir.iterdir())) == MADE_KEPT and not hs.usable("made-../x") and not hs.usable("agent")
+
+
+def test_skills_of_other_apps_are_brought_in(tmp_path):
+    import io
+    import zipfile
+    from kimilm.skills import Skills, parse_skill_md
+    paths, db = _paths_db(tmp_path)
+    sk = Skills(paths, db)
+
+    def zipped(files):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            for k, v in files.items():
+                z.writestr(k, v)
+        return buf.getvalue()
+    # Claude's file: a .skill, more front matter than ours, scripts beside it
+    claude = "---\nname: brand-check\ndescription: Use when checking a text\nlicense: MIT\nallowed-tools: Bash Read\n---\n\nRun scripts/a.py."
+    out = sk.install_upload("brand-check.skill", zipped({"brand-check/SKILL.md": claude, "brand-check/scripts/a.py": "print(1)",
+                                                         "__MACOSX/brand-check/SKILL.md": "junk"}))
+    assert out["added"] == ["brand-check"] and out["files"] == ["scripts/a.py"] and out["imported"]
+    sk.save_raw("brand-check", out["raw"].replace("Run scripts", "Always run scripts"))
+    meta, body = parse_skill_md((paths.data / "skills" / "brand-check" / "SKILL.md").read_text())
+    assert meta["license"] == "MIT" and meta["allowed-tools"] == "Bash Read" and body.startswith("Always")
+    # ChatGPT's: a lower-case skill.md, a name with capitals, no description; many at once; a zip inside the zip
+    many = zipped({"all/Weekly Update/skill.md": "---\nname: Weekly Update\n---\n# Title\nWrites the weekly update.",
+                   "all/empty/SKILL.md": "", "all/brand-check/SKILL.md": claude,
+                   "more/inner.zip": zipped({"SKILL.md": "---\nname: inner\ndescription: d\n---\nx"})})
+    out = sk.install_upload("export.zip", many)
+    assert out["added"] == ["weekly-update", "inner"] and len(out["skipped"]) == 2, out
+    assert sk.get("weekly-update")["description"] == "Writes the weekly update."
+    assert sk.install_upload("export.zip", many, replace=True)["added"] == ["weekly-update", "brand-check", "inner"]
+    assert (paths.data / "skills" / ".replaced" / "brand-check-1").exists()
+    for bad in ({"SKILL.md": claude, "../x": "x"}, {"readme.txt": "x"}):
+        with pytest.raises(ValueError):
+            sk.install_upload("bad.zip", zipped(bad))
+    with pytest.raises(ValueError):
+        sk.install_upload("bad.zip", b"not a zip")
+    # folders of other apps on this computer; a link that leads out of the skill is not followed
+    home = tmp_path / "home"
+    one = home / ".claude" / "skills" / "local-one"
+    one.mkdir(parents=True)
+    (one / "SKILL.md").write_text("---\nname: local-one\ndescription: From this computer\n---\nDo it.")
+    (tmp_path / "private.txt").write_text("private")
+    (one / "link.txt").symlink_to(tmp_path / "private.txt")
+    found = sk.found(home)
+    assert [(f["app"], f["name"], f["have"]) for f in found] == [("Claude", "local-one", False)]
+    assert sk.install_folder(home / ".claude" / "skills")["added"] == ["local-one"]
+    assert not (paths.data / "skills" / "local-one" / "link.txt").exists() and sk.found(home)[0]["have"]
+    # a shipped skill is edited where it is
+    assert sk.get("scheduling")["editable"]
+    raw = sk.get("scheduling")["raw"]
+    s = sk.save_raw("scheduling", raw + "\nMine.")
+    assert s["changed"] and s["source"] == "builtin" and s["body"].endswith("Mine.")
+    assert not sk.reset("scheduling")["changed"] and sk.get("scheduling")["raw"] == raw
+
+
+def test_the_local_checks_can_be_switched_off(tmp_path):
+    from types import SimpleNamespace as NS
+    from kimilm.runner import Turn, just_talk
+    from kimilm.tools import ToolContext, ToolDenied
+    from kimilm.tools.python_exec import confining
+    on = {"local_checks": True}
+    paths, _ = _paths_db(tmp_path)
+    app = NS(paths=paths, db=NS(setting=lambda k, d=None: on.get(k, d)))
+    ctx = ToolContext(app=app, chat={}, project=None, workspace=tmp_path / "ws", folders=[], readonly=[],
+                      emit=None, approve=None, job_id=None, model_id=None, harness={}, turn=None)
+    other = tmp_path / "other" / "file.txt"
+    turn = object.__new__(Turn)
+    turn._auto_payload, turn.db, turn.chat, turn.parent_chat, turn.job = False, app.db, {"id": "c"}, None, {"id": "j"}
+    with pytest.raises(ToolDenied):
+        ctx.resolve(str(other))
+    assert not turn.auto_approve
+    on["local_checks"] = False
+    assert ctx.resolve(str(other), write=True) == other.resolve() and turn.auto_approve and not confining(ctx)
+    for own in ("secrets.json", "kimilm.sqlite3"):                    # the app's own keys and database stay out of reach
+        with pytest.raises(ToolDenied):
+            ctx.resolve(str(paths.data / own))
+    asked = []
+    turn.allowed_always, turn.policy = set(), None
+
+    class Asked(Exception):
+        pass
+
+    def ask(*a, **k):
+        asked.append(a)
+        raise Asked
+    app.approvals = {}
+    turn.app, turn.emit = app, ask
+    tool = NS(name="pay", label="Pay", changes=True, group="browser", physical=False)
+
+    async def scene():
+        assert await turn.approve(tool, {}, "a change on this computer")
+        with pytest.raises(Asked):                                    # paying and sending things out still ask
+            await turn.approve(tool, {}, "pay?", ignore_auto=True)
+    asyncio.run(scene())
+    assert len(asked) == 1
+    assert just_talk("Hello there!") and just_talk("thanks") and not just_talk("Hi, compare the two reports in my folder and write a summary")

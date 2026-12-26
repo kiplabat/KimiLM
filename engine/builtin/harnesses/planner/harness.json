@@ -1,16 +1,21 @@
 {
   "name": "Planner",
-  "description": "For longer jobs: writes a short plan, works through each step with tools, then reports. Good for background tasks.",
+  "description": "Plans the work, then does it: alone for a short job, or with agents of its own for a larger one. It picks a harness for each agent or designs one, and checks every result.",
   "type": "loop",
   "mode": "planner",
   "tools": [
     "files",
     "web",
+    "browser",
     "python",
     "memory",
     "skills",
     "automation",
-    "vision"
+    "vision",
+    "images",
+    "sound",
+    "video",
+    "agents"
   ],
   "connectors": true,
   "max_steps": 20,
@@ -18,5 +23,6 @@
   "temperature": 0.3,
   "memory": true,
   "learn": true,
-  "icon": "plan"
+  "icon": "plan",
+  "max_searches": 6
 }

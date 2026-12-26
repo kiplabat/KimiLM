@@ -5,17 +5,17 @@ import { Button } from "../components/ui";
 import { Composer, ConnectorPicker, FolderPicker, HarnessPicker, ModelPicker, ThinkingToggle, uploadAll } from "../components/Pickers";
 
 const SUGGESTIONS = [
-  { text: "Analyse the CSV files in my folder and summarise the key trends with charts", harness: "data-analyst" },
-  { text: "Research the latest public data on solar capacity in Africa, with sources", harness: "researcher" },
-  { text: "Read the PDFs in my folder and write a one-page brief with page references", harness: "document-reader" },
-  { text: "Every weekday at 8:30, summarise new files in my reports folder", harness: "agent" },
-  { text: "Create a skill for writing my monthly project report", harness: "agent" },
+  { text: "Analyse the CSV files in my folder and summarise the key trends with charts" },
+  { text: "Research the latest public data on solar capacity in Africa, with sources" },
+  { text: "Read the PDFs in my folder and write a one-page brief with page references" },
+  { text: "Every weekday at 8:30, summarise new files in my reports folder" },
+  { text: "Create a skill for writing my monthly project report" },
 ];
 
 export default function Home({ projectId }: { projectId?: string }) {
   const { boot, projects, toast } = useApp();
   const project = projects.find((p: any) => p.id === projectId);
-  const [harness, setHarness] = useState<string>(project?.default_harness || boot.settings.default_harness || "agent");
+  const [harness, setHarness] = useState<string>(project?.default_harness || boot.settings.default_harness || "planner");
   const [model, setModel] = useState<string>(project?.default_model || boot.default_model || "");
   const [connectors, setConnectors] = useState<string[]>(project?.connectors || []);
   const [folders, setFolders] = useState<string[]>([]);
@@ -31,7 +31,7 @@ export default function Home({ projectId }: { projectId?: string }) {
       await api.post(`/chats/${chat.id}/messages`, { text, attachments });
       // this screen is kept (2.21.0): once a chat has started from it, it starts afresh, so the next chat does not
       // get this one's folders and connectors without being asked
-      setHarness(project?.default_harness || boot.settings.default_harness || "agent");
+      setHarness(project?.default_harness || boot.settings.default_harness || "planner");
       setModel(project?.default_model || boot.default_model || "");
       setConnectors(project?.connectors || []); setFolders([]); setThinking(boot.settings.thinking_default !== false); setPrefill("");
       go("chat", chat.id);
@@ -42,7 +42,7 @@ export default function Home({ projectId }: { projectId?: string }) {
     <div className="home">
       <div className="home-inner">
         <h1 className="hero">{greeting}{project ? <> · <span className="accent">{project.name}</span></> : ""}</h1>
-        <p className="subtitle center">Everything runs on this computer. Pick a harness for how the agent should work, then ask.</p>
+        <p className="subtitle center">Everything runs on this computer. Ask, and the Planner decides how to work on it; pick another harness if you want one.</p>
         {boot.models.length === 0 && (
           <div className="notice">No model yet. <a onClick={() => go("models", "discover")}>Download the recommended model</a> to start (about 3 GB).</div>
         )}
@@ -57,7 +57,7 @@ export default function Home({ projectId }: { projectId?: string }) {
         {!project && <BetterWays />}
         <div className="suggestions">
           {SUGGESTIONS.map((s) => (
-            <button key={s.text} className="suggestion" onClick={() => { setHarness(s.harness); setPrefill(s.text); }}>{s.text}</button>
+            <button key={s.text} className="suggestion" onClick={() => setPrefill(s.text)}>{s.text}</button>
           ))}
         </div>
       </div>

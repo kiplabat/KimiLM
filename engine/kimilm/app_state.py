@@ -21,7 +21,7 @@ from .memory import Memory
 from .meter import Meter
 from .models import Models
 from .procs import Procs, contain
-from .paths import Paths
+from .paths import Paths, drive_absent, mount_drive
 from .plugins import Plugins
 from .providers import Providers
 from .router import Router
@@ -39,7 +39,7 @@ from .voices import Voices
 STATE = None
 
 DEFAULT_SETTINGS = {
-    "default_harness": "agent", "default_compute": "auto", "default_ctx": 8192, "max_reply_tokens": 2048,
+    "default_harness": "planner", "default_compute": "auto", "default_ctx": 8192, "max_reply_tokens": 2048,
     "unload_after_minutes": 20, "engine_memory_percent": 85, "explore_when_idle": True, "explore_idle_minutes": 30, "explore_evaluate": True, "suggestions_enabled": False, "memory_enabled": True, "learn_enabled": True, "learn_delay_seconds": 45,
     "allow_python": True, "approval_timeout_minutes": 360, "max_native_tools": 50, "python_timeout_seconds": 180,
     "apps_preview": True,              # 2.35.0: a saved app is tried for a few seconds in a headless browser
@@ -89,6 +89,11 @@ DEFAULT_SETTINGS = {
     # 2.55.0: context_pool: every reply on a loaded local model draws from one pool of context (llama-server
     # --kv-unified) and books what it needs; off: a fixed share for each reply slot, as before
     "context_pool": True,
+    # 2.56.0: design_harnesses: a planner may design a harness for a step when none of the installed ones fits;
+    # local_checks: off, agents on this computer are not held to the chat's folders, their code is not confined and
+    # their actions are not asked about (paying, sending your files or private material out, and moving a real
+    # device still ask)
+    "design_harnesses": True, "local_checks": True,
     # 2.53.0: schedule_routines: a scheduled task whose run is the same steps every time may keep the program
     # that did it; later runs execute the program without a model (Scheduler.routine). schedule_shared_folder:
     # every run of a scheduled task works in the task's own folder, so a file kept there is there next time
@@ -143,6 +148,10 @@ class App:
         self.started = time.time()
         self.paths = Paths(data_dir, resources_dir)
         self.db = DB(self.paths.db)
+        chosen = self.db.setting("models_dir")         # 2.56.0: its drive may not be mounted yet after a restart
+        if chosen and drive_absent(chosen):
+            self.log(f"the models folder {chosen} is on a drive that is not mounted: "
+                     + ("mounted it" if mount_drive(chosen) else "using the app's own folder until it is"))
         self._release_pending_after_restart()
         self.bus = EventBus()
         self.secrets = Secrets(self.paths.data)
@@ -199,6 +208,11 @@ class App:
         for key, value in DEFAULT_SETTINGS.items():
             if self.db.setting(key) is None:
                 self.db.set_setting(key, value)
+        # 2.56.0: the Planner is what a new chat starts with. The earlier default is moved once; a harness the user
+        # chose is kept, and so is Agent when it is chosen again after this.
+        if self.db.setting("default_harness") == "agent" and not self.db.setting("planner_default_2_56"):
+            self.db.set_setting("default_harness", "planner")
+        self.db.set_setting("planner_default_2_56", True)
         # 2.9.0 adds seven browser tools. The earlier default of 28 tools would push every connector's tools
         # behind the find/use pair, so the default moves with the tool list (a value the user chose is kept).
         if self.db.setting("max_native_tools") == 28 and not self.db.setting("native_tools_2_9"):

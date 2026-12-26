@@ -80,6 +80,10 @@ async def load_skill(ctx, name):
     ctx.loaded_skills.add(skill["id"])
     ctx.emit("skill_loaded", skill=skill["name"])
     files = ("\n\nFiles in this skill (read with read_skill_file): " + ", ".join(skill["files"])) if skill["files"] else ""
+    if skill.get("imported"):                  # 2.56.0: written for another app: its tools have other names here
+        from ..skills import TOOL_NAMES
+        files += (f"\n\nThis skill was written for another app. Its folder is {skill['dir']}. The tools it names are "
+                  f"called differently here: {TOOL_NAMES}.")
     return f"# Skill: {skill['name']}\n{skill['body']}{files}"
 
 
@@ -96,8 +100,8 @@ async def read_skill_file(ctx, name, path):
 async def save_skill(ctx, name, description, instructions):
     existing = ctx.app.skills.get(name, with_body=False)
     try:
-        if existing and existing["editable"]:
-            skill = ctx.app.skills.save(name, description, instructions, skill_id=Path(existing["dir"]).name)
+        if existing:
+            skill = ctx.app.skills.save(name, description, instructions, skill_id=ctx.app.skills.own(existing["id"]))
         else:
             skill = ctx.app.skills.save(name, description, instructions)
     except ValueError as exc:

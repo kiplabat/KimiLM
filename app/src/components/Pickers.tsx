@@ -24,7 +24,7 @@ function Popover({ label, icon, children, title }: any) {
 export function HarnessPicker({ value, onChange }: any) {
   const { boot } = useApp();
   const list = (boot?.harnesses || []).filter((h: any) => h.enabled && !h.error);
-  const current = list.find((h: any) => h.id === value) || list.find((h: any) => h.id === (boot?.settings?.default_harness || "agent"));
+  const current = list.find((h: any) => h.id === value) || list.find((h: any) => h.id === (boot?.settings?.default_harness || "planner"));
   return (
     <Popover label={current?.name || "Harness"} icon={<Bot size={14} />} title="Harness: how the agent works on your request">
       {(close: any) => (

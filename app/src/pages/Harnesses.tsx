@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Copy, MessageSquarePlus, Plus, Trash2, Upload, Workflow, X } from "lucide-react";
+import { Copy, MessageSquarePlus, RotateCcw, Plus, Trash2, Upload, Workflow, X } from "lucide-react";
 import { api, enc } from "../api";
 import { go, useApp, useEvent } from "../store";
 import { Badge, Button, ConfirmButton, Field, PageHeader, Spinner, Toggle } from "../components/ui";
@@ -13,6 +13,8 @@ const GROUPS = [
   ["browsing", "Browsing specialist's extras: how a page is served, forms, tabs, saving files, uploads"],
   ["memory", "Memory"], ["skills", "Skills"], ["automation", "Schedules & harnesses"],
   ["vision", "Look at images & videos (vision models)"], ["agents", "Start helper agents in parallel"],
+  ["images", "Make and change pictures"], ["sound", "Speak, transcribe, make music"], ["video", "Build and change videos"],
+  ["devices", "Attached devices"], ["apps", "Save an app or a game"],
 ];
 const MODES: any = { chat: "Chat — no tools, fastest", agent: "Agent — tools, step by step", planner: "Planner — plan first, then steps",
   research: "Research — fixed stages: search, read, download, cited report (cannot loop)", team: "Team — splits the work between agents in parallel",
@@ -21,7 +23,7 @@ const names = (text: string) => text.split(",").map((x) => x.trim()).filter(Bool
 
 function Editor({ h, onSaved, onCancel }: any) {
   const { toast } = useApp();
-  const [s, setS] = useState<any>({ name: h?.name || "", description: h?.description || "", type: "loop", mode: h?.mode || "agent",
+  const start = () => ({ name: h?.name || "", description: h?.description || "", type: "loop", mode: h?.mode || "agent",
     tools: h?.tools || ["files", "web", "memory", "skills"], max_steps: h?.max_steps || 10, temperature: h?.temperature ?? 0.3,
     thinking: !!h?.thinking, connectors: h?.connectors ?? true, memory: h?.memory ?? true, learn: h?.learn ?? true,
     plan_max_steps: h?.plan_max_steps || 5, tool_mode: h?.tool_mode || "native",
@@ -31,23 +33,30 @@ function Editor({ h, onSaved, onCancel }: any) {
     // 2.46.0: the skills a harness always works by; a roundtable's length and seats
     skills: h?.skills || [], ...(h?.turns ? { turns: h.turns } : {}), ...(h?.minutes ? { minutes: h.minutes } : {}),
     ...(h?.turn_words ? { turn_words: h.turn_words } : {}), ...(h?.seats ? { seats: h.seats } : {}) });
+  const [first] = useState<any>(start);
+  const [s, setS] = useState<any>(first);
   const [skills, setSkills] = useState<any[]>([]);
   useEffect(() => { api.get("/skills").then((r) => setSkills((r.skills || []).filter((x: any) => x.enabled))).catch(() => {}); }, []);
   const seats: any[] = s.seats || [];
   const setSeat = (i: number, patch: any) => setS({ ...s, seats: seats.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
-  const num = (k: string, v: string) => { const n = { ...s }; if (v === "") delete n[k]; else n[k] = Number(v); setS(n); };
+  const num = (k: string, v: string) => { const n = { ...s }; if (v === "") { if (h) n[k] = null; else delete n[k]; } else n[k] = Number(v); setS(n); };
   const [prompt, setPrompt] = useState(h?.system_prompt || "");
   const save = async () => {
     try {
       const spec = { ...s, seats: seats.filter((x) => (x.name || "").trim().length > 1) };
       if (!spec.seats.length || s.mode !== "roundtable") delete spec.seats;
-      const out = h?.editable ? await api.put(`/harnesses/${enc(h.id)}/spec`, { spec, prompt }) : await api.post("/harnesses", { spec, prompt });
+      // 2.56.0: a harness is changed where it is, shipped ones too. Only what was changed here is sent, so the
+      // defaults of this form do not become settings of a harness that never had them.
+      const changed: any = {};
+      Object.keys({ ...first, ...spec }).forEach((k) => { if (JSON.stringify(spec[k]) !== JSON.stringify(first[k])) changed[k] = spec[k] ?? null; });
+      const text = prompt === (h?.system_prompt || "") ? undefined : prompt;
+      const out = h ? await api.put(`/harnesses/${enc(h.id)}/spec`, { spec: changed, prompt: text }) : await api.post("/harnesses", { spec, prompt });
       toast("Harness saved", "ok"); onSaved(out);
     } catch (e: any) { toast(e.message, "error"); }
   };
   return (
     <div className="card">
-      <h3>{h?.editable ? `Edit ${h.name}` : "New harness"}</h3>
+      <h3>{h ? `Edit ${h.name}` : "New harness"}</h3>
       <Field label="Name"><input className="input" value={s.name} onChange={(e) => setS({ ...s, name: e.target.value })} /></Field>
       <Field label="Description" help="Shown in the harness menu."><input className="input" value={s.description} onChange={(e) => setS({ ...s, description: e.target.value })} /></Field>
       <Field label="How it works">
@@ -132,7 +141,7 @@ export default function Harnesses({ selected }: { selected?: string }) {
           {mode === "view" && detail && (
             <div className="stack">
               <div className="card">
-                <div className="row between"><h2>{detail.name}</h2><Badge>{detail.source === "plugin" ? `plugin ${detail.plugin}` : detail.source}</Badge></div>
+                <div className="row between"><h2>{detail.name}</h2><span className="row gap-s">{detail.changed && <Badge kind="accent">changed by you</Badge>}<Badge>{detail.source === "plugin" ? `plugin ${detail.plugin}` : detail.source === "made" ? "designed by a planner" : detail.source}</Badge></span></div>
                 <p>{detail.description}</p>
                 <div className="kv">
                   <div>Type</div><div>{detail.type === "pipeline" ? "Pipeline (fixed steps in code)" : MODES[detail.mode || "agent"]}</div>
@@ -145,10 +154,12 @@ export default function Harnesses({ selected }: { selected?: string }) {
                 </div>
                 {detail.system_prompt && <><div className="small muted mt">Instructions</div><pre className="prompt">{detail.system_prompt}</pre></>}
                 <div className="row gap-s mt">
-                  {detail.editable && detail.type !== "pipeline" && <Button onClick={() => setMode("edit")}>Edit</Button>}
-                  {!detail.editable && detail.type !== "pipeline" && <Button icon={<Copy size={13} />} onClick={async () => { const h = await api.post(`/harnesses/${enc(detail.id)}/copy`); after(h); }}>Copy to customise</Button>}
-                  {detail.id !== boot.settings.default_harness && detail.type !== "pipeline" && <Button onClick={async () => { await api.put("/settings", { default_harness: detail.id }); refreshBoot(); toast("Default harness set", "ok"); }}>Make default</Button>}
-                  {detail.editable && <ConfirmButton icon={<Trash2 size={13} />} onConfirm={async () => { await api.del(`/harnesses/${enc(detail.id)}/delete`); go("harnesses"); load(); refreshBoot(); }}>Delete</ConfirmButton>}
+                  {detail.source === "made" && <Button kind="primary" onClick={async () => { try { after(await api.post(`/harnesses/${enc(detail.id)}/keep`)); toast("Kept: it is one of your harnesses now", "ok"); } catch (e: any) { toast(e.message, "error"); } }}>Keep this harness</Button>}
+                  {detail.editable && detail.source !== "made" && detail.type !== "pipeline" && <Button onClick={() => setMode("edit")}>Edit</Button>}
+                  {detail.changed && <ConfirmButton icon={<RotateCcw size={13} />} onConfirm={async () => { try { after(await api.post(`/harnesses/${enc(detail.id)}/reset`)); toast("The shipped version is back", "ok"); } catch (e: any) { toast(e.message, "error"); } }}>Reset to the shipped version</ConfirmButton>}
+                  {detail.source !== "made" && detail.type !== "pipeline" && <Button kind="ghost" icon={<Copy size={13} />} onClick={async () => { try { after(await api.post(`/harnesses/${enc(detail.id)}/copy`)); } catch (e: any) { toast(e.message, "error"); } }}>Duplicate</Button>}
+                  {detail.id !== boot.settings.default_harness && detail.source !== "made" && detail.type !== "pipeline" && <Button onClick={async () => { await api.put("/settings", { default_harness: detail.id }); refreshBoot(); toast("Default harness set", "ok"); }}>Make default</Button>}
+                  {["user", "made"].includes(detail.source) && <ConfirmButton icon={<Trash2 size={13} />} onConfirm={async () => { await api.del(`/harnesses/${enc(detail.id)}/delete`); go("harnesses"); load(); refreshBoot(); }}>Delete</ConfirmButton>}
                 </div>
               </div>
               <div className="card">
@@ -164,7 +175,7 @@ export default function Harnesses({ selected }: { selected?: string }) {
   </>;
   return (
     <div className="page">
-      <PageHeader title="Harnesses" subtitle="A harness is how the agent works: its instructions, tools, step limit and style — or a fixed pipeline. Pick one per chat or scheduled task."
+      <PageHeader title="Harnesses" subtitle="A harness is how the agent works: its instructions, tools, step limit and style — or a fixed pipeline. A new chat starts with the Planner, which picks harnesses for its agents or designs them. Every harness here can be edited where it is."
         actions={<>
           <label className="btn btn-default"><Upload size={14} /><span>Upload</span>
             <input type="file" accept=".zip,.json" hidden onChange={async (e) => {
@@ -183,9 +194,9 @@ export default function Harnesses({ selected }: { selected?: string }) {
           {list.map((h) => (<React.Fragment key={h.id}>
             <div className={`pick-row${selected === h.id ? " active" : ""}`} onClick={() => go("harnesses", h.id)}>
               <Workflow size={14} />
-              <div className="grow"><b>{h.name}</b> {h.type === "pipeline" && <Badge>pipeline</Badge>} {h.id === boot.settings.default_harness && <Badge kind="accent">default</Badge>}
+              <div className="grow"><b>{h.name}</b> {h.type === "pipeline" && <Badge>pipeline</Badge>} {h.changed && <Badge>changed</Badge>} {h.source === "made" && <Badge>designed by a planner</Badge>} {h.id === boot.settings.default_harness && <Badge kind="accent">default</Badge>}
                 <div className="small muted clamp">{h.error ? `Problem: ${h.error}` : h.description}</div></div>
-              <span onClick={(e) => e.stopPropagation()}><Toggle checked={h.enabled} onChange={async (v: boolean) => { await api.put(`/harnesses/${enc(h.id)}/enabled`, { enabled: v }); load(); refreshBoot(); }} /></span>
+              {h.source !== "made" && <span onClick={(e) => e.stopPropagation()}><Toggle checked={h.enabled} onChange={async (v: boolean) => { await api.put(`/harnesses/${enc(h.id)}/enabled`, { enabled: v }); load(); refreshBoot(); }} /></span>}
             </div>
             {narrow && selected === h.id && <InlineDetail id={h.id}>{detailView}</InlineDetail>}</React.Fragment>
           ))}

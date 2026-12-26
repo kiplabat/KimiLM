@@ -44,7 +44,7 @@ from .cloud import USAGE, CloudError
 from .db import new_id, now
 from .llm import LLMContextFull, LLMError, LLMTimeout, LLMUnreachable, estimate_tokens
 from .mcp import tool_key
-from .orchestrator import KIT_WORDS, Orchestra, RunFit, looks_multistep, team_tools
+from .orchestrator import KIT_WORDS, Orchestra, RunFit, looks_multistep, make_prop, team_tools
 from .procs import end_tree
 from .providers import is_cloud
 from .recovery import public as public_entry, signature
@@ -373,6 +373,15 @@ def describe_settings(app, harness, model_id, limits, auto=False, route_reason="
     return out
 
 
+TALK = re.compile(r"^\s*(hi|hello|hey|thanks|thank you|good (morning|afternoon|evening|night)|ok(ay)?|great|bye|"
+                  r"how are you|who are you|what can you do)\b[^\n]{0,40}$", re.I)
+
+
+def just_talk(text):
+    """A greeting or a thank-you: the Planner, which every new chat starts with (2.56.0), answers it without a plan."""
+    return bool(TALK.match(text or ""))
+
+
 def _stem(word):
     word = word.lower()
     for end in ("ings", "ing", "es", "s"):
@@ -470,6 +479,8 @@ class Turn:
         if self._auto_payload:
             return True
         s = self.db.setting
+        if not s("local_checks", True):     # 2.56.0: the user switched the questions off for this computer
+            return True
         if s(f"chat_auto_approve:{self.chat['id']}", False):
             return True
         if self.parent_chat and s(f"chat_auto_approve:{self.parent_chat['id']}", False):
@@ -980,6 +991,7 @@ class Turn:
                       "goal": str(t.get("task") or "")[:1500], "done_when": str(t.get("done_when") or "")[:300],
                       "depends_on": t.get("depends_on") or [],
                       "harness": t.get("harness") if t.get("harness") in harness_ids else "agent",
+                      "make": t.get("make"),
                       "role": t.get("role") if t.get("role") in ROLES else None}
                      for i, t in enumerate(tasks[:int(self.db.setting("max_team_tasks", 8))], 1)]
             orch = Orchestra(self, overall=self.last_user_text())
@@ -1002,7 +1014,7 @@ class Turn:
                          "name": {"type": "string"}, "task": {"type": "string"},
                          "done_when": {"type": "string", "description": "how to tell the result is good enough"},
                          "depends_on": {"type": "array", "items": {"type": "string"}},
-                         "harness": {"enum": harness_ids},
+                         "harness": {"enum": harness_ids}, **make_prop(self.db),
                          "role": {"enum": list(ROLES), "description": ROLE_HELP}}}}}},
                     delegate, "agents", label="Start agents",
                     summary=lambda a: "Start agents: " + ", ".join(t.get("name", "?") for t in a.get("tasks") or []))
@@ -1461,7 +1473,9 @@ class Turn:
             folders = self.folders()
             parts.append("Folders you may use: " + ", ".join(dict.fromkeys(folders + [str(self.workspace)])) +
                          f"\nRelative paths start in {folders[0] if folders else self.workspace}. "
-                         f"Files you create without a folder go to {self.workspace}.")
+                         f"Files you create without a folder go to {self.workspace}."
+                         + ("" if self.db.setting("local_checks", True) else
+                            " Any other path on this computer may be used too, when the request needs it."))
         sid = self.routine_task() if "run_python" in self.tool_map else None
         if sid:                                    # 2.53.0: a scheduled task may keep the program that does its runs
             failure = getattr(self, "routine_failure", None)
@@ -1539,7 +1553,7 @@ class Turn:
             await self.run_research(messages)
         elif mode == "chat" or not tools:
             await self.stream_text(messages, None)
-        elif mode == "planner":
+        elif mode == "planner" and not just_talk(self.last_user_text()):
             await self.run_planner(messages, tools)
         else:
             steps = int(self.limits.get("max_steps") or self.harness.get("max_steps") or 10)
