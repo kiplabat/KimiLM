@@ -6,6 +6,9 @@ ENGINE = this package's folder (built-in harnesses, skills and plugins ship besi
 RES    = the packaged app's resources folder (bundled llama.cpp, embedded Python), if any.
 """
 import os
+import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -14,7 +17,42 @@ BUILTIN = ENGINE / "builtin"
 DB_NAME = "kimilm.sqlite3"
 
 
+MOUNTS = re.compile(r"^(/run/media/[^/]+/([^/]+)|/media/[^/]+/([^/]+)|/media/([^/]+)|/mnt/([^/]+)|/Volumes/([^/]+))")
+
+
+def drive_absent(folder):
+    """Is this folder on a drive that is not there? (a mount folder that does not exist, a Windows letter
+    without a drive)"""
+    folder = Path(folder)
+    if os.name == "nt":
+        return bool(folder.drive) and not Path(folder.anchor).exists()
+    m = MOUNTS.match(str(folder))
+    return bool(m) and not Path(m.group(1)).exists()
+
+
+def mount_drive(folder):
+    """Ask the desktop's disk service to mount the drive a folder is on, by its label, as a click on it in the
+    Files app does. Linux only, never asks for a password; True when the folder is there afterwards."""
+    folder = Path(folder)
+    m = re.match(r"^/run/media/[^/]+/([^/]+)", str(folder))
+    if not m or not sys.platform.startswith("linux") or not shutil.which("udisksctl"):
+        return False
+    label = "".join(c if c.isalnum() or c in "#+-.:=@_" else "".join(f"\\x{b:02x}" for b in c.encode())
+                    for c in m.group(1))              # as udev writes a label in /dev/disk/by-label
+    device = Path("/dev/disk/by-label") / label
+    if not device.exists():
+        return False
+    try:
+        subprocess.run(["udisksctl", "mount", "-b", str(device), "--no-user-interaction"], timeout=15,
+                       capture_output=True, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return folder.is_dir()
+
+
 class Paths:
+    models_missing = None          # the chosen models folder while its drive is not there (models_dir)
+
     def __init__(self, data_dir=None, resources_dir=None):
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share")
         default = base / "KimiLM"
@@ -30,8 +68,23 @@ class Paths:
         return self.data / DB_NAME
 
     def models_dir(self, settings=None):
+        """The folder for model files. 2.56.0: when the chosen one is on a drive that is not there (not connected,
+        or not mounted yet), the app's own folder is used until it is back. Before, the engine tried to create the
+        folder of a missing drive, was refused, and the whole app did not start (reported on 26 December)."""
         custom = (settings or {}).get("models_dir")
-        folder = Path(custom) if custom else self.data / "models"
+        self.models_missing = None
+        if custom:
+            folder = Path(custom)
+            try:
+                if folder.is_dir():
+                    return folder
+                if not drive_absent(folder):       # never make a folder where a drive should be
+                    folder.mkdir(parents=True, exist_ok=True)
+                    return folder
+            except OSError:
+                pass
+            self.models_missing = str(folder)
+        folder = self.data / "models"
         folder.mkdir(parents=True, exist_ok=True)
         return folder
 

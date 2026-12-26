@@ -701,6 +701,13 @@ def structured(schema, body):
             if "snake" in task["goal"]:
                 task.update(done_when="report.txt is saved in the team folder", expects=["team/report.txt"])
             return {"approach": "team", "reason": "one step", "final": "the result", "tasks": [task]}
+        if "team" in allowed and "design a specialist" in users and "make" in props["tasks"]["items"]["properties"]:
+            return {"approach": "team", "reason": "a specialist and a writer", "final": "the greeting", "tasks": [
+                {"id": "t1", "name": "Greeting", "goal": "say hello", "done_when": "a greeting", "depends_on": [],
+                 "make": {"name": "Greeting expert", "tools": ["files"],
+                          "instructions": "You are an expert in greetings. Greet, then say who you are."}},
+                {"id": "t2", "name": "Summarise", "goal": "summarise t1", "done_when": "one line",
+                 "depends_on": ["t1"], "harness": "writer"}]}
         if "team" in allowed and "file-leaving plan" in users:   # a step that must leave a file (2.19.0)
             return {"approach": "team", "reason": "one step", "final": "the report", "tasks": [
                 {"id": "t1", "name": "Report", "goal": "say hello and keep a report", "done_when": "a greeting",

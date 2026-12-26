@@ -32,7 +32,7 @@ DENIED = re.compile(r"Permission denied|PermissionError|Operation not permitted|
 
 def confining(ctx):
     """Is code of this chat confined to its folders? (The setting is on and this kernel can do it.)"""
-    return bool(ctx.app.db.setting("confine_code", True)) and bool(confine.available())
+    return bool(ctx.app.db.setting("local_checks", True)) and bool(ctx.app.db.setting("confine_code", True)) and bool(confine.available())
 
 
 def home_of(ctx):

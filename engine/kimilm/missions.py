@@ -41,7 +41,8 @@ from .db import now
 from .forecast import pretty_seconds, pretty_tokens
 from .abilities import SKILL_IDS
 from . import sizing
-from .orchestrator import GRANTABLE, SETTLED, Orchestra, _clip, clean_grant, same_objection
+from .orchestrator import (GRANTABLE, MAKE_TEXT, SETTLED, Orchestra, _clip, clean_grant, make_prop,
+                           same_objection)
 from .providers import is_cloud
 
 DEFAULT_LIMITS = {"hours": 8.0, "steps": 40, "step_minutes": 45, "tokens": 0, "cost": 0.0}
@@ -111,7 +112,8 @@ def clean_setup(setup, app):
         model = member.get("model") or None
         if model and not str(model).startswith("role:") and model != "auto" and not app.models.get_any(model):
             model = None
-        team.append({"name": name, "harness": member.get("harness") if member.get("harness") in ids else "agent",
+        team.append({"name": name, "harness": member.get("harness") if member.get("harness") in ids
+                     or app.harnesses.usable(member.get("harness")) else "agent",
                      "role": member.get("role") if member.get("role") in ROLES else None,
                      "about": " ".join(str(member.get("about") or "").split())[:200], "model": model,
                      # 2.46.0: the skills this agent works by on every step, and the tool groups it may have
@@ -296,8 +298,9 @@ def parse_handoff(text):
     return out
 
 
-def move_schema(harness_ids, roles, most=2, models=None, skills=None, use_skills=None, grant=None, sized=False):
-    extra = {}
+def move_schema(harness_ids, roles, most=2, models=None, skills=None, use_skills=None, grant=None, sized=False,
+                make=None):
+    extra = dict(make or {})
     if sized:         # 2.47.0: how much the step writes in one go, and how much doing it is (sizing.py)
         extra["writes"] = {"enum": list(sizing.WRITES)}
         extra["work"] = {"enum": list(sizing.WORK)}
@@ -482,8 +485,7 @@ class Mission(Orchestra):
         found = next((m for m in self.team if m["name"].lower() == name.lower()), None) if name else None
         if found:
             return found
-        ids = self.harness_ids
-        harness = raw.get("harness") if raw.get("harness") in ids else None
+        harness = self.harness_for(raw, default=None)
         if not name:                          # no name given: the member with that harness, else the first one
             return next((m for m in self.team if harness and m["harness"] == harness), self.team[0])
         new = {"name": name, "harness": harness or "agent", "about": _clip(raw.get("goal"), 120),
@@ -801,7 +803,7 @@ class Mission(Orchestra):
             "out of time while it was still getting somewhere).\n"
             "- outline: the few phases you expect after that; change it when the findings change the plan.\n"
             + (sizing.planner_text() if self.size_steps else "")
-            + self.assign_text() + self.models_text(False) +
+            + (MAKE_TEXT if make_prop(self.db) else "") + self.assign_text() + self.models_text(False) +
             "Never repeat a step that passed. When a step failed, try another way or a smaller piece, not the "
             "same thing again. JSON only.")
         return "\n\n".join(parts)
@@ -912,7 +914,7 @@ class Mission(Orchestra):
             schema = move_schema(self.harness_ids, self.roles(), 2 if self.sequence else self.max_parallel,
                                  models=ids or None, skills=SKILL_IDS if ids else None,
                                  use_skills=self.skill_names() or None, grant=self.grantable() or None,
-                                 sized=self.size_steps)
+                                 sized=self.size_steps, make=make_prop(self.db))
             with usage_purpose("planner"):           # counted as the planner's work in Usage (2.27.0)
                 return (await turn.complete(messages + [{"role": "user", "content": self.move_prompt()}],
                                             schema=schema, max_tokens=1800, temperature=0.2))["json"]
