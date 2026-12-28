@@ -9,9 +9,12 @@ Both listen on this computer only (127.0.0.1) on a fixed port (setting `dev_api_
 the developer key (`Authorization: Bearer <key>`), shown in Settings and kept in the credential store. The
 setting `dev_api` (on by default) turns them off.
 
-The first tools are the game engine's: its reference, the templates, and making, checking, trying and saving
-games (the same work the App builder does, for a model or an IDE outside KimiLM). New parts of KimiLM add their
-tools to TOOLS, and they appear on both endpoints."""
+The first tools were the game engine's: its reference, the templates, and making, checking, trying and saving
+games (the same work the App builder does, for a model or an IDE outside KimiLM).
+
+2.57.0: the rest of KimiLM joins them (devtools.py: agents, tasks, knowledge, media), and the same port speaks the
+OpenAI API (openai_api.py: GET /v1/models, POST /v1/chat/completions), so that Open WebUI, an editor or a script can
+use KimiLM's agents and the models on this computer. `dev_api_parts` says which parts are offered."""
 from __future__ import annotations
 
 import asyncio
@@ -23,13 +26,21 @@ import secrets
 
 from fastapi import Request
 
-from . import VERSION
+from . import VERSION, devtools
 from .apps import LIB, AppError, app_files, check_files
 
 DEFAULT_PORT = 47821
 
 
 def _tools(app):
+    """The tools of the parts that are switched on: (name, async function, description)."""
+    on = devtools.parts_on(app)
+    games = _game_tools(app)
+    return (games if on["games"] else [t for t in games if t[0] == "kimilm_info"]) + [
+        (n, f, d) for n, f, d, part in devtools.tools(app) if on[part]]
+
+
+def _game_tools(app):
     """The tools, as (name, async function, description). Arguments come from each function's signature."""
     apps = app.apps
 
@@ -183,7 +194,8 @@ class DevAPI:
         key = self.key()
         return {"enabled": self.enabled, "running": bool(self.server and self.server.started), "error": self.error,
                 "port": port, "mcp_url": url + "/mcp", "rest_url": url + "/v1", "key": key,
-                "tools": [n for n, _, _ in _tools(self.app)],
+                "tools": [n for n, _, _ in _tools(self.app)], "parts": devtools.parts_on(self.app),
+                "part_names": devtools.PARTS, "openai_url": url + "/v1",
                 "mcp_config": {"mcpServers": {"kimilm": {"type": "http", "url": url + "/mcp",
                                                          "headers": {"Authorization": f"Bearer {key}"}}}}}
 
@@ -195,7 +207,9 @@ class DevAPI:
 
         tools = _tools(self.app)
         TOOLS_CACHE[id(self.app)] = tools
-        mcp = FastMCP("KimiLM", instructions="KimiLM on this computer. Make games with the kimi/game engine: read "
+        mcp = FastMCP("KimiLM", instructions="KimiLM on this computer: its agents (ask_agent, then agent_status), the person's "
+                      "tasks, their projects' knowledge files (list_projects, search_knowledge), and media. What an "
+                      "agent wants to change is approved by the person in KimiLM's window. Make games with the kimi/game engine: read "
                       "game_engine_reference, start from a template with create_game, write files, check_app, then "
                       "save_app (it tries the game and returns the engine's report).", version=VERSION)
         for name, fn, doc in tools:
@@ -207,16 +221,46 @@ class DevAPI:
         @api.middleware("http")
         async def guard(request: Request, call_next):
             host = (request.headers.get("host") or "").split(":")[0]
-            if host not in ("127.0.0.1", "localhost", "testserver"):
+            # (host.docker.internal: how a container on Docker Desktop, such as Open WebUI's, reaches this computer)
+            # (/hooks/ may come through the user's own tunnel, under another name: only its secret counts there)
+            if host not in ("127.0.0.1", "localhost", "testserver", "host.docker.internal") and \
+                    not request.url.path.startswith("/hooks/"):
                 return JSONResponse({"error": "forbidden host"}, 403)
+            if request.url.path.startswith("/hooks/"):          # a trigger task's address: it has a secret of its own
+                return await call_next(request)
             supplied = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
             if not hmac.compare_digest(supplied, key()):
                 return JSONResponse({"error": "unauthorised: send Authorization: Bearer <KimiLM developer key>"}, 401)
             return await call_next(request)
 
+        async def hook(request: Request, sid: str, given: str = ""):
+            """2.58.0: a call that starts a trigger task (triggers.Triggers.receive)."""
+            from .triggers import HOOK_BYTES
+            raw = b""
+            async for chunk in request.stream():
+                raw += chunk
+                if len(raw) > HOOK_BYTES:
+                    return JSONResponse({"error": "larger than 1 MB"}, 413)
+            status, out = self.app.triggers.receive(sid, request.headers, raw, given or request.query_params.get("key", ""))
+            return JSONResponse(out, status)
+        api.add_api_route("/hooks/{sid}", hook, methods=["POST"])
+        api.add_api_route("/hooks/{sid}/{given}", hook, methods=["POST"])
+
         @api.get("/v1")
         async def listing():
             return {"kimilm": VERSION, "tools": [{"name": n, "description": d, "arguments": schema_of(f)} for n, f, d in tools]}
+
+        if devtools.parts_on(self.app)["models"]:
+            from .openai_api import OpenAI
+            openai = OpenAI(self.app)
+
+            @api.get("/v1/models")
+            async def openai_models():
+                return openai.models()
+
+            @api.post("/v1/chat/completions")
+            async def openai_chat(request: Request):
+                return await openai.answer(request)
 
         for name, fn, _doc in tools:
             async def route(request: Request, fn=fn):
@@ -226,7 +270,7 @@ class DevAPI:
                     return JSONResponse({"error": "the body must be JSON"}, 400)
                 try:
                     return {"result": await fn(**(args or {}))}
-                except (AppError, ValueError, KeyError, TypeError) as exc:
+                except (AppError, ValueError, KeyError, TypeError, RuntimeError) as exc:
                     return JSONResponse({"error": str(exc)}, 400)
             api.add_api_route(f"/v1/{name}", route, methods=["POST"])
         api.mount("/", inner)

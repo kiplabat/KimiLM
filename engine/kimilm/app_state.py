@@ -27,6 +27,7 @@ from .providers import Providers
 from .router import Router
 from .runtime import Runtime
 from .scheduler import Scheduler
+from .triggers import Triggers
 from .secrets import Secrets
 from .services import Services
 from .devices import Devices
@@ -177,6 +178,7 @@ class App:
         self.jobs = Jobs(self)
         self.models.jobs = self.jobs          # downloads are tasks too
         self.scheduler = Scheduler(self)
+        self.triggers = Triggers(self)               # 2.58.0: tasks that start when something happens
         self.services = Services(self)
         self.devices = Devices(self)                 # what is plugged in (2.29.0)
         from .apps import Apps
@@ -243,6 +245,10 @@ class App:
         if self.db.setting("max_native_tools") == 49 and not self.db.setting("native_tools_2_35"):
             self.db.set_setting("max_native_tools", 50)
         self.db.set_setting("native_tools_2_35", True)
+        # 2.58.0 adds create_trigger_task (automation)
+        if self.db.setting("max_native_tools") == 50 and not self.db.setting("native_tools_2_58"):
+            self.db.set_setting("max_native_tools", 51)
+        self.db.set_setting("native_tools_2_58", True)
 
     def _release_pending_after_restart(self):
         """Follow-ups queued while a reply was running are not sent if the app closed meanwhile: they show as
@@ -284,7 +290,8 @@ class App:
         # left running is ended now
         self.procs.job = contain(self.memory_limit())
         await asyncio.to_thread(self.procs.end_leftovers)
-        self._bg = [asyncio.create_task(self.scheduler.loop()), asyncio.create_task(self.runtime.idle_watch()),
+        self._bg = [asyncio.create_task(self.scheduler.loop()), asyncio.create_task(self.triggers.loop()),
+                    asyncio.create_task(self.runtime.idle_watch()),
                     asyncio.create_task(self.knowledge.loop()), asyncio.create_task(self.explorer.loop())]
         await asyncio.to_thread(self.telemetry.start)
         self._bg.append(asyncio.create_task(self.telemetry.watch(
@@ -523,6 +530,7 @@ class App:
         return mission["limits"]
 
     async def stop(self):
+        self.triggers.closing = True                 # 2.58.0: runs that end now were cut off, and start again
         await self.devapi.stop()
         await self.gamemode.stop()
         for t in self._bg:

@@ -692,6 +692,9 @@ def structured(schema, body):
                "outline": ["Collect", "Write"]}
         if "when" in props:
             out["when"] = "every day at 07:30"
+        if "trigger" in props:                                        # 2.58.0: what starts a trigger task
+            out["trigger"] = {"on": "computer", "target": "battery", "mode": "below", "value": "20"} if "planned trigger" in users \
+                else {"on": "folder", "target": "/no/such/folder"}
         return out
     if "approach" in props and "tasks" in props:
         allowed = props["approach"]["enum"]

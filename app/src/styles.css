@@ -731,3 +731,10 @@ a.btn { text-decoration: none; color: var(--text); }
 .app-tile.with-shot { flex-direction: column; align-items: stretch; padding: 0 0 10px; overflow: hidden; gap: 8px; }
 .app-tile.with-shot > .row { padding: 0 10px; }
 .app-shot { width: 100%; aspect-ratio: 1024 / 700; object-fit: cover; display: block; background: #101318; border-bottom: 1px solid var(--line); }
+
+/* 2.58.0: trigger tasks */
+.trigger-fields { align-items: flex-start; }
+.trigger-see { margin: 8px 0 14px; }
+.trigger-row { flex-wrap: wrap; }
+.trigger-row > .grow { flex: 1 1 280px; min-width: 0; }
+.trigger-event { padding: 3px 0; border-top: 1px solid var(--line); }

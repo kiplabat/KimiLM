@@ -2,8 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Activity as ActivityIcon, BookOpen, Brain, CalendarClock, Cpu, AudioLines, FolderKanban, Image as ImageIcon, MessageSquarePlus, Plug, Search,
   Settings as SettingsIcon, Workflow, Loader2, Pin, Rocket, WifiOff, Film, ChevronDown, ChevronRight, Gauge, ChartColumn, Usb,
-  LayoutGrid, Gamepad2,
-} from "lucide-react";
+  LayoutGrid, Gamepad2, Zap } from "lucide-react";
 import { api } from "./api";
 import { go, Shown, useApp } from "./store";
 import { Badge, Spinner } from "./components/ui";
@@ -15,6 +14,7 @@ import Plugins from "./pages/Plugins";
 import Skills from "./pages/Skills";
 import Harnesses from "./pages/Harnesses";
 import Schedules from "./pages/Schedules";
+import Triggers from "./pages/Triggers";
 import ActivityPage from "./pages/Activity";
 import Missions from "./pages/Missions";
 import Images from "./pages/Images";
@@ -41,6 +41,7 @@ const NAV = [
   { page: "devices", label: "Devices", icon: Usb },
   { page: "tasks", label: "Long-running tasks", icon: Rocket },
   { page: "schedules", label: "Schedules", icon: CalendarClock },
+  { page: "triggers", label: "Triggers", icon: Zap },
   { page: "images", label: "Images", icon: ImageIcon },
   { page: "sound", label: "Sound", icon: AudioLines },
   { page: "video", label: "Video", icon: Film },
@@ -201,6 +202,7 @@ export default function App() {
     case "skills": page = <Skills selected={route.id} />; break;
     case "harnesses": page = <Harnesses selected={route.id} />; break;
     case "schedules": page = <Schedules />; break;
+    case "triggers": page = <Triggers />; break;
     case "activity": page = <ActivityPage />; break;
     case "tasks": page = <Missions />; break;
     case "images": page = <Images />; break;

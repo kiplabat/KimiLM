@@ -134,7 +134,7 @@ def clean_setup(setup, app):
             "when": " ".join(str(setup.get("when") or "").split())[:80]}
 
 
-def setup_schema(harness_ids, scheduled, skills=None, grant=None):
+def setup_schema(harness_ids, scheduled, skills=None, grant=None, trigger=False):
     from .runner import ROLES
     member = {}
     if skills:
@@ -158,10 +158,25 @@ def setup_schema(harness_ids, scheduled, skills=None, grant=None):
     if scheduled:
         props["when"] = {"type": "string", "maxLength": 60}
         required.append("when")
+    if trigger:                                              # 2.58.0: what starts it (triggers.from_flat)
+        from .triggers import FLAT
+        props["trigger"] = FLAT
+        required.append("trigger")
     return {"type": "object", "required": required, "properties": props}
 
 
-async def plan_setup(app, text, scheduled=False, model=None):
+def _trigger_lines(app):
+    from .triggers import FLAT
+    p = FLAT["properties"]
+    others = [r["name"] for r in app.db.all("SELECT name FROM schedules ORDER BY name LIMIT 20")]
+    return ("- trigger: what starts the task. on: " + p["on"]["description"] + ". target: " + p["target"]["description"] +
+            ". pattern: " + p["pattern"]["description"] + ". event: " + p["event"]["description"] + ". mode and value: " +
+            p["mode"]["description"] + ". only_if: only when my request has a condition on what is in the event. In 'goal', say "
+            "what to do with one event; each run is given what happened.\n" +
+            ("  My other tasks: " + "; ".join(others) + "\n" if others else ""))
+
+
+async def plan_setup(app, text, scheduled=False, model=None, trigger=False):
     """One sentence from the user → a proposed set-up: the task written out for a run nobody watches, the team,
     the limits and what it may do without asking. The user sees it and changes or confirms it; nothing runs
     before that. If no model can be asked, the proposal is made from defaults and says so."""
@@ -182,7 +197,7 @@ async def plan_setup(app, text, scheduled=False, model=None):
         app.log(f"a task's set-up: asking the connectors what they offer: {type(exc).__name__}: {exc}")
     services = app.connectors.digest(ids) if ids else ""
     prompt = (
-        "Set up a task that AI agents will do on my computer" + (" on a schedule" if scheduled else "") +
+        "Set up a task that AI agents will do on my computer" + (" on a schedule" if scheduled else " each time something happens" if trigger else "") +
         ", with nobody watching. A planner will run it one step at a time and give each step to one agent of "
         "the team. My request:\n\n" + text[:3000] + "\n\nAnswer in JSON:\n"
         "- name: a short title.\n"
@@ -210,7 +225,8 @@ async def plan_setup(app, text, scheduled=False, model=None):
            "If the task needs an action of a service that changes something, put 'connector' in allow.\n"
            if services else "")
         + ("- when: the schedule in plain words, such as 'every day at 08:30', 'weekdays at 9', 'every 3 "
-           "hours', 'every monday at 10:00'.\n" if scheduled else "") + "JSON only.")
+           "hours', 'every monday at 10:00'.\n" if scheduled else "")
+        + (_trigger_lines(app) if trigger else "") + "JSON only.")
     out, note = {}, ""
     model_id = model if model and model != "auto" else None
     if not model_id:
@@ -223,7 +239,7 @@ async def plan_setup(app, text, scheduled=False, model=None):
                 out = await app.llm.json([
                     {"role": "system", "content": "You set up work for AI agents. Be concrete and economical."},
                     {"role": "user", "content": prompt}],
-                    setup_schema([h["id"] for h in harnesses], scheduled, skill_names, grant), max_tokens=1400,
+                    setup_schema([h["id"] for h in harnesses], scheduled, skill_names, grant, trigger), max_tokens=1400,
                     temperature=0.2, server=server)
         except asyncio.CancelledError:
             raise
@@ -236,6 +252,21 @@ async def plan_setup(app, text, scheduled=False, model=None):
     setup["name"] = setup["name"] or " ".join(text.split())[:60]
     setup["planned_by"] = (app.models.get_any(model_id) or {}).get("name") or model_id if out else None
     setup["note"] = note
+    if trigger:
+        from . import triggers
+        found, why = None, ""
+        for proposal in (triggers.from_flat(out.get("trigger"), app) if out.get("trigger") else None, triggers.guess(text, app)):
+            if proposal and not found:
+                try:
+                    found = triggers.clean(proposal, app)
+                except ValueError as exc:
+                    why = str(exc)
+        setup["trigger"] = found
+        if found:
+            setup["when"] = triggers.describe(found, app)
+        else:
+            setup["note"] = (note + " " if note else "") + "What starts the task could not be read from the request" \
+                + (f" ({why})" if why else "") + ": choose it below."
     if scheduled:
         from .scheduler import describe, parse_when
         try:

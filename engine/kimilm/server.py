@@ -103,7 +103,7 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         settings = {r["key"]: r["value"] for r in a.db.all("SELECT * FROM settings")
                     if not r["key"].startswith(("chat_allow:", "chat_auto_approve:", "connector_approval:",
                                                 "chat_online:", "cloud_price_list", "cloud_budget_warned",
-                                                "chat_policy:", "chat_mission:"))}
+                                                "chat_policy:", "chat_mission:", "chat_asks:"))}
         return {"version": VERSION, "settings": settings, "data_dir": str(a.paths.data),
                 "models_dir": str(a.paths.models_dir({"models_dir": a.db.setting("models_dir")})),
                 "models_dir_missing": a.paths.models_missing,       # 2.56.0: its drive is not there
@@ -455,6 +455,9 @@ def create_app(data_dir=None, resources_dir=None, token=None):
             a.db.set_setting("dev_api_port", max(1024, min(65535, int(data["port"]))))
         if data.get("renew_key"):
             a.devapi.key(renew=True)
+        if isinstance(data.get("parts"), dict):              # 2.57.0: which parts of KimiLM are offered
+            from .devtools import PARTS
+            a.db.set_setting("dev_api_parts", {p: bool(data["parts"].get(p, True)) for p in PARTS})
         await a.devapi.restart()
         return a.devapi.info()
 
@@ -2246,6 +2249,93 @@ def create_app(data_dir=None, resources_dir=None, token=None):
     async def schedule_run(sid: str):
         job = A().scheduler.run_now(sid)
         return {"job_id": job["id"], "chat_id": job["chat_id"]}
+
+    # ------------------------------------------------------------------ trigger tasks (2.58.0)
+    @api.get("/api/triggers")
+    async def triggers_list():
+        from . import triggers as t
+        return {"triggers": A().triggers.list(), "kinds": t.KINDS, "modes": t.MODES, "metrics": t.METRICS,
+                "outside": t.OUTSIDE, "least": t.LEAST, "usual": t.USUAL}
+
+    @api.post("/api/triggers/plan")
+    async def triggers_plan(request: Request):
+        """A sentence → a proposed trigger task: what starts it, the work, the team, the permissions."""
+        from .missions import ALLOWABLE, plan_setup
+        data = await body(request)
+        return {"setup": await plan_setup(A(), data.get("text"), trigger=True, model=data.get("model")), "allowable": ALLOWABLE}
+
+    @api.post("/api/triggers/try")
+    async def triggers_try(request: Request):
+        """What a trigger sees now. Nothing is remembered and nothing starts."""
+        data = await body(request)
+        return await A().triggers.try_out(data.get("trigger"), data.get("id"))
+
+    @api.get("/api/triggers/tools")
+    async def triggers_tools(connector: str):
+        """The tools of a service that can be asked again and again: the ones that change nothing."""
+        rows = await A().connectors.list_tools(connector)
+        return {"tools": [{"name": r["name"], "description": r["description"][:200], "parameters": r["parameters"]}
+                          for r in rows if r["readonly"]]}
+
+    async def trigger_values(data):
+        if not isinstance(data.get("trigger"), dict):
+            raise ValueError("Say what starts the task")
+        from .triggers import clean
+        await A().triggers.check_connector(clean(data["trigger"], A()))
+        return data
+
+    @api.post("/api/triggers")
+    async def triggers_create(request: Request):
+        return A().scheduler.create(await trigger_values(await body(request)))
+
+    @api.put("/api/triggers/{sid}")
+    async def triggers_update(sid: str, request: Request):
+        a, data = A(), await body(request)
+        row = a.db.get("schedules", sid)
+        if not row or not row.get("trigger"):
+            raise KeyError(sid)
+        if data.get("trigger"):
+            data["trigger"] = {**row["trigger"], **data["trigger"]} if data["trigger"].get("type", row["trigger"]["type"]) == \
+                row["trigger"]["type"] else data["trigger"]
+            await trigger_values(data)
+        return a.scheduler.update(sid, data)
+
+    @api.delete("/api/triggers/{sid}")
+    async def triggers_delete(sid: str):
+        A().scheduler.delete(sid)
+        return {"ok": True}
+
+    @api.post("/api/triggers/{sid}/run")
+    async def triggers_run(sid: str):
+        job = A().scheduler.run_now(sid)
+        return {"job_id": job["id"], "chat_id": job["chat_id"]}
+
+    @api.get("/api/triggers/{sid}/events")
+    async def triggers_events(sid: str, limit: int = 100):
+        return {"events": A().triggers.events(sid, limit)}
+
+    @api.post("/api/triggers/{sid}/events/{eid}/again")
+    async def triggers_again(sid: str, eid: str):
+        return {"event": A().triggers.again(sid, eid)}
+
+    @api.delete("/api/triggers/{sid}/events")
+    async def triggers_clear(sid: str):
+        A().triggers.drop_waiting(sid)
+        return {"ok": True}
+
+    @api.get("/api/triggers/{sid}/address")
+    async def triggers_address(sid: str):
+        a = A()
+        if ((a.db.get("schedules", sid) or {}).get("trigger") or {}).get("type") != "webhook":
+            raise KeyError(sid)
+        return {"address": a.triggers.address(sid), "secret": a.triggers.secret(sid), "answers": a.devapi.enabled}
+
+    @api.post("/api/triggers/{sid}/address")
+    async def triggers_new_secret(sid: str):
+        a = A()
+        if ((a.db.get("schedules", sid) or {}).get("trigger") or {}).get("type") != "webhook":
+            raise KeyError(sid)
+        return {"address": a.triggers.address(sid), "secret": a.triggers.secret(sid, renew=True), "answers": a.devapi.enabled}
 
     # ------------------------------------------------------------------ jobs
     @api.get("/api/jobs")
