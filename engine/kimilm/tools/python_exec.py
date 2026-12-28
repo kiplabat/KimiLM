@@ -32,7 +32,8 @@ DENIED = re.compile(r"Permission denied|PermissionError|Operation not permitted|
 
 def confining(ctx):
     """Is code of this chat confined to its folders? (The setting is on and this kernel can do it.)"""
-    return bool(ctx.app.db.setting("local_checks", True)) and bool(ctx.app.db.setting("confine_code", True)) and bool(confine.available())
+    return bool(ctx.app.db.setting("local_checks", True)) and bool(ctx.app.db.setting("confine_code", True)) and (
+        bool(confine.available()) or bool(confine.kind() and ctx.app.db.setting("confine_elsewhere", False)))
 
 
 def home_of(ctx):
@@ -56,6 +57,10 @@ def confined(ctx, argv, cwd, env):
         ro.append(ctx.app.paths.resources)
     env["HOME"] = str(home_of(ctx))
     env.setdefault("XDG_CACHE_HOME", str(home_of(ctx) / ".cache"))
+    if confine.kind() == "integrity":                      # Windows: a place for temporary files it may write to
+        tmp = home_of(ctx) / "tmp"
+        tmp.mkdir(exist_ok=True)
+        env.update(TEMP=str(tmp), TMP=str(tmp))
     return confine.command(argv, rw=rw, ro=ro), True
 
 

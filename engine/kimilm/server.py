@@ -125,7 +125,7 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         from . import confine
         # code_confinement (2.48.0, read only): the kernel's Landlock version, 0 where code cannot be confined
         return {**{r["key"]: r["value"] for r in a.db.all("SELECT * FROM settings")},
-                "code_confinement": confine.available()}
+                "code_confinement": confine.available(), "code_confinement_kind": confine.kind()}
 
     @api.put("/api/settings")
     async def put_settings(request: Request):
@@ -135,7 +135,7 @@ def create_app(data_dir=None, resources_dir=None, token=None):
             if key == "hf_token":
                 a.secrets.set("hf_token", value)
                 continue
-            if key == "code_confinement":          # read only: what this computer can do, not a setting
+            if key in ("code_confinement", "code_confinement_kind", "phones"):          # read only: what this computer can do, not a setting
                 continue
             if key == "models_dir" and value:
                 if drive_absent(value):
@@ -979,6 +979,24 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         return {"ok": True}
 
     # ------------------------------------------------------------------ sound (2.12.0)
+    # ------------------------------------------------------------------ phones (2.62.0; the page they use: phone.py)
+    @api.get("/api/phone")
+    async def phone_status():
+        return await asyncio.to_thread(A().phone.status)
+
+    @api.put("/api/phone")
+    async def phone_configure(request: Request):
+        return await A().phone.configure(await body(request))
+
+    @api.post("/api/phone/code")
+    async def phone_code():
+        return A().phone.new_code()
+
+    @api.delete("/api/phone/{phone_id}")
+    async def phone_remove(phone_id: str):
+        A().phone.remove(phone_id)
+        return A().phone.status()
+
     # ------------------------------------------------------------------ talking with Kimi (2.61.0)
     @api.websocket("/api/voice/live")
     async def voice_live(socket: WebSocket):

@@ -21,6 +21,11 @@ extraResources:
     to: python
   - from: resources/llama
     to: llama
+# 2.62.0: where the app looks for a newer version (electron/main.cjs); the workflows publish, the builder never does
+publish:
+  provider: github
+  owner: kiplabat
+  repo: KimiLM
 win:
   target:
     - target: nsis
@@ -48,6 +53,14 @@ linux:
   artifactName: KimiLM-linux-${arch}.${ext}
   synopsis: Local AI agents on your own computer
 mac:
-  target: dmg
+  target:
+    - target: dmg
+      arch: [arm64]
+  artifactName: KimiLM-mac-${arch}.${ext}
+  identity: "-"               # signed for this Mac only: without an Apple developer account the first start needs a right click, Open
+  hardenedRuntime: false
+  extendInfo:
+    NSMicrophoneUsageDescription: KimiLM listens when you talk with Kimi, dictate, or record your voice. It is heard on this computer.
+    NSCameraUsageDescription: KimiLM records a video when you ask it to.
   category: public.app-category.productivity
   icon: build/icon.png

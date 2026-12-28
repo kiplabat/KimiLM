@@ -25,6 +25,12 @@ contextBridge.exposeInMainWorld("kimilm", {
   setZoom: (z) => ipcRenderer.invoke("kimilm:set-zoom", z),
   stepZoom: (dir) => ipcRenderer.invoke("kimilm:step-zoom", dir),
   onZoom: (fn) => { const h = (_e, z) => fn(z); ipcRenderer.on("kimilm:zoom", h); return () => ipcRenderer.removeListener("kimilm:zoom", h); },
+  // 2.62.0: newer versions
+  updateState: () => ipcRenderer.invoke("kimilm:update-state"),
+  updateCheck: () => ipcRenderer.invoke("kimilm:update-check"),
+  updateGet: () => ipcRenderer.invoke("kimilm:update-get"),
+  updateInstall: () => ipcRenderer.invoke("kimilm:update-install"),
+  onUpdate: (fn) => { const h = (_e, u) => fn(u); ipcRenderer.on("kimilm:update", h); return () => ipcRenderer.removeListener("kimilm:update", h); },
   // 2.34.0: apps (device panels and games): open one in its own window, and put it in the computer's apps menu
   openApp: (id) => ipcRenderer.invoke("kimilm:open-app", id),
   appShortcut: (a) => ipcRenderer.invoke("kimilm:app-shortcut", a),
