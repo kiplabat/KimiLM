@@ -13,7 +13,7 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
-    proxy: { "/api": { target: `http://127.0.0.1:${enginePort}`, changeOrigin: true },
+    proxy: { "/api": { target: `http://127.0.0.1:${enginePort}`, changeOrigin: true, ws: true },
              "/appframe": { target: `http://127.0.0.1:${enginePort}`, changeOrigin: false } },   // 2.34.0: apps' frames
   },
 });

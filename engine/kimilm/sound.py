@@ -94,6 +94,17 @@ CATALOG = [
                               ("small", 610, "More accurate, slower."),
                               ("turbo", 538, "The most accurate here; needs patience without a graphics card."))],
 ]
+# 2.61.0: talking with Kimi (live.py): a recogniser fast enough to follow a person, and the ear for "Hey Kimi"
+CATALOG += [
+    {"key": "moonshine-base-en", "role": "ear", "family": "moonshine", "name": "Kimi's ear (Moonshine base, English)", "mb": 106,
+     "url": f"{RELEASES}/asr-models/sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2", "licence": "MIT",
+     "page": "https://github.com/moonshine-ai/moonshine", "voices": [],
+     "about": "Follows what you say while you talk with Kimi: a sentence in a fraction of a second on a laptop's processor."},
+    {"key": "wake-zipformer", "role": "wake", "family": "kws", "name": "“Hey Kimi” (wake phrase)", "mb": 31,
+     "url": f"{RELEASES}/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2", "licence": "Apache-2.0",
+     "page": "https://k2-fsa.github.io/sherpa/onnx/kws/index.html", "voices": [],
+     "about": "Listens for the wake phrase on this computer. Nothing it hears is kept or sent."},
+]
 # Music on this computer: every model is four files from one repository (chosen from its listing when downloaded).
 ACE_REPO = "Serveurperso/ACE-Step-1.5-GGUF"
 
@@ -420,13 +431,13 @@ class Sound:
         if not entry:
             raise KeyError(key)
         if not self.usable(entry):
-            raise ValueError(f"{entry['name']} needs the wider pronunciation library (see the note in Sound → Models)")
+            raise ValueError(f"{entry['name']} needs the wider pronunciation library (see the note in Audio → Models)")
         state = self.downloads.get(key)
         if state and state["state"] in ("starting", "downloading", "unpacking"):
             return state
         state = self.downloads[key] = {"key": key, "name": entry["name"], "state": "starting", "done": 0,
                                        "total": entry["mb"] * 2**20, "error": None, "cancel": False}
-        self.app.jobs.follow("download", "Download: " + entry["name"] + " (" + {"tts": "voice", "clone": "voice", "stt": "transcription", "music": "music"}.get(entry.get("role"), "sound") + " model)",
+        self.app.jobs.follow("download", "Download: " + entry["name"] + " (" + {"tts": "voice", "clone": "voice", "stt": "transcription", "music": "music", "ear": "talking", "wake": "talking"}.get(entry.get("role"), "sound") + " model)",
                              self._download(entry, state), lambda: state, stop=lambda: state.update(cancel=True),
                              payload={"what": "sound model", "key": key})
         return state
@@ -452,7 +463,7 @@ class Sound:
             target = folder / entry["key"]
             await asyncio.to_thread(self._unpack, archive, target)
             archive.unlink(missing_ok=True)
-            if entry["role"] == "stt" and not (folder / "silero_vad.onnx").exists():
+            if entry["role"] in ("stt", "ear") and not (folder / "silero_vad.onnx").exists():
                 await download(VAD_URL, folder / "silero_vad.onnx")      # finds where speech is in a recording
             size = sum(p.stat().st_size for p in target.rglob("*") if p.is_file())
             self._insert({"id": entry["key"], "kind": "local", "role": entry["role"], "family": entry["family"],
@@ -566,7 +577,7 @@ class Sound:
         """A voice by id or by name (as an agent would say it); without one, the default voice."""
         voices = [v for v in self.voices() if v["ready"]]
         if not voices:
-            raise SoundError("No voice is set up yet. Open Sound → Models and download Kokoro for this computer, or "
+            raise SoundError("No voice is set up yet. Open Audio → Models and download Kokoro for this computer, or "
                              "switch on an online voice (OpenAI or Google).")
         if wanted:
             w = str(wanted).strip().lower()
@@ -910,7 +921,7 @@ class Sound:
             raise SoundError(f"There is no file at {audio}")
         row = self.get(model) if model else self.default("stt")
         if not row or row["role"] != "stt" or not row["ready"]:
-            raise SoundError("No transcription model is set up. Open Sound → Models and download Whisper for this "
+            raise SoundError("No transcription model is set up. Open Audio → Models and download Whisper for this "
                              "computer, or switch on an online one.")
         started = time.monotonic()
         track.stages(["Read the recording", "Write down what is said", "Save the text"])
@@ -1120,7 +1131,7 @@ class Sound:
         except asyncio.TimeoutError:
             proc.kill()
             raise SoundError(f"The music took longer than the limit of {minutes:g} minutes and was stopped. Ask for a "
-                             "shorter piece, or raise the limit in Sound → Voices & models.")
+                             "shorter piece, or raise the limit in Audio → Voices & models.")
         except asyncio.CancelledError:
             proc.kill()
             raise
@@ -1129,7 +1140,7 @@ class Sound:
     async def _music_local(self, row, prompt, seconds, instrumental, lyrics, language, seed, status, track=None):
         engine = self.music_engine()
         if not engine:
-            raise SoundError("The music engine is not installed (Sound → Voices & models → Music on this computer).")
+            raise SoundError("The music engine is not installed (Audio → Voices & models → Music on this computer).")
         s = row.get("settings") or {}
         work = self.app.paths.data / "tmp" / new_id("mus_")
         work.mkdir(parents=True)
@@ -1199,7 +1210,7 @@ class Sound:
             raise SoundError("Describe the music: the style, the instruments, the mood, the tempo")
         row = self.get(model) if model else self.default("music")
         if not row or row["role"] != "music" or not row["ready"]:
-            raise SoundError("No music model is set up. Open Sound → Voices & models: install the music engine and "
+            raise SoundError("No music model is set up. Open Audio → Voices & models: install the music engine and "
                              "download ACE-Step for this computer, or add an online music model (Google's Lyria).")
         if row["kind"] == "local":
             started = time.monotonic()

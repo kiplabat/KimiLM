@@ -3053,7 +3053,7 @@ def test_sound_helpers_numbers_scripts_files_and_the_catalogue(tmp_path):
         if m["role"] == "music":                       # four files from one Hugging Face repository
             assert [p["slot"] for p in m["hf"]] == ["lm", "dit", "encoder", "vae"] and m["family"] == "ace"
         else:
-            assert m["url"].startswith(RELEASES) and m["url"].endswith(".tar.bz2") and m["role"] in ("tts", "stt", "clone")
+            assert m["url"].startswith(RELEASES) and m["url"].endswith(".tar.bz2") and m["role"] in ("tts", "stt", "clone", "ear", "wake")
     kokoro = next(m for m in CATALOG if m["key"] == "kokoro-v1")["voices"]
     assert (kokoro[3]["speaker"], kokoro[26]["speaker"], kokoro[53]["speaker"]) == ("af_heart", "bm_george", "em_santa")
     assert sum(not v.get("needs_espeak") for v in kokoro) == 36 and kokoro[28]["language"] == "Spanish"

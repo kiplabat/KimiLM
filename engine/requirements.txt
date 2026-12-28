@@ -1,6 +1,7 @@
 # KimiLM engine (Python 3.12). Pinned to the versions tested together.
 fastapi==0.162.5
 uvicorn==0.54.0
+websockets==17.4  # 2.61.0: talking with Kimi (uvicorn needs it for sockets)
 python-multipart==0.0.33
 httpx==0.28.1
 fastmcp==4.1.8

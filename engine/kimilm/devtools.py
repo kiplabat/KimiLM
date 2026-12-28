@@ -271,7 +271,7 @@ def tools(app):
         if not text.strip():
             raise AppError("Write what should be said")
         if not app.sound.can().get("tts"):
-            raise AppError("No speech model is set up in KimiLM (Sound)")
+            raise AppError("No speech model is set up in KimiLM (Audio)")
         return job_out(app.sound.start_job("speak", {"text": text, "voice": voice or None}))
 
     async def transcribe(path: str, language: str = "") -> dict:

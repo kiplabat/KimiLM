@@ -507,7 +507,7 @@ class Voices:
             return {"job_id": self.sampling[vid]}
         clone = self.app.sound.default("clone")
         if not clone or not clone["ready"]:
-            raise VoiceError("Download “Pocket TTS” first (Sound → Voices & models): it is the model that speaks with "
+            raise VoiceError("Download “Pocket TTS” first (Audio → Voices & models): it is the model that speaks with "
                              "a voice from a recording")
         text = " ".join(str(text or "").split())[:400] or SAMPLE
 

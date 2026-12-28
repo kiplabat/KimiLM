@@ -622,11 +622,11 @@ class Video:
                      + (["Make the music"] if tune and not Path(str(music)).is_file() else []) + ["Put it together", "Save"])
         missing = []
         if not can["voice"] and any(str(s.get("narration") or "").strip() for s in scenes):
-            missing.append("no voice is set up (Sound → Voices & models): the narration is shown as captions only")
+            missing.append("no voice is set up (Audio → Voices & models): the narration is shown as captions only")
         if not can["pictures"] and any(str(s.get("picture") or "").strip() and not s.get("image") for s in scenes):
             missing.append("no image model is set up (Images): scenes without a picture file become title cards")
         if music and not tune:
-            missing.append("no music model is set up (Sound): the video has no music")
+            missing.append("no music model is set up (Audio): the video has no music")
         track.plan(video={"title": title, "scenes": len(scenes), "shape": f"{shape} ({size[0]} × {size[1]})",
                           "narration": "the voices of Sound" if speak else "none", "pictures": "made by the image model" if draw
                           else "the files given, or title cards", "music": (Path(str(music)).name if Path(str(music)).is_file()
@@ -860,7 +860,7 @@ class Video:
         captions = []
         if auto:
             if not self.app.sound.can().get("stt"):
-                raise VideoError("Subtitles need a transcription model: download Whisper in Sound → Voices & models.")
+                raise VideoError("Subtitles need a transcription model: download Whisper in Audio → Voices & models.")
             track.at("Write down what is said")
             at = 0.0
             for i, f in enumerate(facts):

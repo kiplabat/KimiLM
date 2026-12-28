@@ -9,7 +9,7 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Request, UploadFile
+from fastapi import FastAPI, File, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from . import VERSION
@@ -979,6 +979,33 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         return {"ok": True}
 
     # ------------------------------------------------------------------ sound (2.12.0)
+    # ------------------------------------------------------------------ talking with Kimi (2.61.0)
+    @api.websocket("/api/voice/live")
+    async def voice_live(socket: WebSocket):
+        """The conversation: the window sends sound and is sent sound and what happens (live.py). The guard above sees
+        only http, so a socket is checked here: this computer, a page of the app's own, and the token."""
+        host = (socket.headers.get("host") or "").split(":")[0]
+        origin = re.sub(r"^https?://", "", socket.headers.get("origin") or "").split(":")[0]
+        if host not in ("127.0.0.1", "localhost", "testserver") or (origin and origin not in ("127.0.0.1", "localhost", "testserver")) \
+                or not token or not hmac.compare_digest(socket.query_params.get("token", ""), token):
+            await socket.close(code=4401)
+            return
+        await socket.accept()
+        await A().live.serve(socket, awake=socket.query_params.get("awake") == "1")
+
+    @api.get("/api/voice")
+    async def voice_status():
+        return await asyncio.to_thread(A().live.status)
+
+    @api.post("/api/voice/setup")
+    async def voice_setup():
+        return A().live.setup()
+
+    @api.post("/api/voice/learn")
+    async def voice_learn(request: Request):
+        """{"audio": a recording of the user saying "Hey Kimi"}: how it is heard, kept when it was not known yet."""
+        return await A().live.learn((await body(request))["audio"])
+
     @api.get("/api/sound")
     async def sound_overview():
         return await asyncio.to_thread(A().sound.status)

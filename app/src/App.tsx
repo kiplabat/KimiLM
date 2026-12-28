@@ -31,6 +31,7 @@ import Devices from "./pages/Devices";
 import Apps from "./pages/Apps";
 import Games from "./pages/Games";
 import AppRunner from "./components/AppRunner";
+import { TalkBar, TalkButton, TalkProvider } from "./components/Talk";
 
 const NAV = [
   { page: "activity", label: "Activity", icon: ActivityIcon },
@@ -43,7 +44,7 @@ const NAV = [
   { page: "schedules", label: "Schedules", icon: CalendarClock },
   { page: "triggers", label: "Triggers", icon: Zap },
   { page: "images", label: "Images", icon: ImageIcon },
-  { page: "sound", label: "Sound", icon: AudioLines },
+  { page: "sound", label: "Audio", icon: AudioLines },
   { page: "video", label: "Video", icon: Film },
   { page: "models", label: "Models", icon: Cpu },
   { page: "plugins", label: "Plugins & connectors", icon: Plug },
@@ -96,6 +97,7 @@ function Sidebar() {
         <NoticeBell />
       </div>
       <button className="new-chat" onClick={() => go("home")}><MessageSquarePlus size={16} /> New chat</button>
+      <TalkButton />
       <div className="search"><Search size={14} /><input placeholder="Search chats" value={q} onChange={(e) => setQ(e.target.value)} /></div>
       <div className="side-scroll">
         {!q && (
@@ -226,6 +228,7 @@ export default function App() {
   if (!boot) return <div className="center-screen"><Spinner size={28} /><p className="muted">Starting…</p></div>;
   if (SOLO) return <div className="solo-shell"><AppRunner appId={SOLO} solo /></div>;      // 2.34.0: an app in its own window
   return (
+    <TalkProvider>
     <div className="shell" style={{ ["--side-w" as any]: `${sideW}px` }}>
       <Sidebar />
       <Handle axis="x" className="shell-handle" value={sideW} min={SIDE_MIN} max={SIDE_MAX} onReset={resetSide}
@@ -238,6 +241,8 @@ export default function App() {
           </Shown.Provider>
         ))}
       </main>
+      <TalkBar />
     </div>
+    </TalkProvider>
   );
 }

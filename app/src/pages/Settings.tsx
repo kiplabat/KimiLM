@@ -592,7 +592,7 @@ function LayoutCard() {
   return (
     <div className="card stack-s">
       <h3>Sizes of the parts of the window</h3>
-      <p className="muted small">Drag the line between two parts (the sidebar, a chat and its Progress panel, the two sides of Images, Sound, Video, Skills, Harnesses, a project and Settings, the height of each chart): the pointer becomes a double-headed arrow. Double-click a line to put that part back; with the keyboard, Tab to it and use the arrow keys. Sizes are kept for the next start.</p>
+      <p className="muted small">Drag the line between two parts (the sidebar, a chat and its Progress panel, the two sides of Images, Audio, Video, Skills, Harnesses, a project and Settings, the height of each chart): the pointer becomes a double-headed arrow. Double-click a line to put that part back; with the keyboard, Tab to it and use the arrow keys. Sizes are kept for the next start.</p>
       <div><Button small onClick={reset}>Put every part back to its original size</Button></div>
     </div>
   );

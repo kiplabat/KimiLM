@@ -29,6 +29,7 @@ from .runtime import Runtime
 from .scheduler import Scheduler
 from .triggers import Triggers
 from .energy import Energy
+from .live import DEFAULTS as VOICE_SETTINGS, Live
 from .energy_report import Report
 from .secrets import Secrets
 from .services import Services
@@ -42,6 +43,7 @@ from .voices import Voices
 STATE = None
 
 DEFAULT_SETTINGS = {
+    **VOICE_SETTINGS,                  # 2.61.0: talking with Kimi (live.py)
     "default_harness": "planner", "default_compute": "auto", "default_ctx": 8192, "max_reply_tokens": 2048,
     "unload_after_minutes": 20, "engine_memory_percent": 85, "explore_when_idle": True, "explore_idle_minutes": 30, "explore_evaluate": True, "suggestions_enabled": False, "memory_enabled": True, "learn_enabled": True, "learn_delay_seconds": 45,
     "allow_python": True, "approval_timeout_minutes": 360, "max_native_tools": 50, "python_timeout_seconds": 180,
@@ -181,6 +183,7 @@ class App:
         self.jobs = Jobs(self)
         self.models.jobs = self.jobs          # downloads are tasks too
         self.scheduler = Scheduler(self)
+        self.live = Live(self)                                  # 2.61.0: "Hey Kimi", talking with it
         self.energy = self.telemetry.energy = Energy(self)      # 2.60.0: joules, heat and environment of each piece of work
         self.energy_report = Report(self)
         self.triggers = Triggers(self)               # 2.58.0: tasks that start when something happens
@@ -296,6 +299,7 @@ class App:
         self.procs.job = contain(self.memory_limit())
         await asyncio.to_thread(self.procs.end_leftovers)
         self._bg = [asyncio.create_task(self.scheduler.loop()), asyncio.create_task(self.triggers.loop()),
+                    asyncio.create_task(self.live.loop()),
                     asyncio.create_task(self.energy.loop()),
                     asyncio.create_task(self.runtime.idle_watch()),
                     asyncio.create_task(self.knowledge.loop()), asyncio.create_task(self.explorer.loop())]
@@ -537,6 +541,7 @@ class App:
 
     async def stop(self):
         self.triggers.closing = True                 # 2.58.0: runs that end now were cut off, and start again
+        await self.live.stop()
         await self.devapi.stop()
         await self.gamemode.stop()
         for t in self._bg:
@@ -606,11 +611,11 @@ class App:
                                 on_done=lambda status: self.after_turn(chat_id, status))
 
     # ------------------------------------------------------------------ follow-ups while a reply is being written
-    def post_message(self, chat_id, text, attachments=None, mode="queue"):
+    def post_message(self, chat_id, text, attachments=None, mode="queue", payload=None):
         """Send a message. If the chat is busy: 'queue' runs it right after the current reply; 'steer' hands it to
         the running agent at its next step (if the reply ends before that, it is queued instead)."""
         if not self.jobs.running_for_chat(chat_id):
-            job = self.start_turn(chat_id, text, attachments)
+            job = self.start_turn(chat_id, text, attachments, payload=payload)
             return {"job_id": job["id"], "state": "started"}
         mode = "steer" if mode == "steer" else "queue"
         msg_id = new_id("msg_")

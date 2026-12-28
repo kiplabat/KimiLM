@@ -137,7 +137,7 @@ const GROUPS: { id: string; label: string; kinds?: string[] }[] = [
   { id: "chat", label: "Chats and agents" },             // everything that is none of the kinds below
   { id: "schedule", label: "Scheduled", kinds: ["schedule"] },
   { id: "images", label: "Pictures", kinds: ["images"] },
-  { id: "sound", label: "Sound", kinds: ["sound"] },
+  { id: "sound", label: "Audio", kinds: ["sound"] },
   { id: "video", label: "Video", kinds: ["video"] },
   { id: "setup", label: "Downloads and installs", kinds: ["download", "install"] },
 ];

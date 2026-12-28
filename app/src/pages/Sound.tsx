@@ -1,6 +1,7 @@
 // Sound (2.12.0): speak texts and scripts, write down recordings, make music, keep the recordings, and choose
 // the voices and models: on this computer, or online (OpenAI, Google).
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { TalkSetup } from "../components/Talk";
 import { AudioLines, Cloud, Copy, Cpu, Download, ExternalLink, FileText, FolderOpen, Layers, Music, Play, Save, Plus, Podcast as PodcastIcon, Square, Star, Trash2, Upload, X } from "lucide-react";
 import { api, desktop, fileUrl, fmtBytes, fmtTime } from "../api";
 import { go, useApp, useEvent } from "../store";
@@ -10,7 +11,7 @@ import { AudioClip, RecordButton, composerTracks, newTrack, saveComposer, soundJ
 import { WorkLine } from "../components/Work";
 import { MyVoices } from "../components/Voices";
 
-const ROLE: Record<string, string> = { tts: "Speech", stt: "Transcription", music: "Music", clone: "Voice from a recording" };
+const ROLE: Record<string, string> = { ear: "talking", wake: "talking", tts: "Speech", stt: "Transcription", music: "Music", clone: "Voice from a recording" };
 function external(url: string) { return (e: React.MouseEvent) => { if (desktop) { e.preventDefault(); desktop.openExternal(url); } }; }
 const speakersOf = (text: string) => {
   const names: string[] = [];
@@ -514,7 +515,7 @@ function ModelsTab({ state, reload }: any) {
             <div><b>{m.name}</b> <Badge>{ROLE[m.role]}</Badge> {m.default && <Badge kind="accent">default</Badge>} {!m.ready && <Badge kind="warn">{m.why}</Badge>}
               <div className="small muted">{fmtBytes(m.size)} · {m.licence}</div></div>
             <div className="row gap-s">
-              {!m.default && m.role !== "clone" && <Button small kind="ghost" icon={<Star size={13} />} title="Use by default" onClick={() => api.put(`/sound/models/${m.id}`, { default: true }).then(reload)} />}
+              {!m.default && !["clone", "ear", "wake"].includes(m.role) && <Button small kind="ghost" icon={<Star size={13} />} title="Use by default" onClick={() => api.put(`/sound/models/${m.id}`, { default: true }).then(reload)} />}
               <ConfirmButton small kind="ghost" onConfirm={() => api.del(`/sound/models/${m.id}`).then(reload)}><Trash2 size={13} /></ConfirmButton>
             </div>
           </div>
@@ -588,12 +589,13 @@ export default function Sound() {
     }
   });
   if (!state) return <div className="page"><Spinner /></div>;
-  const current = tab || "podcast";
+  const current = tab || "talk";
   return (
     <div className="page">
-      <PageHeader title="Sound" subtitle="Turn documents into podcasts, speak texts with many voices or your own, write down recordings, make music. On this computer or with an online model; agents in chats use the same voices." />
-      <Tabs value={current} onChange={setTab} tabs={[{ id: "podcast", label: "Podcast" }, { id: "speak", label: "Speak" }, { id: "transcribe", label: "Transcribe" }, { id: "music", label: "Music" },
+      <PageHeader title="Audio" subtitle="Talk with Kimi, turn documents into podcasts, speak texts with many voices or your own, write down recordings, make music. On this computer or with an online model; agents in chats use the same voices." />
+      <Tabs value={current} onChange={setTab} tabs={[{ id: "talk", label: "Talk" }, { id: "podcast", label: "Podcast" }, { id: "speak", label: "Speak" }, { id: "transcribe", label: "Transcribe" }, { id: "music", label: "Music" },
         { id: "composer", label: "Composer" }, { id: "library", label: "Library" }, { id: "models", label: "Voices & models", count: state.models.length }]} />
+      {current === "talk" && <TalkSetup />}
       {current === "podcast" && <Podcast state={state} jobs={jobs} toModels={() => setTab("models")} />}
       {current === "speak" && <Speak state={state} jobs={jobs} toModels={() => setTab("models")} />}
       {current === "transcribe" && <Transcribe state={state} jobs={jobs} toModels={() => setTab("models")} />}

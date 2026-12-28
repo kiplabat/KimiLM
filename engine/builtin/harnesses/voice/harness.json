@@ -1,0 +1,28 @@
+{
+  "name": "Voice",
+  "description": "A spoken conversation: short answers in plain speech, and the tools to do what you ask: tasks, schedules, pictures, audio, the web, settings.",
+  "type": "loop",
+  "mode": "agent",
+  "tools": [
+    "control",
+    "automation",
+    "web",
+    "files",
+    "memory",
+    "skills",
+    "images",
+    "sound",
+    "video",
+    "vision",
+    "devices",
+    "python"
+  ],
+  "connectors": true,
+  "max_steps": 10,
+  "temperature": 0.4,
+  "memory": true,
+  "learn": true,
+  "icon": "chat",
+  "max_searches": 4,
+  "max_native_tools": 16
+}

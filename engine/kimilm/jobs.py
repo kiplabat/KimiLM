@@ -522,6 +522,10 @@ class Jobs:
         return next((jid for jid, _ in self.tasks.items()
                      if (self.db.get("jobs", jid) or {}).get("chat_id") == chat_id), None)
 
+    def waiting_for(self, chat_id):
+        """True while this chat's work waits for the user (an approval)."""
+        return any(chat_id in (a.get("chat_id"), a.get("parent_chat_id")) for a in self.app.approvals.values())
+
     def busy_with_model(self):
         return any((self.db.get("jobs", jid) or {}).get("kind") in ("chat", "schedule", "agent") for jid in self.tasks)
 
