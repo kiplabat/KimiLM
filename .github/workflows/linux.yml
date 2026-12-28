@@ -1,4 +1,4 @@
-name: Linux build
+name: Linux build and tests
 
 # Builds KimiLM for Linux (KimiLM-linux-x64.tar.gz and, 2.25.0, KimiLM-linux-arm64.tar.gz, each on a runner of its
 # own architecture) and checks that the bundled engine starts. On main, a version that has no release yet
@@ -13,7 +13,57 @@ on:
   workflow_dispatch:
 
 jobs:
+  # 2.57.0: the test suite runs on every pull request and on main; until now it was only run by hand
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: units, online and apps
+            files: tests/test_units.py tests/test_online.py tests/test_apps.py tests/test_endpoints.py
+          - part: engine
+            files: tests/test_engine.py
+    name: test (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: engine/requirements.txt
+
+      - name: Install
+        run: |
+          pip install -r engine/requirements.txt pytest pytest-asyncio
+          sudo apt-get update -q && sudo apt-get install -y -q tesseract-ocr
+
+      - name: Test
+        working-directory: engine
+        run: python -m pytest -q --durations=10 ${{ matrix.files }}
+
+  window:
+    name: test (window types)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - run: npm ci --no-audit --no-fund --ignore-scripts
+        working-directory: app
+
+      - run: npx tsc --noEmit
+        working-directory: app
+
   build:
+    needs: [test, window]      # nothing is published that the tests refuse
     strategy:
       fail-fast: false
       matrix:

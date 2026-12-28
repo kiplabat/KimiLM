@@ -485,7 +485,20 @@ class Turn:
             return True
         if self.parent_chat and s(f"chat_auto_approve:{self.parent_chat['id']}", False):
             return True                     # the lead's chat was switched to approve: so are its agents
-        return bool(self.unattended and s("unattended_auto_approve", True))
+        return bool(self.unattended and s("unattended_auto_approve", True) and not self.asks)
+
+    @property
+    def asks(self):
+        """2.57.0: this chat, or one that leads it, was started by another program (`chat_asks`): the user's word that
+        their own unattended tasks approve themselves does not cover it."""
+        chat, seen = self.chat, 0
+        while chat and seen < 8:
+            if self.db.setting(f"chat_asks:{chat['id']}", False):
+                return True
+            lead = chat.get("parent_chat_id")
+            known = getattr(self, "parent_chat", None) if chat is self.chat else None      # read once, at the start
+            chat, seen = (known or self.db.get("chats", lead)) if lead else None, seen + 1
+        return False
 
     @auto_approve.setter
     def auto_approve(self, value):

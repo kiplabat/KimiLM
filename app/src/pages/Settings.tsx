@@ -177,12 +177,18 @@ function DevApiCard() {
   return (
     <div className="card stack-s">
       <h3>MCP and REST for other programs</h3>
-      <p className="muted small">Other programs on this computer can use what KimiLM can do: Claude Code, VS Code, Cursor, another agent or KimiOS. The first tools are the game engine's: its reference and templates, making, checking, trying and saving games, or having KimiLM's own builder make one. Only this computer can connect, and only with the key.</p>
+      <p className="muted small">Other programs on this computer can use what KimiLM can do: Claude Code, VS Code, Cursor, Open WebUI, another agent or KimiOS. An agent started this way always asks you here before it changes something, and a task a program proposes is saved switched off. Only this computer can connect, and only with the key.</p>
       <Toggle checked={d.enabled} onChange={(v: boolean) => put({ enabled: v })} label="Offer KimiLM's endpoints to programs on this computer" />
       {d.enabled && <>
+        <Field label="What they may use" help="A program with the key can use every part that is on.">
+          <div className="stack-xs">{Object.entries(d.part_names || {}).map(([k, label]) => (
+            <Toggle key={k} checked={d.parts?.[k] !== false} onChange={(v: boolean) => put({ parts: { ...d.parts, [k]: v } })} label={label as string} />))}</div>
+        </Field>
         <div className="row gap-s"><Badge kind={d.running ? "ok" : "warn"}>{d.running ? "running" : d.error || "starting"}</Badge>
           <span className="small mono">{d.mcp_url}</span><Button small onClick={() => copy(d.mcp_url, "Address")}>Copy</Button></div>
         <div className="row gap-s"><span className="small">REST:</span><span className="small mono">{d.rest_url}</span></div>
+        {d.parts?.models !== false && <div className="stack-xs"><div className="row gap-s"><span className="small">OpenAI-compatible:</span><span className="small mono">{d.openai_url}</span><Button small onClick={() => copy(d.openai_url, "Address")}>Copy</Button></div>
+          <span className="muted small">For Open WebUI, editors and scripts: this address and the key. The model "kimilm" is an agent of KimiLM; the other names are the models on this computer. In Open WebUI, choose a plain model for titles and tags (Admin Settings → System Model), or each of them starts an agent.</span></div>}
         <div className="row gap-s"><span className="small">Key:</span><span className="small mono">{d.key.slice(0, 12)}…</span>
           <Button small onClick={() => copy(d.key, "Key")}>Copy</Button>
           <ConfirmButton small onConfirm={() => put({ renew_key: true })}>New key</ConfirmButton></div>

@@ -103,7 +103,7 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         settings = {r["key"]: r["value"] for r in a.db.all("SELECT * FROM settings")
                     if not r["key"].startswith(("chat_allow:", "chat_auto_approve:", "connector_approval:",
                                                 "chat_online:", "cloud_price_list", "cloud_budget_warned",
-                                                "chat_policy:", "chat_mission:"))}
+                                                "chat_policy:", "chat_mission:", "chat_asks:"))}
         return {"version": VERSION, "settings": settings, "data_dir": str(a.paths.data),
                 "models_dir": str(a.paths.models_dir({"models_dir": a.db.setting("models_dir")})),
                 "models_dir_missing": a.paths.models_missing,       # 2.56.0: its drive is not there
@@ -455,6 +455,9 @@ def create_app(data_dir=None, resources_dir=None, token=None):
             a.db.set_setting("dev_api_port", max(1024, min(65535, int(data["port"]))))
         if data.get("renew_key"):
             a.devapi.key(renew=True)
+        if isinstance(data.get("parts"), dict):              # 2.57.0: which parts of KimiLM are offered
+            from .devtools import PARTS
+            a.db.set_setting("dev_api_parts", {p: bool(data["parts"].get(p, True)) for p in PARTS})
         await a.devapi.restart()
         return a.devapi.info()
 
