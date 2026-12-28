@@ -219,7 +219,8 @@ class Telemetry:
         self._thread.start()
 
     def stop(self):
-        self._stop.set()
+        with self.lock:                                    # 2.57.0: a reading being taken now is not kept any more
+            self._stop.set()
         for r in (self._nvidia, self._wingpu):
             if r:
                 r.stop()
@@ -239,7 +240,7 @@ class Telemetry:
         while not stop.is_set():
             try:
                 sample = self.sample()
-                self._keep(sample)
+                self._keep(sample, stop)
             except Exception as exc:                       # pragma: no cover - never let the thread die
                 self.log(f"telemetry sample: {type(exc).__name__}: {exc}")
             next_at += self.interval
@@ -586,10 +587,12 @@ class Telemetry:
         return {"cpu": by_cpu, "memory": by_mem}
 
     # ------------------------------------------------------------------ history
-    def _keep(self, s):
+    def _keep(self, s, stop=None):
         row = {k: s.get(k) for k in SCALARS}
         row["t"] = s["t"]
         with self.lock:
+            if stop is not None and stop.is_set():
+                return
             s["new_marks"] = [m for m in self.marks if m["n"] > self._mark_sent]
             self._mark_sent = self._mark_n
             self.latest = s
