@@ -68,6 +68,18 @@ def wake_match(text, spellings=()):
     return None
 
 
+def without_call(text):
+    """Speech that began with the wake phrase, written another way this time: only what still looks like the call and
+    the name goes. Nothing the user said may be lost with it ("tell me a long story" must not become "a long story")."""
+    parts = text.split()
+    if parts and re.fullmatch(CALL, re.sub(r"\W", "", parts[0]), re.I):
+        parts = parts[1:]
+        if parts and re.fullmatch(r"[kcgtq]\w{1,6}", re.sub(r"\W", "", parts[0]), re.I) and not re.fullmatch(
+                r"(?:tell|give|get|can|could|call|check|create|take|turn|change|cancel|close|go|good|try|the|then|that|this|to|continue|count|compare)", re.sub(r"\W", "", parts[0]), re.I):
+            parts = parts[1:]
+    return " ".join(parts)
+
+
 def letters(text):
     """The text as letters only, numbers as words: a recogniser writes "20 past 9" for "twenty past nine"."""
     from .sound import spell_english
@@ -263,7 +275,7 @@ class Ear:
             if rest is not None:
                 return rest
             if self.woken == "text":                    # heard as the wake phrase before, written otherwise now
-                return " ".join(text.split()[2:])
+                return without_call(text)
         return text
 
     def awake(self, silence):

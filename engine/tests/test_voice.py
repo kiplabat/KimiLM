@@ -18,7 +18,7 @@ from websockets.sync.client import connect
 
 from kimilm.live import Speech
 from kimilm.tools import control
-from kimilm.voice_worker import AGREE, HALT, OPEN, is_echo, wake_match
+from kimilm.voice_worker import AGREE, HALT, OPEN, is_echo, wake_match, without_call
 
 HERE = Path(__file__).resolve().parent
 
@@ -35,6 +35,11 @@ def test_the_wake_phrase_in_the_ways_it_is_written(heard, rest):
                                    "He gave me the key.", "Hey, give me that.", "Hey, come here.", "Hey, call me.", "", "Okay, tell me."])
 def test_what_is_not_the_wake_phrase(heard):
     assert wake_match(heard) is None
+
+
+def test_no_word_of_the_request_is_lost_with_the_wake_phrase():
+    assert without_call("Tell me a long story.") == "Tell me a long story." and without_call("Hey, tell me a story") == "tell me a story"
+    assert without_call("Hey Keenan, what is this?") == "what is this?" and without_call("Hey") == ""
 
 
 def test_a_taught_way_of_saying_it_and_only_at_the_start():
