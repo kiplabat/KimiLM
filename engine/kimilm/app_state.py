@@ -28,6 +28,8 @@ from .router import Router
 from .runtime import Runtime
 from .scheduler import Scheduler
 from .triggers import Triggers
+from .energy import Energy
+from .energy_report import Report
 from .secrets import Secrets
 from .services import Services
 from .devices import Devices
@@ -179,6 +181,8 @@ class App:
         self.jobs = Jobs(self)
         self.models.jobs = self.jobs          # downloads are tasks too
         self.scheduler = Scheduler(self)
+        self.energy = self.telemetry.energy = Energy(self)      # 2.60.0: joules, heat and environment of each piece of work
+        self.energy_report = Report(self)
         self.triggers = Triggers(self)               # 2.58.0: tasks that start when something happens
         self.services = Services(self)
         self.devices = Devices(self)                 # what is plugged in (2.29.0)
@@ -292,6 +296,7 @@ class App:
         self.procs.job = contain(self.memory_limit())
         await asyncio.to_thread(self.procs.end_leftovers)
         self._bg = [asyncio.create_task(self.scheduler.loop()), asyncio.create_task(self.triggers.loop()),
+                    asyncio.create_task(self.energy.loop()),
                     asyncio.create_task(self.runtime.idle_watch()),
                     asyncio.create_task(self.knowledge.loop()), asyncio.create_task(self.explorer.loop())]
         await asyncio.to_thread(self.telemetry.start)

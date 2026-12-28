@@ -145,6 +145,7 @@ class Telemetry:
         self.db = db
         self.log = log or (lambda m: None)
         self.interval = interval
+        self._kos = None                # KimiOS's last reading (energy.py takes its counters)
         self.fine = collections.deque(maxlen=FINE_SECONDS)
         self.coarse = collections.deque(maxlen=COARSE_MINUTES)
         self.marks = collections.deque(maxlen=400)
@@ -168,19 +169,24 @@ class Telemetry:
         self.top = []
         self._last_model_state = {}
         self.info = {}
+        self.energy = None              # 2.60.0: energy.Energy, given every reading and every call
 
     # ------------------------------------------------------------------ model calls (from llm.py)
-    def call_started(self, server):
+    def call_started(self, server, ctx=None):
         with self.lock:
             self._call_ids += 1
             cid = self._call_ids
             self.calls[cid] = {"model": getattr(server, "model_id", ""), "phase": "reading", "tokens": 0,
                                "read_tps": float(getattr(server, "read_tps", 0) or 0), "t": time.monotonic()}
+        if self.energy:
+            self.energy.call_started(cid, server, ctx)
         return cid
 
     def call_token(self, cid):
         c = self.calls.get(cid)
         if c is not None:
+            if c["phase"] == "reading" and self.energy:
+                self.energy.call_first(cid)
             c["phase"] = "writing"
             c["tokens"] += 1
             self._written += 1
@@ -188,6 +194,8 @@ class Telemetry:
     def call_ended(self, cid):
         with self.lock:
             self.calls.pop(cid, None)
+        if self.energy:
+            self.energy.call_ended(cid)
 
     # ------------------------------------------------------------------ lifecycle
     def start(self):
@@ -240,6 +248,8 @@ class Telemetry:
         while not stop.is_set():
             try:
                 sample = self.sample()
+                if self.energy:
+                    self.energy.tick(sample, self._kos)
                 self._keep(sample, stop)
             except Exception as exc:                       # pragma: no cover - never let the thread die
                 self.log(f"telemetry sample: {type(exc).__name__}: {exc}")
@@ -461,7 +471,7 @@ class Telemetry:
                 s["kimilm_gpu"] = _num(min(100.0, mine))
         elif platform.system() == "Linux":
             cards = self._linux_gpus()
-        kos = self._kimios()
+        kos = self._kos = self._kimios()
         s["kimios"] = bool(kos)
         if kos:
             for g in kos.get("gpus") or []:

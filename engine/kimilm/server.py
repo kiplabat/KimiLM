@@ -605,10 +605,42 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         rows = await asyncio.to_thread(A().meter.export_rows, days)
         cols = ["when", "model_name", "model_id", "online", "purpose", "harness", "chat_id", "read_tokens",
                 "cached_tokens", "written_tokens", "read_ms", "write_ms", "total_ms", "cost", "status", "error", "calls"]
+        from .energy import COLUMNS
+        cols += COLUMNS                                    # 2.60.0: energy, heat, and how they were measured
         q = lambda v: '"' + str("" if v is None else v).replace('"', '""') + '"'
         text = "\n".join([",".join(cols)] + [",".join(q(r.get(c)) for c in cols) for r in rows]) + "\n"
         return StreamingResponse(iter([text]), media_type="text/csv",
                                  headers={"Content-Disposition": f'attachment; filename="kimilm-usage-{days}d.csv"'})
+
+    # ------------------------------------------------------------------ energy, heat, environment (2.60.0)
+    @api.get("/api/energy")
+    async def energy(days: int = 30, basis: str = "net", test: str = ""):
+        return await asyncio.to_thread(A().energy_report.summary, days, basis, test or None)
+
+    @api.get("/api/energy/status")
+    async def energy_status():
+        return A().energy.status()
+
+    @api.put("/api/energy/settings")
+    async def energy_settings(request: Request):
+        return await A().energy.configure(await body(request))
+
+    @api.post("/api/energy/test")
+    async def energy_test(request: Request):
+        """The controlled test. With "plan": true, only what it would do and how long it would take."""
+        a, data = A(), await body(request)
+        if data.get("plan"):
+            plan = a.energy_report.plan(data)
+            return {**plan, "seconds": await asyncio.to_thread(a.energy_report.forecast, plan),
+                    "quick": await asyncio.to_thread(a.energy_report.quick, plan)}
+        row = a.energy_report.start_test(data)
+        return {"job_id": row["id"], "plan": row["payload"]}
+
+    @api.get("/api/energy/record")
+    async def energy_record(days: int = 30, test: str = ""):
+        """The computer, the method, the settings and every call, in one file: to check a result or do it again."""
+        data = await asyncio.to_thread(A().energy_report.record, days, test or None)
+        return JSONResponse(data, headers={"Content-Disposition": 'attachment; filename="kimilm-energy.json"'})
 
     @api.delete("/api/usage")
     async def usage_clear():

@@ -66,14 +66,14 @@ class Meter:
             ctx = ctx if ctx is not None else self.context()
             ts = ts or time.time()
             when = _local(ts)
-            self.db.run(
+            return self.db.run(
                 "INSERT INTO model_calls (ts, day, hour, weekday, model_id, online, chat_id, job_id, purpose, harness, "
                 "read_tokens, cached_tokens, written_tokens, read_ms, write_ms, total_ms, cost, status, error, calls) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (ts, when.strftime("%Y-%m-%d"), when.hour, when.weekday(), model_id or "", 1 if online else 0,
                  ctx.get("chat_id"), ctx.get("job_id"), ctx.get("purpose") or "other", ctx.get("harness"),
                  int(read or 0), int(cached or 0), int(written or 0), float(read_ms or 0), float(write_ms or 0),
-                 float(total_ms or 0), float(cost or 0), status, (str(error)[:300] if error else None), int(calls or 1)))
+                 float(total_ms or 0), float(cost or 0), status, (str(error)[:300] if error else None), int(calls or 1))).lastrowid
         except Exception as exc:                       # pragma: no cover - a full disk, a closed database
             self.log(f"usage statistics: {type(exc).__name__}: {exc}")
 
@@ -84,7 +84,7 @@ class Meter:
             ctx["purpose"] = purpose
         read_ms = float(t.get("prompt_ms") or 0)
         write_ms = float(t.get("predicted_ms") or 0)
-        self.record(getattr(server, "model_id", ""), online=False, read=t.get("prompt_n"), cached=t.get("cache_n"),
+        return self.record(getattr(server, "model_id", ""), online=False, read=t.get("prompt_n"), cached=t.get("cache_n"),
                     written=t.get("predicted_n"), read_ms=read_ms, write_ms=write_ms,
                     total_ms=max(seconds * 1000.0, read_ms + write_ms), status=status, error=error, ctx=ctx)
 
@@ -374,4 +374,5 @@ class Meter:
 
     def clear(self):
         self.db.run("DELETE FROM model_calls")
+        self.db.run("DELETE FROM work_energy")
         self.db.set_setting("usage_backfilled", True)       # cleared means cleared: the old replies stay out

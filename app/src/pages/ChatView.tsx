@@ -369,6 +369,8 @@ function Reasoning({ text, live }: any) {
   );
 }
 
+const fmtJoules = (j: number) => Math.abs(j) < 3600 ? `${Math.round(j)} J` : `${(j / 3600).toFixed(1)} Wh`;
+
 function AssistantMessage({ msg, isLast, onRetry }: any) {
   const meta = msg.meta || {};
   const steps = meta.steps?.length ? meta.steps : [{ type: "text", text: msg.content }];
@@ -385,6 +387,7 @@ function AssistantMessage({ msg, isLast, onRetry }: any) {
         {stats.cost ? <span title={stats.cost_estimated ? "Estimated: this model's price is not known" : "Online model cost (estimate from tokens and price)"}>· {stats.cost_estimated ? "~" : ""}${stats.cost < 0.01 ? stats.cost.toFixed(4) : stats.cost.toFixed(2)}</span> : null}
         {stats.seconds ? <span>· {stats.seconds}s</span> : null}
         {stats.tokens_per_second ? <span>· {stats.tokens_per_second} tok/s{stats.ran_on ? ` on ${stats.ran_on}` : ""}</span> : null}
+        {stats.energy ? <span title={`${stats.energy.net_j != null ? "Energy this reply added to the resting computer" : "Energy the processor and card used during this reply (the resting power is not known yet)"}: tools, loading and all model calls. Measured by ${stats.energy.source === "counter" ? "the processor's own energy meter" : stats.energy.source === "estimate" ? "an estimate from rated watts" : "power readings"} (${stats.energy.scope}).${stats.energy.temp_max ? ` Processor up to ${Math.round(stats.energy.temp_max)} °C.` : ""}${stats.energy.throttled_s ? ` Slowed down for heat for ${Math.round(stats.energy.throttled_s)} s.` : ""}`}>· {stats.energy.source === "estimate" ? "~" : ""}{fmtJoules(stats.energy.net_j ?? stats.energy.gross_j)}</span> : null}
         {stats.think_tokens ? <span title="Tokens the model spent thinking before it answered (Settings: thinking time per reply)">· thought {fmtTokens(stats.think_tokens)}</span> : null}
         {stats.routine ? <span title="This run was done by the scheduled task's routine: a program an earlier run wrote and proved. No model was loaded. See it in Schedules.">· by the task's routine, no model</span> : null}
         {stats.at_once ? <span title="Look-ups that ran at the same time instead of one after another">· {stats.at_once} at once</span> : null}
@@ -617,6 +620,7 @@ export default function ChatView({ chatId }: { chatId: string }) {
           ? { ...c, messages: [...c.messages, { id: e.message_id, role: "user", content: e.content, meta: e.meta, created: new Date().toISOString() }] } : c);
         if (!e.meta?.pending) update(() => ({ message_id: null, steps: [], approvals: [], log: [], reasoning: "", status: "Starting…" }));
         break;
+      case "energy": setChat((c: any) => c ? { ...c, messages: c.messages.map((m: any) => m.id === e.message_id ? { ...m, meta: { ...m.meta, stats: { ...m.meta?.stats, energy: e.energy } } } : m) } : c); break;
       case "message_meta": case "message_deleted": load(); break;
       case "steer": update((l) => ({ ...l, steps: [...l.steps.map((s: any) => s.type === "text" ? { ...s, closed: true } : s), { type: "steer", text: e.text }] }));
         setChat((c: any) => c ? { ...c, messages: c.messages.map((m: any) => m.id === e.steer_id ? { ...m, meta: { ...m.meta, pending: undefined, steered: true } } : m) } : c);

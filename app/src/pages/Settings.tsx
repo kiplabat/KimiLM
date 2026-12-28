@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { EnergySettings } from "../components/Energy";
 import { ClipboardCheck, Cpu, FolderOpen, Gauge, Globe, Info, Monitor, Plug, Search, ShieldCheck, Sparkles, Users, X, Zap } from "lucide-react";
 import { api, desktop } from "../api";
 import { go, useApp, useEvent, useShown } from "../store";
@@ -521,7 +522,7 @@ export default function Settings({ section }: { section?: string }) {
     </>,
     explore: () => <ExploreCard s={s} set={set} />,
     check: () => <EvaluationCard />,
-    telemetry: () => <TelemetryCard s={s} set={set} />,
+    telemetry: () => <><TelemetryCard s={s} set={set} /><EnergySettings /></>,
     developer: () => <DevApiCard />,
     about: () => <>
         <div className="card stack-s">
