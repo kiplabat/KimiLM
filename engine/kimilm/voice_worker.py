@@ -269,14 +269,20 @@ class Ear:
 
     # ------------------------------------------------------------------ awake: what is said, and is it finished?
     def transcript(self):
-        text = self.recognise(self.sound(self.cut))
-        if self.woken:
-            rest = wake_match(text, self.spellings)
-            if rest is not None:
-                return rest
-            if self.woken == "text":                    # heard as the wake phrase before, written otherwise now
-                return without_call(text)
-        return text
+        """What is said, without the wake phrase. The spotter says "now" a little after the phrase, when the next
+        words have begun: so the whole is read, and only the call is taken off its text. Speech long before the
+        phrase (a talk in the room that turned to Kimi) is left out by the time of the call instead."""
+        late = self.cut * WINDOW / RATE > 2.6
+        text = self.recognise(self.sound(max(0, self.cut - 36) if late else 0))
+        if not self.woken:
+            return text
+        rest = wake_match(text, self.spellings)
+        if rest is not None:
+            return rest
+        kept = without_call(text)
+        if kept == text and self.woken == "sound":      # written so differently that the call cannot be told: by time
+            return self.recognise(self.sound(max(0, self.cut - 12)))
+        return kept
 
     def awake(self, silence):
         sec = self.seconds()
