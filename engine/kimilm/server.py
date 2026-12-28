@@ -1617,7 +1617,22 @@ def create_app(data_dir=None, resources_dir=None, token=None):
     @api.get("/api/search/status")
     async def search_status():
         a = A()
-        return {"model": a.embedder.status(), "index": a.knowledge.stats()}
+        return {"model": a.embedder.status(), "reranker": a.reranker.status(), "index": a.knowledge.stats()}
+
+    @api.post("/api/search/reranker")
+    async def reranker_download():
+        return A().reranker.download()
+
+    @api.post("/api/search/reranker/cancel")
+    async def reranker_cancel():
+        A().reranker.cancel()
+        return {"ok": True}
+
+    @api.delete("/api/search/reranker")
+    async def reranker_remove():
+        a = A()
+        await a.reranker.remove()
+        return a.reranker.status()
 
     @api.post("/api/search/model")
     async def search_model_download():

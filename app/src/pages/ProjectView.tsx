@@ -5,16 +5,17 @@ import { go, useApp, useEvent } from "../store";
 import { Badge, Button, ConfirmButton, Field, FolderInput, Markdown, PageHeader, Spinner, Toggle } from "../components/ui";
 import { SplitPane } from "../components/Resizable";
 
-const KNOWLEDGE_TYPES = ".pdf,.docx,.pptx,.xlsx,.xlsm,.xls,.ods,.odt,.rtf,.txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.xml,.html,.htm,.py,.r,.js,.ts,.tsx,.jsx,.sql,.java,.c,.cpp,.h,.cs,.go,.rs,.rb,.php,.sh,.ps1,.ini,.toml,.cfg,.log,.tex,.rst,.ipynb";
+const KNOWLEDGE_TYPES = ".pdf,.docx,.pptx,.xlsx,.xlsm,.xls,.ods,.odt,.rtf,.txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.xml,.html,.htm,.py,.r,.js,.ts,.tsx,.jsx,.sql,.java,.c,.cpp,.h,.cs,.go,.rs,.rb,.php,.sh,.ps1,.ini,.toml,.cfg,.log,.tex,.rst,.ipynb,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp";
 
 function Knowledge({ projectId }: any) {
   const { toast } = useApp();
   const [docs, setDocs] = useState<any[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [notes, setNotes] = useState<Record<string, string>>({});      // 2.59.0: how far a scanned file is read
   const input = useRef<HTMLInputElement>(null);
   const load = () => api.get(`/projects/${projectId}/knowledge`).then((r) => setDocs(r.docs));
   useEffect(() => { load(); }, [projectId]);
-  useEvent((e) => { if (e.kind === "knowledge" && e.project_id === projectId) load(); });
+  useEvent((e) => { if (e.kind !== "knowledge" || e.project_id !== projectId) return; if (e.note) setNotes((n) => ({ ...n, [e.doc_id]: e.note })); else load(); });
   const add = async (files: FileList | null) => {
     if (!files?.length) return;
     setBusy(true);
@@ -28,12 +29,12 @@ function Knowledge({ projectId }: any) {
   return (
     <div className="card">
       <h3><BookOpen size={16} /> Knowledge files</h3>
-      <p className="muted small">Documents this project's chats can draw on: PDF, Word, PowerPoint, Excel, CSV, text and code. They are copied into KimiLM, split into passages and searched on this computer; each chat gets the passages that match its request, with the file name to cite.</p>
+      <p className="muted small">Documents this project's chats can draw on: PDF (scanned ones too), Word, PowerPoint, Excel, CSV, text, code, and pictures of text. They are copied into KimiLM, split into passages and searched on this computer; each chat gets the passages that match its request, with the file name to cite.</p>
       {docs === null ? <Spinner /> : docs.length === 0 ? <p className="muted small">No files yet.</p> : docs.map((d) => (
         <div key={d.id} className="kb-row">
           <FileText size={14} className="muted" />
           <span className="grow ellipsis" title={d.path}>{d.name}</span>
-          {d.status === "indexing" && <Badge kind="accent"><Spinner size={11} /> reading</Badge>}
+          {d.status === "indexing" && <Badge kind="accent"><Spinner size={11} /> {notes[d.id] || "reading"}</Badge>}
           {d.status === "ready" && <span className="muted small">{d.chunks} passage{d.chunks === 1 ? "" : "s"} · {fmtBytes(d.size)}</span>}
           {d.status === "failed" && <Badge kind="warn" title={d.error}><AlertTriangle size={11} /> {String(d.error || "failed").slice(0, 60)}</Badge>}
           {d.status === "failed" && <button className="icon-btn" title="Try again" onClick={async () => { await api.post(`/knowledge/${d.id}/reindex`); load(); }}><RotateCcw size={13} /></button>}
@@ -42,7 +43,7 @@ function Knowledge({ projectId }: any) {
       ))}
       <input ref={input} type="file" multiple accept={KNOWLEDGE_TYPES} hidden onChange={(e) => add(e.target.files)} />
       <div className="row gap-s mt"><Button icon={<Upload size={14} />} busy={busy} onClick={() => input.current?.click()}>Add files</Button>
-        <span className="muted small">Up to 200 MB each. Scanned PDFs need a text version.</span></div>
+        <span className="muted small">Up to 200 MB each. Scanned pages are read on this computer; the program for it is fetched the first time.</span></div>
     </div>
   );
 }

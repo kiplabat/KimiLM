@@ -228,7 +228,8 @@ def tools(app):
     async def search_knowledge(project_id: str, query: str, count: int = 6) -> list:
         """Passages from a project's knowledge files that match a question, best first, with the file and place."""
         hits = await app.knowledge.search_knowledge(project(project_id)["id"], query, k=max(1, min(int(count), 20)))
-        return [{"file": h["doc"], "text": h["text"], "similarity": h["similarity"]} for h in hits]
+        return [{"file": h["doc"], "text": h["text"], "similarity": h["similarity"],
+                 **({"relevance": h["relevance"]} if "relevance" in h else {})} for h in hits]
 
     async def add_knowledge_file(project_id: str, path: str) -> dict:
         """Copy a file on this computer (PDF, Word, Excel, PowerPoint, text, code…) into a project's knowledge."""
