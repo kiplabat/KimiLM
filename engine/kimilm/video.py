@@ -517,6 +517,7 @@ class Video:
         """Scenes for an assembled video, from an idea or from documents: {"title", "scenes": [{"narration",
         "picture" (what the scene shows, for the image model), "caption"}]}."""
         from .knowledge import extract_text
+        from .ocr import Reader
         status, track = self.app.jobs.reporter(on_status, job_id)
         track.stages(["Read", "Write the scenes"])
         track.at("Read")
@@ -527,7 +528,7 @@ class Video:
                 raise VideoError(f"There is no file at {path}")
             status(f"Reading {path.name}…")
             try:
-                docs.append(await asyncio.to_thread(extract_text, path))
+                docs.append(await asyncio.to_thread(extract_text, path, Reader(self.app, status)))
             except ValueError as exc:
                 raise VideoError(f"{path.name}: {exc}") from exc
             names.append(path.name)

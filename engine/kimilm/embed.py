@@ -5,7 +5,12 @@ llama-server on the CPU, started when something needs it and stopped after a few
 only when the user asks (Memory → Search). Without it, every search still works by keywords (SQLite FTS5).
 
 Vectors are L2-normalised float32, so a dot product is the cosine similarity. Queries get the instruction prefix
-the model was trained with; passages do not."""
+the model was trained with; passages do not.
+
+2.59.0: `Reranker` is a second small model, run and downloaded the same way (Qwen3-Reranker-0.6B, Q8_0, about 640 MB,
+Apache-2.0). It reads a question together with each passage that the search found and says how well the passage
+answers it, which orders them better than comparing vectors. It is optional and it has a time limit: on a computer
+where it takes too long, the search goes on without it."""
 import asyncio
 import secrets
 import subprocess
@@ -19,6 +24,8 @@ from .runtime import NO_WINDOW, free_port
 
 MODEL = {"name": "Qwen3 Embedding 0.6B", "repo": "Qwen/Qwen3-Embedding-0.6B-GGUF",
          "file": "Qwen3-Embedding-0.6B-Q8_0.gguf", "size": 639_000_000, "licence": "Apache-2.0"}
+RERANK_MODEL = {"name": "Qwen3 Reranker 0.6B", "repo": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF",
+                "file": "qwen3-reranker-0.6b-q8_0.gguf", "size": 639_153_184, "licence": "Apache-2.0"}
 QUERY_PREFIX = "Instruct: Given a search query, retrieve relevant passages that answer the query\nQuery:"
 MAX_CHARS = 6000          # per text (≈1,500 tokens): passages are cut to this
 BATCH = 16
@@ -34,6 +41,10 @@ def from_blob(blob):
 
 
 class Embedder:
+    MODEL, PATH, ON, EVENT, LOG = MODEL, "embedding_model_path", "embeddings_enabled", "embedder", "embeddings.log"
+    WHAT = "The search model"
+    ARGS = ("--embeddings", "--pooling", "last", "-c", "8192", "-b", "8192", "-ub", "8192")
+
     def __init__(self, app):
         self.app = app
         self.proc = None
@@ -41,52 +52,52 @@ class Embedder:
         self.key = secrets.token_urlsafe(18)
         self.last_used = 0.0
         self.lock = asyncio.Lock()
-        self.state = {"state": "ready" if self.path().exists() else "missing", "done": 0, "total": MODEL["size"],
+        self.state = {"state": "ready" if self.path().exists() else "missing", "done": 0, "total": self.MODEL["size"],
                       "error": None}
         self._cancel = None
         self._task = None
 
     # ------------------------------------------------------------------ the model file
     def path(self):
-        custom = self.app.db.setting("embedding_model_path")
+        custom = self.app.db.setting(self.PATH)
         if custom:
             return Path(custom)
-        return self.app.paths.models_dir({"models_dir": self.app.db.setting("models_dir")}) / "embedding" / MODEL["file"]
+        return self.app.paths.models_dir({"models_dir": self.app.db.setting("models_dir")}) / "embedding" / self.MODEL["file"]
 
     def available(self):
-        return self.path().exists() and self.app.db.setting("embeddings_enabled", True) is not False
+        return self.path().exists() and self.app.db.setting(self.ON, True) is not False
 
     def status(self):
         if self.state["state"] in ("ready", "missing", "failed"):     # the file may have appeared or gone since
             have = self.path().exists()
             if have and self.state["state"] != "ready":
-                self.state = {"state": "ready", "done": MODEL["size"], "total": MODEL["size"], "error": None}
+                self.state = {"state": "ready", "done": self.MODEL["size"], "total": self.MODEL["size"], "error": None}
             elif not have and self.state["state"] == "ready":
-                self.state = {"state": "missing", "done": 0, "total": MODEL["size"], "error": None}
-        return {**self.state, "model": MODEL["name"], "path": str(self.path()), "running": self.running,
-                "enabled": self.app.db.setting("embeddings_enabled", True) is not False}
+                self.state = {"state": "missing", "done": 0, "total": self.MODEL["size"], "error": None}
+        return {**self.state, "model": self.MODEL["name"], "path": str(self.path()), "running": self.running,
+                "enabled": self.app.db.setting(self.ON, True) is not False}
 
     def _publish(self):
-        self.app.bus.publish("embedder", **self.status())
+        self.app.bus.publish(self.EVENT, **self.status())
 
     def download(self):
         if self.state["state"] in ("downloading", "connecting"):
             return self.status()
         self._cancel = asyncio.Event()
-        self.state = {"state": "connecting", "done": 0, "total": MODEL["size"], "error": None}
+        self.state = {"state": "connecting", "done": 0, "total": self.MODEL["size"], "error": None}
         self._task = self.app.spawn(self._download())
         self._publish()
         return self.status()
 
     async def _download(self):
         from .download import DownloadCancelled, describe_error, download
-        url = f"https://huggingface.co/{MODEL['repo']}/resolve/main/{MODEL['file']}"
+        url = f"https://huggingface.co/{self.MODEL['repo']}/resolve/main/{self.MODEL['file']}"
         dest = self.path()
         last = 0.0
 
         def progress(done, total, rate):
             nonlocal last
-            self.state.update(state="downloading", done=done, total=total or MODEL["size"], rate=rate)
+            self.state.update(state="downloading", done=done, total=total or self.MODEL["size"], rate=rate)
             if time.monotonic() - last > 0.5:
                 last = time.monotonic()
                 self._publish()
@@ -94,12 +105,12 @@ class Embedder:
             try:
                 await download(url, dest, headers=self.app.models._hf_headers(), progress=progress,
                                cancel=self._cancel)
-                self.state = {"state": "ready", "done": MODEL["size"], "total": MODEL["size"], "error": None}
+                self.state = {"state": "ready", "done": self.MODEL["size"], "total": self.MODEL["size"], "error": None}
                 self._publish()
-                self.app.knowledge.backfill_soon()        # give existing passages, chats and notes their vectors
+                self.downloaded()
                 return
             except DownloadCancelled:
-                self.state = {"state": "missing", "done": 0, "total": MODEL["size"], "error": None}
+                self.state = {"state": "missing", "done": 0, "total": self.MODEL["size"], "error": None}
                 self._publish()
                 return
             except Exception as exc:      # network trouble: retry, keeping what was downloaded
@@ -108,6 +119,14 @@ class Embedder:
                 await asyncio.sleep(min(30, 3 * (attempt + 1)))
         self.state.update(state="failed")
         self._publish()
+
+    def downloaded(self):
+        self.app.knowledge.backfill_soon()        # give existing passages, chats and notes their vectors
+
+    def removed(self):
+        self.app.db.run("UPDATE kb_chunks SET vec=NULL")
+        self.app.db.run("DELETE FROM msg_vec")
+        self.app.db.run("DELETE FROM mem_vec")
 
     def cancel(self):
         if self._cancel:
@@ -119,10 +138,8 @@ class Embedder:
             self.path().unlink()
         except OSError:
             pass
-        self.app.db.run("UPDATE kb_chunks SET vec=NULL")
-        self.app.db.run("DELETE FROM msg_vec")
-        self.app.db.run("DELETE FROM mem_vec")
-        self.state = {"state": "missing", "done": 0, "total": MODEL["size"], "error": None}
+        self.removed()
+        self.state = {"state": "missing", "done": 0, "total": self.MODEL["size"], "error": None}
         self._publish()
 
     # ------------------------------------------------------------------ the server
@@ -146,10 +163,9 @@ class Embedder:
         import psutil
         threads = max(2, min(8, (psutil.cpu_count(logical=False) or 4) - 1))
         self.port = free_port()
-        cmd = [exe, "-m", str(self.path()), "--embeddings", "--pooling", "last", "-c", "8192", "-b", "8192",
-               "-ub", "8192", "-np", "1", "--host", "127.0.0.1", "--port", str(self.port), "--api-key", self.key,
+        cmd = [exe, "-m", str(self.path()), *self.ARGS, "-np", "1", "--host", "127.0.0.1", "--port", str(self.port), "--api-key", self.key,
                "-t", str(threads), "--device", "none", "-ngl", "0", "--no-webui", "--alias", "embedding"]
-        log = (self.app.paths.data / "logs" / "embeddings.log").open("ab")
+        log = (self.app.paths.data / "logs" / self.LOG).open("ab")
         try:
             self.proc = await asyncio.to_thread(subprocess.Popen, cmd, stdout=log, stderr=subprocess.STDOUT,
                                                 cwd=str(Path(exe).parent), creationflags=NO_WINDOW)
@@ -159,7 +175,7 @@ class Embedder:
         async with httpx.AsyncClient(timeout=5, trust_env=False) as http:
             while time.monotonic() < deadline:
                 if self.proc.poll() is not None:
-                    raise RuntimeError("The search model stopped while loading (details in logs/embeddings.log)")
+                    raise RuntimeError(f"{self.WHAT} stopped while loading (details in logs/{self.LOG})")
                 try:
                     if (await http.get(f"http://127.0.0.1:{self.port}/health")).status_code == 200:
                         self.app.spawn(self._idle_watch())
@@ -168,7 +184,7 @@ class Embedder:
                     pass
                 await asyncio.sleep(0.3)
         await self.stop()
-        raise RuntimeError("The search model took too long to start")
+        raise RuntimeError(f"{self.WHAT} took too long to start")
 
     async def _idle_watch(self):
         proc = self.proc
@@ -218,3 +234,53 @@ class Embedder:
             return None
         return got[0] if got else None
 
+
+class Reranker(Embedder):
+    """Orders the passages a search found by how well each answers the question."""
+    MODEL, PATH, ON, EVENT, LOG = RERANK_MODEL, "rerank_model_path", "rerank_enabled", "reranker", "rerank.log"
+    WHAT = "The ordering model"
+    ARGS = ("--reranking", "--embeddings", "--pooling", "rank", "-c", "4096", "-b", "4096", "-ub", "4096")
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.rest_until = 0.0          # it was too slow or failed: searches go on without it until then
+
+    def downloaded(self):
+        self.rest_until = 0.0
+
+    def removed(self):
+        pass
+
+    def status(self):
+        resting = max(0, int(self.rest_until - time.monotonic()))
+        return {**super().status(), "resting": resting}
+
+    def ready(self):
+        return self.available() and time.monotonic() >= self.rest_until
+
+    async def rank(self, query, texts):
+        """A score for each text (higher: answers the question better), or None: too slow, or it failed."""
+        limit = float(self.app.db.setting("rerank_seconds", 12) or 12)
+        try:
+            async with self.lock:
+                await self._ensure()                     # loading it does not count against the limit
+                self.last_used = time.monotonic()
+                async with httpx.AsyncClient(timeout=limit, trust_env=False) as http:
+                    r = await http.post(f"http://127.0.0.1:{self.port}/v1/rerank", headers={"Authorization": f"Bearer {self.key}"},
+                                        json={"model": "embedding", "query": query[:2000], "documents": [t[:2400] for t in texts],
+                                              "top_n": len(texts)})
+                r.raise_for_status()
+                self.last_used = time.monotonic()
+            scores = [None] * len(texts)
+            for row in r.json()["results"]:
+                scores[int(row["index"])] = float(row["relevance_score"])
+            if any(x is None for x in scores):
+                raise ValueError("not every passage was scored")
+            return scores
+        except Exception as exc:                         # noqa: BLE001 — the search has an order without it
+            self.rest_until = time.monotonic() + (3600 if isinstance(exc, httpx.TimeoutException) else 300)
+            self.app.log(f"ordering passages: {type(exc).__name__}: {str(exc)[:200]}"
+                         + (f" (longer than {limit:g} s: left out for an hour)" if isinstance(exc, httpx.TimeoutException) else ""))
+            if isinstance(exc, httpx.TimeoutException):
+                self.app.spawn(self.stop())              # it would go on computing an answer nobody waits for
+            return None

@@ -30,6 +30,7 @@ from .db import new_id, now
 DIMS = 512
 CHUNK = 1200
 OVERLAP = 200
+RERANKED = 14            # passages the ordering model reads for one question (about 5,000 tokens)
 MAX_DOC_BYTES = 200 * 2**20
 MAX_DOC_CHARS = 6_000_000
 WORD = re.compile(r"\w{2,}", re.U)
@@ -43,6 +44,7 @@ TEXT_SUFFIXES = {".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".yaml", "
                  ".py", ".r", ".js", ".ts", ".tsx", ".jsx", ".sql", ".java", ".c", ".cpp", ".h", ".cs", ".go", ".rs",
                  ".rb", ".php", ".sh", ".ps1", ".ini", ".toml", ".cfg", ".log", ".tex", ".rst", ".ipynb"}
 DOC_SUFFIXES = {".pdf", ".docx", ".pptx", ".xlsx", ".xlsm", ".xls", ".ods", ".odt", ".rtf"} | TEXT_SUFFIXES
+SCAN_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}       # pictures of text (2.59.0: ocr.py)
 
 
 def terms(text, limit=16):
@@ -81,20 +83,29 @@ def rrf(*ranked, k=60):
 
 
 # ---------------------------------------------------------------------- reading files
-def extract_text(path):
-    """The full text of a document, with page / slide / sheet markers kept for citations."""
+def extract_text(path, reader=None):
+    """The full text of a document, with page / slide / sheet markers kept for citations. reader (ocr.Reader):
+    reads scanned pages and pictures; without it they are refused, as before 2.59.0."""
     path = Path(path)
     suffix = path.suffix.lower()
+    if suffix in SCAN_SUFFIXES and reader:
+        return reader(path)[0]
     if suffix == ".pdf":
         from .tools.web import pdf_to_text
         try:
-            text, pages = pdf_to_text(path.read_bytes(), max_pages=2000)
+            text, pages = pdf_to_text(path.read_bytes(), max_pages=2000,
+                                      read_scanned=(lambda which: reader(path, which)) if reader else None)
+        except ValueError as exc:
+            if type(exc).__name__ == "OcrError":          # it says itself what is wrong
+                raise
+            raise ValueError("This PDF could not be read (it may be damaged or password-protected). "
+                             f"Details: {type(exc).__name__}") from exc
         except Exception as exc:
             raise ValueError("This PDF could not be read (it may be damaged or password-protected). "
                              f"Details: {type(exc).__name__}") from exc
         if not text.replace("--- page", "").strip(" -0123456789\n"):
-            raise ValueError("This PDF has no text layer (it is scanned). Open it in a chat with a vision model, or "
-                             "add a text version.")
+            raise ValueError("No text was found in this PDF" + (", also not in the pictures of its pages." if reader else
+                             ": it is scanned. Open it in a chat with a vision model, or add a text version."))
         return text
     if suffix in (".docx", ".odt"):
         with zipfile.ZipFile(path) as z:
@@ -229,9 +240,9 @@ class Knowledge:
         if not src.is_file():
             raise ValueError(f"{src} is not a file")
         name = Path(name or src.name).name
-        if Path(name).suffix.lower() not in DOC_SUFFIXES:
+        if Path(name).suffix.lower() not in DOC_SUFFIXES | SCAN_SUFFIXES:
             raise ValueError(f"{Path(name).suffix or 'This file type'} is not supported. Use PDF, Word, PowerPoint, "
-                             "Excel, CSV, text, Markdown, HTML or code files.")
+                             "Excel, CSV, text, Markdown, HTML, code or pictures of text.")
         if src.stat().st_size > MAX_DOC_BYTES:
             raise ValueError("Knowledge files can be up to 200 MB")
         dest = self.folder(project_id) / name
@@ -248,9 +259,16 @@ class Knowledge:
         return self.db.get("kb_docs", doc_id)
 
     async def _index(self, doc_id):
+        from .ocr import Reader
         doc = self.db.get("kb_docs", doc_id)
+        reader = Reader(self.app, lambda note: self.app.bus.publish_threadsafe(
+            "knowledge", project_id=doc["project_id"], doc_id=doc_id, status="indexing", note=note))
         try:
-            text = await asyncio.to_thread(extract_text, doc["path"])
+            try:
+                text = await asyncio.to_thread(extract_text, doc["path"], reader)
+            except asyncio.CancelledError:
+                reader.stop()
+                raise
             chunks = await asyncio.to_thread(chunk_text, text)
             if not chunks:
                 raise ValueError("No text was found in this file")
@@ -364,12 +382,20 @@ class Knowledge:
         sem, cos = await self._by_meaning(query, f"kb:{project_id}",
                                           "SELECT id, vec FROM kb_chunks WHERE project_id=? AND vec IS NOT NULL",
                                           (project_id,))
-        ids = rrf(kw, sem)[:k]
+        ids = rrf(kw, sem)
+        rerank = self.app.reranker.ready() and len(ids) > 1
+        ids = ids[:max(k, RERANKED) if rerank else k]
         if not ids:
             return []
         rows = {r["id"]: r for r in self.db.all(
             f"SELECT c.id, c.text, c.seq, d.name, d.id AS doc_id FROM kb_chunks c JOIN kb_docs d ON d.id = c.doc_id "
             f"WHERE c.id IN ({','.join('?' * len(ids))})", ids)}
+        scores = {}
+        if rerank:                     # 2.59.0: a small model reads the question with each passage and orders them
+            texts = [i for i in ids if i in rows]
+            got = await self.app.reranker.rank(query, [rows[i]["text"] for i in texts])
+            scores = dict(zip(texts, got)) if got else {}
+            ids = sorted(texts, key=lambda i: -scores[i])[:k] if scores else ids[:k]
         qt = terms(query)
         out = []
         for i in ids:
@@ -379,7 +405,8 @@ class Knowledge:
             low = r["text"].lower()
             cover = sum(t in low for t in qt) / max(1, len(qt))
             out.append({"id": i, "doc": r["name"], "doc_id": r["doc_id"], "seq": r["seq"], "text": r["text"],
-                        "keyword": i in kw, "cover": round(cover, 2), "similarity": round(cos.get(i, 0.0), 3)})
+                        "keyword": i in kw, "cover": round(cover, 2), "similarity": round(cos.get(i, 0.0), 3),
+                        **({"relevance": round(scores[i], 4)} if i in scores else {})})
         return out
 
     async def knowledge_block(self, project, query, budget=3800):

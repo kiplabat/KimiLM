@@ -161,6 +161,7 @@ async def make(app, *, sources=(), text="", minutes=5, style="conversation", hos
                model=None, music=False, out_dir, chat_id=None, job_id=None, on_status=None):
     """Returns the recording's record (see Sound._record), with params: title, summary, script (path), lines."""
     from .knowledge import extract_text
+    from .ocr import Reader
     status, track = app.jobs.reporter(on_status, job_id)
     sound = app.sound
     if not sound.can()["tts"]:
@@ -182,7 +183,7 @@ async def make(app, *, sources=(), text="", minutes=5, style="conversation", hos
         if not path.is_file():
             raise SoundError(f"There is no file at {path}")
         try:
-            docs.append(await asyncio.to_thread(extract_text, path))
+            docs.append(await asyncio.to_thread(extract_text, path, Reader(app, status)))
         except ValueError as exc:
             raise SoundError(f"{path.name}: {exc}") from exc
         names.append(path.name)

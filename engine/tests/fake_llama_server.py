@@ -835,6 +835,18 @@ async def tokenize(request: Request):
     return {"tokens": list(range(len(body.get("content") or "") // 4))}
 
 
+@app.post("/v1/rerank")
+async def rerank(request: Request):
+    """2.59.0: how many of the question's words a document has, for its length; "take ages" makes it too slow."""
+    body = await request.json()
+    if "take ages" in body["query"]:
+        await asyncio.sleep(6)
+    words = set(re.findall(r"\w{3,}", body["query"].lower()))
+    out = [{"index": i, "relevance_score": len(words & set(re.findall(r"\w{3,}", d.lower()))) / (1 + len(d) / 200)}
+           for i, d in enumerate(body["documents"])]
+    return {"object": "list", "results": sorted(out, key=lambda r: -r["relevance_score"])}
+
+
 @app.post("/v1/chat/completions")
 async def chat(request: Request):
     body = await request.json()

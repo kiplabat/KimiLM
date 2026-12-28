@@ -8,7 +8,7 @@ from datetime import datetime
 from .bridge import Bridge
 from .cloud import USAGE, Cloud
 from .db import DB, new_id, now
-from .embed import Embedder
+from .embed import Embedder, Reranker
 from .events import EventBus
 from .forecast import Forecaster
 from .harness import Harnesses
@@ -174,6 +174,7 @@ class App:
         self.router = Router(self)
         self.memory = Memory(self)
         self.embedder = Embedder(self)
+        self.reranker = Reranker(self)               # 2.59.0: orders the passages a search found
         self.knowledge = Knowledge(self)
         self.jobs = Jobs(self)
         self.models.jobs = self.jobs          # downloads are tasks too
@@ -541,6 +542,7 @@ class App:
         await self.connectors.shutdown()
         await self.services.shutdown()
         await self.embedder.stop()
+        await self.reranker.stop()
         await self.runtime.shutdown()
         self.log("engine stopped")
 

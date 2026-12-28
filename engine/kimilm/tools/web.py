@@ -447,15 +447,32 @@ def html_to_text(html, base_url=""):
     return title, body, uniq
 
 
-def pdf_to_text(data, max_pages=40):
+def _has_picture(page):
+    try:
+        return bool((page.get("/Resources") or {}).get("/XObject"))
+    except Exception:
+        return True
+
+
+def pdf_to_text(data, max_pages=40, read_scanned=None):
+    """read_scanned (2.59.0): called with the numbers (from 0) of the pages that hold a picture and no text; returns
+    {number: text}."""
     from pypdf import PdfReader
     reader = PdfReader(io.BytesIO(data))
-    pages = []
+    pages, scanned = [], []
     for i, page in enumerate(reader.pages[:max_pages]):
         try:
-            pages.append(f"--- page {i + 1} ---\n{page.extract_text() or ''}")
+            text = page.extract_text() or ""
+            pages.append(f"--- page {i + 1} ---\n{text}")
+            if len("".join(text.split())) < 16 and _has_picture(page):
+                scanned.append(i)
         except Exception:
             pages.append(f"--- page {i + 1} --- (could not read)")
+            scanned.append(i)
+    if scanned and read_scanned:
+        for i, text in read_scanned(scanned).items():
+            if text:
+                pages[i] = f"--- page {i + 1} ---\n{text}"
     more = len(reader.pages) - max_pages
     return "\n".join(pages) + (f"\n…({more} more pages)" if more > 0 else ""), len(reader.pages)
 

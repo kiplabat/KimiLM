@@ -8,12 +8,32 @@ const SCOPES = [
   { id: "global", label: "About you" }, { id: "project", label: "Projects" }, { id: "chat", label: "Chats" }, { id: "harness", label: "Task lessons" },
 ];
 
+// 2.59.0: a second small model that reads the question with each passage and puts the best first
+function OrderingModel({ m, reload, onChange }: any) {
+  const { toast } = useApp();
+  const pct = m.total ? Math.round((m.done / m.total) * 100) : 0;
+  const busy = ["connecting", "downloading", "retrying"].includes(m.state);
+  return (
+    <div className="stack-s">
+      <h4 style={{ margin: "6px 0 0" }}>Best passages first</h4>
+      <p className="muted small">Optional. A second small model ({m.model}, about 640 MB) reads your question together with each passage found in a project's files and puts the ones that answer it first. It adds a few seconds to a search; where it takes longer than 12 seconds, KimiLM goes on without it for an hour.</p>
+      {m.state === "ready" ? <div className="row gap-m wrap small"><span className="ok">Installed</span>{m.resting > 0 && <span className="warn">left out for now: it was too slow or could not run</span>}
+        <Button small kind="ghost" icon={<Trash2 size={13} />} onClick={async () => { await api.del("/search/reranker"); reload(); }}>Remove</Button></div>
+        : busy ? <div className="stack-s"><div className="progress"><div className="progress-bar" style={{ width: `${pct}%` }} /></div>
+          <div className="row gap-s small muted">{m.state === "retrying" ? `Retrying: ${m.error}` : `${fmtBytes(m.done)} of ${fmtBytes(m.total)}`}
+            <button className="link" onClick={() => api.post("/search/reranker/cancel")}><X size={12} /> Cancel</button></div></div>
+        : <div className="row gap-s"><Button icon={<Download size={14} />} onClick={async () => { try { onChange(await api.post("/search/reranker")); } catch (e: any) { toast(e.message, "error"); } }}>Download the ordering model</Button>
+          {m.state === "failed" && <span className="small bad">{m.error}</span>}</div>}
+    </div>
+  );
+}
+
 function SearchModel() {
   const { toast } = useApp();
   const [s, setS] = useState<any>(null);
   const load = () => api.get("/search/status").then(setS);
   useEffect(() => { load(); }, []);
-  useEvent((e) => { if (e.kind === "embedder") setS((cur: any) => cur ? { ...cur, model: { ...cur.model, ...e } } : cur); if (e.kind === "embedder" && e.state === "ready") load(); });
+  useEvent((e) => { if (e.kind === "embedder") setS((cur: any) => cur ? { ...cur, model: { ...cur.model, ...e } } : cur); if (e.kind === "embedder" && e.state === "ready") load(); if (e.kind === "reranker") setS((cur: any) => cur ? { ...cur, reranker: { ...cur.reranker, ...e } } : cur); });
   if (!s) return null;
   const m = s.model, ix = s.index;
   const pct = m.total ? Math.round((m.done / m.total) * 100) : 0;
@@ -40,6 +60,7 @@ function SearchModel() {
           {m.state === "failed" && <span className="small bad">{m.error}</span>}
         </div>
       )}
+      {s.reranker && <OrderingModel m={s.reranker} reload={load} onChange={(r: any) => setS((cur: any) => ({ ...cur, reranker: r }))} />}
       {!ix.keyword_index && <div className="small warn-c">This computer's SQLite has no full-text search; searching is slower.</div>}
     </div>
   );
