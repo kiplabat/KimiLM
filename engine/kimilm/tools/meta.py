@@ -125,8 +125,32 @@ async def create_schedule(ctx, name, prompt, when, harness="", model=""):
 
 async def list_schedules(ctx):
     rows = ctx.app.scheduler.list()
-    return "\n".join(f"- {r['name']}: {r['cron']} ({'on' if r['enabled'] else 'off'}), next {r['next_run']}"
-                     for r in rows) or "No scheduled tasks yet."
+    out = [f"- {r['name']}: {r['cron']} ({'on' if r['enabled'] else 'off'}), next {r['next_run']}" for r in rows]
+    out += [f"- {r['name']}: {r['when']} ({'on' if r['enabled'] else 'off'})" for r in ctx.app.triggers.list()]
+    return "\n".join(out) or "No scheduled tasks yet."
+
+
+async def create_trigger_task(ctx, name, prompt, on, harness="", model="", **flat):
+    """2.58.0: a task that starts when something happens (triggers.py)."""
+    from ..triggers import clean, describe, from_flat
+    try:
+        t = clean(from_flat({"on": on, **flat}, ctx.app), ctx.app)
+        await ctx.app.triggers.check_connector(t)
+    except (ValueError, KeyError, ConnectionError) as exc:
+        raise ToolError(str(exc)) from exc
+    row = ctx.app.scheduler.create({
+        "name": name, "prompt": prompt, "trigger": t, "harness": harness or ctx.chat.get("harness") or "",
+        "model": model or ctx.model_id or "", "project_id": ctx.project["id"] if ctx.project else None,
+        "connectors": ctx.chat.get("connectors") or []})
+    asks = "" if t["self_approve"] else (" What starts it comes from outside this computer, so its runs ask before they change "
+                                         "something; the user can change that on the Triggers page.")
+    where = " Its address and secret are on the Triggers page." if t["type"] == "webhook" else ""
+    return f"Trigger task '{row['name']}' created: {describe(t, ctx.app)}.{where}{asks} Manage it on the Triggers page."
+
+
+def _trigger_fields():
+    from ..triggers import FLAT
+    return FLAT["properties"]
 
 
 async def save_harness(ctx, name, description, mode, instructions, tools=None, max_steps=8, skills=None):
@@ -183,7 +207,13 @@ TOOLS = [
             "harness": {"type": "string"}, "model": {"type": "string"}}, ["name", "prompt", "when"]),
          create_schedule, "automation", changes=True, label="Create scheduled task",
          summary=lambda a: f"Schedule '{a.get('name')}' {a.get('when')}: {a.get('prompt', '')[:160]}"),
-    Tool("list_schedules", "List scheduled tasks.", S({}, []), list_schedules, "automation",
+    Tool("create_trigger_task", "Create a task that starts by itself when something happens (not at a time: that is "
+         "create_schedule). prompt: what to do each time; the run is given what happened.",
+         S({"name": {"type": "string"}, "prompt": {"type": "string"}, **_trigger_fields(),
+            "harness": {"type": "string"}, "model": {"type": "string"}}, ["name", "prompt", "on"]),
+         create_trigger_task, "automation", changes=True, label="Create trigger task",
+         summary=lambda a: f"Start '{a.get('name')}' on {a.get('on')} {a.get('target') or ''}: {a.get('prompt', '')[:160]}"),
+    Tool("list_schedules", "List scheduled and trigger tasks.", S({}, []), list_schedules, "automation",
          label="List scheduled tasks", summary=lambda a: "List scheduled tasks"),
     Tool("save_harness", "Create a new harness (a reusable way of working: instructions, tools and step limit).",
          S({"name": {"type": "string"}, "description": {"type": "string"},

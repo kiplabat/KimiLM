@@ -17,13 +17,17 @@ did a run (the model writes it with run_python and `routine=true`, and the run i
 execute the program, without loading a model; if it fails, the model takes that run and may repair it. The
 routine is kept with the task (setting `schedule_routine:<id>`), shown and removable in Schedules, switched off
 after three failures in a row, and forgotten when the task's request or harness changes. Every run of a task works
-in the task's own folder (`workspaces/schedule-<id>`), so a file a run keeps is there for the next."""
+in the task's own folder (`workspaces/schedule-<id>`), so a file a run keeps is there for the next.
+
+2.58.0: a task whose row has a `trigger` starts when something happens (triggers.py). It has no time (`cron` empty)
+and is not in this list; everything about its runs is here."""
 import asyncio
 import re
 from datetime import datetime, timedelta, timezone
 
 from croniter import croniter
 
+from . import triggers
 from .db import new_id, now
 
 DAYS = {"monday": 1, "tuesday": 2, "wednesday": 3, "thursday": 4, "friday": 5, "saturday": 6, "sunday": 0,
@@ -128,7 +132,7 @@ class Scheduler:
         self.db = app.db
 
     def list(self):
-        rows = self.db.all("SELECT * FROM schedules ORDER BY name")
+        rows = [r for r in self.db.all("SELECT * FROM schedules ORDER BY name") if not r.get("trigger")]
         for r in rows:
             r["when"] = describe(r["cron"])
             r["running"] = self.running(r["id"])
@@ -219,20 +223,25 @@ class Scheduler:
         return int(sorted(took)[len(took) // 2]) if took else 0
 
     def create(self, data):
-        cron = data.get("cron") or parse_when(data.get("when", ""))
-        if not croniter.is_valid(cron):
-            raise ValueError("Invalid schedule")
         sid = new_id("sch_")
-        row = {"id": sid, "name": data.get("name") or "Scheduled task", "enabled": int(data.get("enabled", 1)),
+        trigger = triggers.clean(data["trigger"], self.app, sid) if data.get("trigger") else {}
+        cron = "" if trigger else data.get("cron") or parse_when(data.get("when", ""))
+        if not trigger and not croniter.is_valid(cron):
+            raise ValueError("Invalid schedule")
+        row = {"id": sid, "name": data.get("name") or ("Trigger task" if trigger else "Scheduled task"), "enabled": int(data.get("enabled", 1)),
                "cron": cron, "prompt": data.get("prompt", ""), "harness": data.get("harness") or "",
                "model": data.get("model") or "", "project_id": data.get("project_id"),
                "inputs": data.get("inputs") or {}, "chat_mode": data.get("chat_mode", "new"),
                "connectors": data.get("connectors") or [], "auto_approve": int(bool(data.get("auto_approve"))),
                "catch_up": int(data.get("catch_up", 1)), "only_on_ac": int(bool(data.get("only_on_ac"))),
                "max_runs_per_day": int(data.get("max_runs_per_day") or 0), "setup": self._setup(data.get("setup")),
-               "next_run": next_after(cron).isoformat(timespec="seconds"), "created": now(), "updated": now()}
+               "next_run": None if trigger else next_after(cron).isoformat(timespec="seconds"), "trigger": trigger,
+               "created": now(), "updated": now()}
         self.db.insert("schedules", row)
+        if trigger.get("type") == "webhook":
+            self.app.triggers.secret(sid)
         self.app.bus.publish("schedules_changed")
+        self.app.bus.publish("triggers_changed", id=sid)
         return self.db.get("schedules", sid)
 
     def _setup(self, setup):
@@ -258,25 +267,44 @@ class Scheduler:
                 values[key] = int(bool(data[key]))
         if "max_runs_per_day" in data:
             values["max_runs_per_day"] = int(data["max_runs_per_day"] or 0)
-        if data.get("when") or data.get("cron"):
+        old = row.get("trigger") or {}
+        if old and data.get("trigger"):
+            # the options this call leaves out stay as they are; a different kind of start begins anew
+            t = data["trigger"]
+            values["trigger"] = triggers.clean({**old, **t} if t.get("type", old["type"]) == old["type"] else t, self.app, sid)
+        if not old and (data.get("when") or data.get("cron")):
             values["cron"] = data.get("cron") or parse_when(data["when"])
             if not croniter.is_valid(values["cron"]):
                 raise ValueError("Invalid schedule")
-        cron = values.get("cron", row["cron"])
-        values["next_run"] = next_after(cron).isoformat(timespec="seconds")
+        if not old:
+            values["next_run"] = next_after(values.get("cron", row["cron"])).isoformat(timespec="seconds")
         values["updated"] = now()
         if "enabled" in values and not values["enabled"]:
             self.db.set_setting(f"schedule_late:{sid}", None)       # switched off: no run is waiting any more
         if any(k in values and values[k] != row.get(k) for k in ("prompt", "harness")) or (
                 "setup" in values and (values["setup"] or {}).get("kind") == "mission"):
             self.forget_routine(sid, "the task was changed")        # 2.53.0: it was the program of another task
+        elif "trigger" in values and values["trigger"]["type"] != old["type"]:
+            self.forget_routine(sid, "something else starts it now")
         self.db.update("schedules", sid, values)
+        if old:
+            if "trigger" in values and not triggers.same_watch(values["trigger"], old):
+                self.app.triggers.forget_state(sid)                 # another thing is watched: begin with a first look
+            elif values.get("enabled") and not row["enabled"]:
+                self.app.triggers.rebase(self.db.get("schedules", sid))
+            if values.get("trigger", old)["type"] == "webhook":
+                self.app.triggers.secret(sid)
+            self.app.triggers.due.pop(sid, None)
+            self.app.bus.publish("triggers_changed", id=sid)
         self.app.bus.publish("schedules_changed")
         return self.db.get("schedules", sid)
 
     def delete(self, sid):
         self.db.set_setting(f"schedule_late:{sid}", None)
         self.db.set_setting(f"schedule_routine:{sid}", None)
+        if (self.db.get("schedules", sid) or {}).get("trigger"):
+            self.app.triggers.removed(sid)
+            self.app.bus.publish("triggers_changed", id=sid)
         self.db.delete("schedules", sid)
         self.app.bus.publish("schedules_changed")
 
@@ -285,7 +313,8 @@ class Scheduler:
         return self.db.one("SELECT COUNT(*) AS n FROM jobs WHERE schedule_id=? AND created>=?",
                            (sid, start.astimezone(timezone.utc).isoformat(timespec="seconds")))["n"]
 
-    def run_now(self, sid, reason="manual"):
+    def run_now(self, sid, reason="manual", events=None):
+        """Start a run. events (2.58.0): what started a trigger task; the run gets them with its request."""
         s = self.db.get("schedules", sid)
         if not s:
             raise KeyError(sid)
@@ -299,8 +328,11 @@ class Scheduler:
         connectors = s.get("connectors") or self.app.connectors.usable()
         if not chat_id:
             title = f"{s['name']} · {datetime.now().strftime('%d %b %H:%M')}"
+            trigger = s.get("trigger") or {}
+            # a task that watches a folder may use it; its own folder stays the first, where results go
+            folders = [str(self.app.paths.workspace(f"schedule-{sid}")), trigger["path"]] if trigger.get("type") == "folder" else None
             chat = self.app.create_chat(project_id=s.get("project_id"), title=title, model=s.get("model") or None,
-                                        harness=s.get("harness") or None, connectors=connectors,
+                                        harness=s.get("harness") or None, connectors=connectors, folders=folders,
                                         origin="schedule", schedule_id=sid)
             chat_id = chat["id"]
             if self.db.setting("schedule_shared_folder", True):
@@ -312,15 +344,24 @@ class Scheduler:
         elif not (self.db.get("chats", chat_id) or {}).get("connectors"):
             self.db.update("chats", chat_id, {"connectors": connectors})    # (a choice made in the chat itself stays)
         prompt = s.get("prompt") or "Run."
+        notify, trigger = True, s.get("trigger") or {}
+        if trigger:
+            outside = trigger["type"] in triggers.OUTSIDE
+            if events:
+                prompt = triggers.request_text(prompt, events, outside)
+            triggers.write_event_file(self.app.workspace(chat_id), s, events or [])
+            # what somebody else can start asks before it changes something, unless the user trusts this task
+            self.db.set_setting(f"chat_asks:{chat_id}", not trigger["self_approve"])
+            notify = not trigger.get("quiet")
         setup = s.get("setup") or {}
         policy = {"allow": setup["allow"]} if setup.get("allow") else None
         if setup.get("kind") == "mission":     # a long-running task with the team and limits of its set-up
             job = self.app.start_mission(prompt, setup={**setup, "name": s["name"]}, chat_id=chat_id,
-                                         kind="schedule", schedule_id=sid, notify=True, reason=reason)
+                                         kind="schedule", schedule_id=sid, notify=notify, reason=reason)
             if s["auto_approve"]:
                 self.db.set_setting(f"chat_auto_approve:{chat_id}", True)
         else:
-            job = self.app.start_turn(chat_id, prompt, kind="schedule", schedule_id=sid, notify=True,
+            job = self.app.start_turn(chat_id, prompt, kind="schedule", schedule_id=sid, notify=notify,
                                       payload={"auto_approve": bool(s["auto_approve"]), "policy": policy,
                                                "inputs": s.get("inputs") or {}, "reason": reason,
                                                # 2.53.0: the task keeps a program for its runs: this run executes it
@@ -342,6 +383,8 @@ class Scheduler:
     def tick(self, startup=False):
         current = datetime.now().astimezone()
         for s in self.db.all("SELECT * FROM schedules WHERE enabled=1"):
+            if s.get("trigger"):                         # 2.58.0: triggers.py starts it
+                continue
             due = datetime.fromisoformat(s["next_run"]) if s.get("next_run") else current
             if due > current:
                 # 2.51.0: a run that was due while the previous one was still going starts when that one ends

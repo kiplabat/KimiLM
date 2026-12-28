@@ -105,6 +105,13 @@ CREATE TABLE IF NOT EXISTS model_calls (
   online INTEGER DEFAULT 0, chat_id TEXT, job_id TEXT, purpose TEXT, harness TEXT, read_tokens INTEGER DEFAULT 0,
   cached_tokens INTEGER DEFAULT 0, written_tokens INTEGER DEFAULT 0, read_ms REAL DEFAULT 0, write_ms REAL DEFAULT 0,
   total_ms REAL DEFAULT 0, cost REAL DEFAULT 0, status TEXT DEFAULT 'ok', error TEXT, calls INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS trigger_events (
+  id TEXT PRIMARY KEY, schedule_id TEXT, created TEXT, summary TEXT, data_json TEXT DEFAULT '{}', status TEXT,
+  reason TEXT, job_id TEXT, chat_id TEXT, tries INTEGER DEFAULT 0, depth INTEGER DEFAULT 0, key TEXT, not_before TEXT,
+  updated TEXT);
+CREATE INDEX IF NOT EXISTS trigger_events_task ON trigger_events(schedule_id, status, created);
+CREATE INDEX IF NOT EXISTS trigger_events_job ON trigger_events(job_id);
+CREATE TABLE IF NOT EXISTS trigger_state (schedule_id TEXT PRIMARY KEY, state_json TEXT DEFAULT '{}', updated TEXT);
 CREATE INDEX IF NOT EXISTS model_calls_ts ON model_calls(ts);
 CREATE INDEX IF NOT EXISTS model_calls_chat ON model_calls(chat_id);
 """
@@ -149,6 +156,8 @@ MIGRATIONS = [
     # set-up its planner made (what kind of run, the team, the limits, what it may do without asking)
     ("runs", "kind", "TEXT DEFAULT 'run'"),
     ("schedules", "setup_json", "TEXT DEFAULT '{}'"),
+    # 2.58.0: a task that starts when something happens instead of at a time (triggers.py)
+    ("schedules", "trigger_json", "TEXT DEFAULT '{}'"),
     # 2.10.0: connectors as other apps describe MCP servers: type (stdio | http | sse), the names of custom
     # headers (values are in the credential store, like env values now), a working folder, and what the server
     # said about itself when it was last connected (name, version, protocol revision, capabilities)

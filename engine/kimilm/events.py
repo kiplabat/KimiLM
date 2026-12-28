@@ -13,6 +13,7 @@ class EventBus:
         self.buffer = deque(maxlen=keep)
         self.subscribers = set()
         self.loop = None
+        self.taps = []                       # 2.58.0: called with every event, here and now (triggers.py)
         self.notices = deque(maxlen=60)      # 2.29.0: the latest notifications, for the window's list
 
     def publish(self, kind, /, **data):
@@ -26,6 +27,8 @@ class EventBus:
                 queue.put_nowait(event)
             except asyncio.QueueFull:
                 pass
+        for tap in self.taps:
+            tap(event)
         return event
 
     def publish_threadsafe(self, kind, /, **data):

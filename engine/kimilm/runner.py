@@ -289,7 +289,8 @@ CHAT_WORDS = {      # how a person asks in a chat, beside the words of a step's 
     "video": r"\.(mp4|mov|mkv|webm)\b",
     "vision": r"\.(png|jpe?g|gif|webp|bmp)\b|look at",
     "agents": r"agents?\b|team\b|delegat|in parallel|helpers?\b|sub-?agents?",
-    "automation": r"automat|every (night|evening|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
+    "automation": r"automat|\bwhen(ever)?\b.{0,60}\b(arriv|appear|chang|add|drop|plug|connect|finish|fail|start|below|above|new)|"
+                  r"\bwatch (the|this|that|my|for|a)\b|trigger|webhook|every (night|evening|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
                   r"each (day|week|morning)|daily|weekly|at \d{1,2}(:\d\d)? ?(am|pm)",
     "python": r"\d\s*[-+*/×÷^%]\s*\d|percent|how (many|much)|convert|table of|spreadsheet|\bpdf\b|\bdocx?\b|pptx?\b",
 }
@@ -304,6 +305,10 @@ ROUTINE_HINT = ("This is a scheduled task: this same request runs {when}. Your w
                 "without erasing what earlier runs wrote, and prints a short report. When it succeeds it is kept, "
                 "and later runs execute it without you, in seconds. If every run needs your own reading and "
                 "judgement, work as usual and leave routine out.")
+TRIGGER_HINT = ("What started this run is in the file event.json in your working folder: {\"events\": [{\"summary\", and "
+                "the event's own fields}]}, one or several. It is different at every run: a program that does the run reads "
+                "it from there and never has it written into its code. Save results in your working folder, not where the "
+                "task watches: what is written there starts it again.")
 ROUTINE_FAILED = ("This task keeps a program for its runs (a routine), and in this run it failed:\n{result}\n\nThe "
                   "program:\n```python\n{code}\n```\nFind the cause. Then either run the corrected program with "
                   "run_python and routine=true (it replaces the one kept), or, if a program cannot do this task, "
@@ -1496,12 +1501,15 @@ class Turn:
                 parts.append(ROUTINE_FAILED.format(result=failure["result"], code=failure["code"][:3000]))
             elif not self.app.scheduler.routine(sid):
                 from .scheduler import describe
+                from .triggers import describe as describe_trigger
                 row = self.db.get("schedules", sid) or {}
                 try:
-                    when = describe(row.get("cron") or "").lower() or "again and again"
+                    when = f"each time something happens ({describe_trigger(row['trigger'], self.app)})" if row.get("trigger") else describe(row.get("cron") or "").lower() or "again and again"
                 except Exception:
                     when = "again and again"
                 parts.append(ROUTINE_HINT.format(when=when))
+            if (self.db.get("schedules", sid) or {}).get("trigger"):
+                parts.append(TRIGGER_HINT)
         if self.tool_map and getattr(self, "left_out", None):
             parts.append("Tools not loaded for this request: " + ", ".join(
                 f"{g} ({GROUPS[g].split(':')[0].split('(')[0].strip().lower()})" for g in self.left_out if g in GROUPS)

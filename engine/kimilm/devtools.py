@@ -171,10 +171,10 @@ def tools(app):
 
     # ---------------------------------------------------------------- tasks
     async def list_tasks() -> list:
-        """The person's scheduled tasks: id, name, when they run, whether they are switched on, the last run."""
+        """The person's scheduled and trigger tasks: id, name, what starts them, whether they are on, the last run."""
         return [{"id": r["id"], "name": r["name"], "starts": r["when"], "on": bool(r["enabled"]),
                  "running": r["running"], "last_run": r.get("last_run"), "next_run": r.get("next_run") if r["enabled"] else None}
-                for r in app.scheduler.list()]
+                for r in app.scheduler.list() + app.triggers.list()]
 
     def proposed(row, page):
         app.bus.publish("notify", title="A program proposed a task", level="info",
@@ -189,6 +189,24 @@ def tools(app):
         row = app.scheduler.create({"name": name, "prompt": prompt, "when": when, "harness": harness, "model": model,
                                     "project_id": project(project_id)["id"] if project_id else None, "enabled": 0})
         return proposed(row, "Schedules")
+
+    async def propose_trigger_task(name: str, prompt: str, on: str, target: str = "", pattern: str = "", event: str = "",
+                                   mode: str = "", value: str = "", every_minutes: float = 0, only_if: str = "",
+                                   harness: str = "", model: str = "", project_id: str = "") -> dict:
+        """Propose a task that starts when something happens. It is saved switched off; the person switches it on.
+        on: folder, webhook, page, connector, device, reading, computer, task or start.
+        target: folder: its full path; page: the address; connector: 'service/tool'; device, reading: the device;
+        computer: battery, disk_free_gb, memory_percent, cpu_percent, temperature or idle_minutes; task: its name.
+        pattern: folder: which files (*.pdf). event: new, changed, deleted; connected, disconnected; done, failed, any.
+        mode: changed, new_items, above, below, equals, contains, missing; value: what to compare with.
+        only_if: a condition in plain words that a small model checks before a run."""
+        from .triggers import clean, from_flat
+        t = clean(from_flat({"on": on, "target": target, "pattern": pattern, "event": event, "mode": mode, "value": value,
+                             "every_minutes": every_minutes, "only_if": only_if}, app), app)
+        await app.triggers.check_connector(t)
+        row = app.scheduler.create({"name": name, "prompt": prompt, "trigger": t, "harness": harness, "model": model,
+                                    "project_id": project(project_id)["id"] if project_id else None, "enabled": 0})
+        return proposed(row, "Triggers")
 
     async def start_task(task_id: str) -> dict:
         """Start one run of a task that is switched on, now."""
@@ -295,7 +313,7 @@ def tools(app):
         return out
 
     listed = {"agents": (list_harnesses, list_models, ask_agent, agent_status, stop_agent, start_long_task),
-              "tasks": (list_tasks, propose_scheduled_task, start_task),
+              "tasks": (list_tasks, propose_scheduled_task, propose_trigger_task, start_task),
               "knowledge": (list_projects, search_knowledge, add_knowledge_file, add_knowledge_text),
               "media": (make_picture, speak, transcribe, make_music, make_podcast, job_status)}
     return [(f.__name__, f, inspect.getdoc(f) or "", part) for part, fns in listed.items() for f in fns]

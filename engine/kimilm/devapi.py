@@ -222,12 +222,29 @@ class DevAPI:
         async def guard(request: Request, call_next):
             host = (request.headers.get("host") or "").split(":")[0]
             # (host.docker.internal: how a container on Docker Desktop, such as Open WebUI's, reaches this computer)
-            if host not in ("127.0.0.1", "localhost", "testserver", "host.docker.internal"):
+            # (/hooks/ may come through the user's own tunnel, under another name: only its secret counts there)
+            if host not in ("127.0.0.1", "localhost", "testserver", "host.docker.internal") and \
+                    not request.url.path.startswith("/hooks/"):
                 return JSONResponse({"error": "forbidden host"}, 403)
+            if request.url.path.startswith("/hooks/"):          # a trigger task's address: it has a secret of its own
+                return await call_next(request)
             supplied = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
             if not hmac.compare_digest(supplied, key()):
                 return JSONResponse({"error": "unauthorised: send Authorization: Bearer <KimiLM developer key>"}, 401)
             return await call_next(request)
+
+        async def hook(request: Request, sid: str, given: str = ""):
+            """2.58.0: a call that starts a trigger task (triggers.Triggers.receive)."""
+            from .triggers import HOOK_BYTES
+            raw = b""
+            async for chunk in request.stream():
+                raw += chunk
+                if len(raw) > HOOK_BYTES:
+                    return JSONResponse({"error": "larger than 1 MB"}, 413)
+            status, out = self.app.triggers.receive(sid, request.headers, raw, given or request.query_params.get("key", ""))
+            return JSONResponse(out, status)
+        api.add_api_route("/hooks/{sid}", hook, methods=["POST"])
+        api.add_api_route("/hooks/{sid}/{given}", hook, methods=["POST"])
 
         @api.get("/v1")
         async def listing():
