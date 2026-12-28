@@ -202,7 +202,10 @@ class LLM:
         token (2.27.0)."""
         meter = getattr(self.runtime, "meter", None)
         tele = getattr(self.runtime, "telemetry", None)
-        call = tele.call_started(server) if tele else None
+        ctx = {**(meter.context() if meter else {}), **({"purpose": purpose} if purpose else {})}
+        call = tele.call_started(server, ctx) if tele else None
+        # 2.60.0: the call's row in the statistics, so that the energy it took can be written beside its tokens
+        kept = lambda row: tele.energy.call_row(call, row) if row and call is not None and tele.energy else None  # noqa: E731
         t0 = time.monotonic()
         ended = failed = False
         # 2.55.0: a call under no lease on a model whose replies share one pool is counted for as long as it lasts
@@ -221,23 +224,23 @@ class LLM:
                     if hasattr(server, "served_slots"):
                         server.served_slots.add(int(slot or 0))  # the slot holds a prompt worth keeping
                     if meter:
-                        meter.record_local(server, value.get("timings"), time.monotonic() - t0, purpose=purpose)
+                        kept(meter.record_local(server, value.get("timings"), time.monotonic() - t0, purpose=purpose))
                 elif call is not None:
                     tele.call_token(call)
                 yield kind, value
         except LLMError as exc:
             failed = True
             if meter:
-                meter.record_local(server, {}, time.monotonic() - t0,
-                                   status="timeout" if isinstance(exc, LLMTimeout) else "failed", error=exc,
-                                   purpose=purpose)
+                kept(meter.record_local(server, {}, time.monotonic() - t0,
+                                        status="timeout" if isinstance(exc, LLMTimeout) else "failed", error=exc,
+                                        purpose=purpose))
             raise
         finally:
             counted.close()
+            if not ended and not failed and meter:          # stopped by the user, or the caller went away
+                kept(meter.record_local(server, {}, time.monotonic() - t0, status="stopped", purpose=purpose))
             if call is not None:
                 tele.call_ended(call)
-            if not ended and not failed and meter:          # stopped by the user, or the caller went away
-                meter.record_local(server, {}, time.monotonic() - t0, status="stopped", purpose=purpose)
 
     async def _stream(self, server, body):
         """Stream one local call. Yields ('reasoning', text), ('token', text) and finally ('end', {...})."""

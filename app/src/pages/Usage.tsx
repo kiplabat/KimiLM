@@ -3,6 +3,7 @@ import { Download } from "lucide-react";
 import { api, TOKEN } from "../api";
 import { go, useApp, useShown } from "../store";
 import { Badge, Button, ConfirmButton, PageHeader } from "../components/ui";
+import { EnergySection } from "../components/Energy";
 import { TallBox } from "../components/Resizable";
 import { BarList, Columns, delta, fmt, Legend, OTHER, Series, SLOTS, Tile, WeekHeat } from "../components/Charts";
 
@@ -11,7 +12,7 @@ import { BarList, Columns, delta, fmt, Legend, OTHER, Series, SLOTS, Tile, WeekH
 
 const PERIODS = [{ d: 1, label: "Today" }, { d: 7, label: "7 days" }, { d: 30, label: "30 days" }, { d: 90, label: "90 days" }, { d: 365, label: "1 year" }];
 const PURPOSE: Record<string, string> = {
-  chat: "Chats", agent: "Agents of a team", planner: "The planner", check: "Checking results", schedule: "Scheduled tasks",
+  chat: "Chats", agent: "Agents of a team", planner: "The planner", check: "Checking results", schedule: "Scheduled tasks", energy: "Energy tests",
   eval: "Evaluations", memory: "Memory and learning", snapshot: "Reading instructions once (snapshots)", roundtable: "Roundtables", other: "Other",
 };
 const TOP = 6;
@@ -200,6 +201,8 @@ export default function Usage() {
           </div>
         </div>
       </div>}
+
+      <EnergySection days={days} colourOf={colourOf} dayLabel={(iso) => day(iso, days)} />
 
       <div className="row gap-s mt">
         <span className="small muted grow">Counted on this computer only. Words and pages are estimates (about ¾ of a word per token, 500 words a page).</span>

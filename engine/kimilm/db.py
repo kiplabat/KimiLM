@@ -105,6 +105,11 @@ CREATE TABLE IF NOT EXISTS model_calls (
   online INTEGER DEFAULT 0, chat_id TEXT, job_id TEXT, purpose TEXT, harness TEXT, read_tokens INTEGER DEFAULT 0,
   cached_tokens INTEGER DEFAULT 0, written_tokens INTEGER DEFAULT 0, read_ms REAL DEFAULT 0, write_ms REAL DEFAULT 0,
   total_ms REAL DEFAULT 0, cost REAL DEFAULT 0, status TEXT DEFAULT 'ok', error TEXT, calls INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS work_energy (
+  job_id TEXT PRIMARY KEY, kind TEXT, title TEXT, chat_id TEXT, status TEXT, ts REAL, day TEXT, seconds REAL, net_j REAL,
+  model_j REAL, gross_j REAL, whole_j REAL, whole_scope TEXT, source TEXT, scope TEXT, samples INTEGER, temp_start REAL,
+  temp_mean REAL, temp_max REAL, throttled_s REAL, fan_rpm REAL, ambient_c REAL, ambient_source TEXT);
+CREATE INDEX IF NOT EXISTS work_energy_ts ON work_energy(ts);
 CREATE TABLE IF NOT EXISTS trigger_events (
   id TEXT PRIMARY KEY, schedule_id TEXT, created TEXT, summary TEXT, data_json TEXT DEFAULT '{}', status TEXT,
   reason TEXT, job_id TEXT, chat_id TEXT, tries INTEGER DEFAULT 0, depth INTEGER DEFAULT 0, key TEXT, not_before TEXT,
@@ -156,6 +161,12 @@ MIGRATIONS = [
     # set-up its planner made (what kind of run, the team, the limits, what it may do without asking)
     ("runs", "kind", "TEXT DEFAULT 'run'"),
     ("schedules", "setup_json", "TEXT DEFAULT '{}'"),
+    # 2.60.0: what a call took (energy.py): e_ net, g_ gross, in joules, while reading and while writing; e_whole_j the
+    # whole computer; seconds of each; the resting watts and the share that net was made with; how it was measured
+    *[("model_calls", c, "REAL") for c in ("e_read_j", "e_write_j", "g_read_j", "g_write_j", "e_whole_j", "e_read_s", "e_write_s",
+                                           "e_rest_w", "e_share", "temp_start", "temp_mean", "temp_max", "throttled_s", "fan_rpm", "ambient_c")],
+    *[("model_calls", c, "TEXT") for c in ("e_whole_scope", "e_source", "e_scope", "ambient_source")],
+    ("model_calls", "e_samples", "INTEGER"), ("model_calls", "e_alone", "INTEGER"),
     # 2.58.0: a task that starts when something happens instead of at a time (triggers.py)
     ("schedules", "trigger_json", "TEXT DEFAULT '{}'"),
     # 2.10.0: connectors as other apps describe MCP servers: type (stdio | http | sse), the names of custom
