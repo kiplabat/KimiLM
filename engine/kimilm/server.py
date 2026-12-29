@@ -1030,6 +1030,12 @@ def create_app(data_dir=None, resources_dir=None, token=None):
             if audio.resolve().is_relative_to((A().paths.data / "sound" / "uploads").resolve()):
                 audio.unlink(missing_ok=True)
 
+    @api.post("/api/music/learn")
+    async def music_learn():
+        """2.65.0: learn the songs of the music folders (setting music_folders), so that they are known when heard."""
+        A().music.index()
+        return A().music.status()
+
     # ------------------------------------------------------------------ the calendar on this computer (2.63.0)
     @api.get("/api/diary")
     async def diary_list():

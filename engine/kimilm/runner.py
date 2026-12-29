@@ -1659,6 +1659,8 @@ class Turn:
             parts = [f"It is {at.strftime('%A %d %B %Y, %H:%M')}.", "Tools that fit (use them with act; * is required):\n" + self.kit_lines(text)]
             if self.voice.get("heard") is not None:
                 parts.append("The user interrupted your last answer." + (f" They heard: “{self.voice['heard'][-200:]}”" if self.voice["heard"] else ""))
+            if self.voice.get("speaker"):
+                parts.append(f"{self.voice['speaker']} is speaking (known by voice).")
             if self.voice.get("mood") == "unhappy":
                 parts.append("The user is not satisfied with you. Say in a few plain words what went wrong as far as you can tell, without excuses or flattery, and put it right now; "
                              "if it is not clear what they wanted, ask that one thing.")

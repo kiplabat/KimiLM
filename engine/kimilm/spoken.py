@@ -238,6 +238,49 @@ def understand(text, page="", game=False, before="", place="", programs=None):
     if re.fullmatch(r"(?:what (?:was|is) that (?:sound|noise)|what(?:'s| is) that (?:sound|noise)|(?:what|what else) (?:can|do) you hear(?: around me| in (?:the|this) room)?|do you hear (?:that|anything))", t):
         return Do("room_sounds", {}, direct=True)
 
+    # --- songs and voices (2.65.0)
+    if re.fullmatch(r"(?:what(?:'s| is)?|which|name|identify|recogni[sz]e|do you know|tell me|who (?:sings|is singing|plays|made))(?: (?:the|this|that|what|which|name of|is|title of))* ?(?:song|tune|track|music|singer|artist|piece|one)?(?: (?:is|'s))?(?: ?(?:this|that|it|playing|on|called|here|song|tune|track|(?:that|which) is playing|is playing|on the radio))*", t) \
+            and re.search(r"\b(?:song|tune|track|music|sings|singing|playing|singer|artist)\b", t):
+        return Do("what_song", {}, direct=True)
+    if re.fullmatch(r"who(?:'s| is| was)? (?:talking|speaking|that|this|that talking|this speaking|there|in the room)(?: (?:now|to (?:me|you)))?|whose voice (?:is|was) (?:that|this|it)|(?:do you )?recogni[sz]e (?:that|this) voice", t):
+        return Do("who_is_talking", {}, direct=True)
+    if re.fullmatch(r"(?:do you )?(?:know|recogni[sz]e) (?:who i am|me|my voice)|do you remember (?:who i am|me|my voice)|who am i", t):
+        return Do("who_is_talking", {"me": True}, direct=True)
+    m = re.fullmatch(r"(?:remember|learn|save|know|store) (?:my|this|the|her|his)?(?: voice|voice)(?:(?: as| of| and)*(?: (?:my name is|i am|i'm|this is|it's|it is|call me))? (.+))?|(?:my name is|this is|i am|i'm) (\w+)(?: and)? (?:remember|learn) (?:my|this) voice", t)
+    if m:
+        name = m[1] or m[2]
+        return Do("remember_voice", {"name": recase(name, raw)}, direct=True) if name else Do("say", {"text": "Whose name goes with it?", "then": {"tool": "remember_voice", "args": {}, "slot": "name"}})
+    m = re.fullmatch(r"forget (.+?)(?:'s)? voices?", t)
+    if m:
+        return Do("forget_voice", {"name": "all" if m[1] in ("all", "every", "all the", "everyone") else recase(m[1], raw)}, direct=True)
+    if re.fullmatch(r"(?:learn|scan|index|get to know) (?:all )?(?:my|the) (?:songs|music|music folder|tracks)", t):
+        return Do("learn_songs", {}, direct=True)
+    of = r"(?:\s+(?:of|from|in|on)\s+(?P<s>.+))?"
+    sing, music = r"(?:singing|vocals?|voice|singer|words)", r"(?:tune|music|instruments?|instrumental|backing|melody|beat)"
+    m = re.fullmatch(rf"(?:separate|split|isolate|extract|distinguish|tell apart|take apart|pull apart)\s+(?:the )?(?:{sing} (?:and|from) (?:the )?{music}|{music} (?:and|from) (?:the )?{sing})" + of, t)
+    if m:
+        return Do("split_song", {"song": recase(m["s"] or "", raw)})
+    m = re.fullmatch(rf"(?:play|give me|let me hear|isolate|extract|keep)(?: me)? (?:only |just )?(?:the )?(?:({sing})|({music}))(?: only| alone)?" + of, t)
+    if m and (m["s"] or "only" in t or "just" in t or "alone" in t or t.startswith(("isolate", "extract"))):
+        return Do("split_song", {"song": recase(m["s"] or "", raw), "play": "singing" if m[1] else "tune"})
+    m = re.fullmatch(rf"(?:remove|take out|drop|mute|without) (?:the )?(?:({sing})|({music}))" + of, t)
+    if m and m[1] or (m and m["s"]):
+        return Do("remix_song", {"song": recase(m["s"] or "", raw), "style": "karaoke" if m[1] else "acapella"})
+    m = re.fullmatch(r"(?:make|do|give me|create)?(?: me)? ?(?:an? |the )?(?P<k>karaoke|acapella|a cappella|slowed|lofi|lo fi|dance|house|hip hop|afrobeat|afro beat|amapiano|reggae|drum and bass|8d|bass boosted?|dreamy|radio) (?:version|remix|mix|edit)" + of, t) or \
+        re.fullmatch(r"(?:remix|turn|make|change)\s+(?P<s>.+?)\s+(?:into|as|in|to)(?: an?| the)?\s+(?P<k>karaoke|acapella|slowed|lofi|lo fi|dance|house|hip hop|afrobeat|afro beat|amapiano|reggae|drum and bass|8d|bass boosted?|dreamy)(?: (?:version|remix|mix|song|track|style|beat))?", t)
+    if m:
+        return Do("remix_song", {"song": recase(m["s"] or "", raw), "style": {"a cappella": "acapella", "lo fi": "lofi", "afro beat": "afrobeat", "bass boosted": "bass boost"}.get(m["k"], m["k"])})
+    m = re.fullmatch(r"remix(?: (.+))?", t)
+    if m:
+        return Do("remix_song", {"song": recase(m[1] or "", raw)}, slot="style")
+    if before in ("remix_song", "split_song", "what_song", "about_song"):
+        m = re.fullmatch(r"(?:make it |play it |do it |now |a (?:bit|little) )*(faster|slower|higher|lower|slow it down|speed it up)(?: (?:a (?:bit|little)|still|more))*", t)
+        if m:
+            small = bool(re.search(r"\b(?:bit|little)\b", t))
+            return Do("remix_song", {"tempo": (1.1 if small else 1.2) if m[1] in ("faster", "speed it up") else (0.92 if small else 0.85)} if m[1] not in ("higher", "lower") else {"pitch": (1 if small else 2) * (1 if m[1] == "higher" else -1)})
+    m = re.fullmatch(r"(?:what|how fast)(?:'s| is)? (?:the )?(?:tempo|bpm|key|beats? per minute)" + of, t)
+    if m:
+        return Do("about_song", {"song": recase(m["s"] or "", raw)})
     # --- the models: what is there, load, unload, test, which is best
     m = re.fullmatch(r"(?:what|which|list|show|tell me|show me|tell me about)(?: (?:the|my|all|all the|all my))? ?(?:language )?models? ?(?:do (?:i|you|we) have|are (?:available|installed|there|here|loaded)|can you (?:see|use)|you have|i have)?(?: here| installed| available| loaded| on (?:this|my) computer)*", t)
     if m and t != "what model":
@@ -488,6 +531,7 @@ SAME = [(r"\b(?:e-?mail|message|reply|inbox)\b", "mail message send gmail outloo
         (r"\b(?:wallpaper|dark mode|light mode|theme|night light|font|mouse speed|touchpad|system setting)\b", "setting_set setting_get"),
         (r"\b(?:install|uninstall)\b", "install_program app_install app_remove"), (r"\b(?:write|draft|letter|document|note|essay|save)\b", "write_file"),
         (r"\b(?:read|summari[sz]e|what does|file|folder|document|pdf)\b", "find_files read_file list_files"), (r"\b(?:command|terminal|shell|script|calculate|compute|percent|how many|how much|average)\b", "run_python run_command"),
+        (r"\b(?:song|songs|remix|singing|vocals|karaoke|tune|melody|tempo|music)\b", "remix_song split_song what_song about_song generate_music"), (r"\bvoices?\b", "who_is_talking remember_voice"),
         (r"\bmodels?\b", "models best_model use_model"), (r"\b(?:screenshot|on my screen|look at)\b", "screenshot look_at_image"), (r"\bskill\b", "load_skill"), (r"\b(?:game|build an app|make an app)\b", "build_app play_game"),
         (r"\b(?:settings?|(?:keep|stop) listening|listen(?:ing)? longer|your voice|speak|talk (?:faster|slower)|default model|game mode|notifications?)\b", "change_setting"), (r"\b(?:task|tasks|running|working on)\b", "running_work stop_work run_schedule")]
 STAPLES = ("web_search", "find_files", "start_agent", "devices")

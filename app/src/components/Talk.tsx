@@ -3,7 +3,7 @@
 // cancellation; what is left of it is recognised by its words in the engine.
 import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { AudioLines, Check, Download, MessageSquare, Mic, MicOff, Square, X } from "lucide-react";
-import { api, TOKEN } from "../api";
+import { api, fileUrl, TOKEN } from "../api";
 import { go, useApp, useEvent } from "../store";
 import { RecordButton } from "./Audio";
 import { Badge, Button, Field, Progress, Toggle } from "./ui";
@@ -137,6 +137,12 @@ export function TalkProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => { conn.current?.tell?.({ type: "page", page: route.page, id: route.id }); }, [route.page, route.id]);
   useEvent((e) => {
     if (e.kind === "open_page") go(e.page, e.id);
+    if (e.kind === "play_audio") {                     // 2.65.0: a remix is heard at once; "pause" and "play" reach it as well
+      document.querySelector("audio[data-kimi]")?.remove();
+      const a = document.createElement("audio");
+      a.src = fileUrl(e.path); a.dataset.kimi = "1"; a.hidden = true; a.onended = () => a.remove();
+      document.body.append(a); a.play().catch(() => {});
+    }
     if (e.kind === "media_control") {                  // 2.63.0: "pause the music": what plays in this window too
       const all = [...document.querySelectorAll<HTMLMediaElement>("audio, video")];
       if (e.action === "pause") all.filter((m) => !m.paused).forEach((m) => { m.dataset.kimiPaused = "1"; m.pause(); });
@@ -179,7 +185,7 @@ export function TalkBar() {
 
 const SAY = ["Turn it down a little.", "Brightness to forty percent on both screens.", "Connect my headphones.", "Let's play a game.", "Open Firefox.", "Find my thesis PDF.", "How busy is the computer, and what did I use this week?",
   "What's the weather in Nairobi?", "Search the web for solar prices in Kenya.", "Schedule a meeting with Sence tomorrow at three.", "What's on my calendar?", "Use the four billion model.", "Have an agent research solar pumps.",
-  "Every weekday at eight, tell me the weather.", "Make a one-minute piece of calm piano music.", "What was that sound?", "Can you just stop?", "Goodbye."];
+  "Every weekday at eight, tell me the weather.", "Make a one-minute piece of calm piano music.", "What was that sound?", "What song is this?", "Remove the singing from Suzanna.", "Remix it into afrobeat.", "Remember my voice, my name is Labatt.", "Who is talking?", "Can you just stop?", "Goodbye."];
 
 /** 2.63.0: on the first screen, before the box to type in */
 export function TalkHero() {
@@ -250,6 +256,19 @@ export function TalkSetup() {
         <p className="small muted">Off, moving a device is confirmed on the screen: any voice in the room could say yes. The limits KimiOS sets for a device hold either way.</p>
         <Toggle checked={v.voice_remember_moves} onChange={(x: boolean) => set({ voice_remember_moves: x })} label="Remember how my requests were done, to do them at once the next time" />
         {s.moves > 0 && <div className="row gap-s small"><span className="muted">{s.moves} remembered</span><Button small kind="ghost" onClick={() => set({ voice_moves: {} })}>Forget them</Button></div>}</div>
+      <div className="card stack-s"><h3>Voices and songs</h3>
+        {(s.more || []).map((m: any) => { const d = down[m.key] || m.download; return <div key={m.key} className="small stack-s">
+          <div className="row gap-s">{m.ready && <Check size={13} className="ok" />}<b>{m.name}</b><span className="muted">{m.about}</span></div>
+          {!m.ready && (d && ["starting", "downloading", "unpacking"].includes(d.state) ? <Progress value={d.done} total={d.total || 1} />
+            : <div><Button small icon={<Download size={13} />} onClick={() => api.post(`/sound/catalog/${m.key}/download`).then(t.load).catch((e) => toast(e.message, "error"))}>Get it ({m.mb} MB)</Button></div>)}</div>; })}
+        {s.people?.length > 0 && <div className="row gap-s wrap small"><span className="muted">Knows the voice of</span>{s.people.map((p: string) => <Badge key={p}>{p}</Badge>)}
+          <Button small kind="ghost" onClick={() => set({ voice_people: {} })}>Forget them</Button></div>}
+        {s.people?.length > 0 && <Toggle checked={v.voice_only_known} onChange={(x: boolean) => set({ voice_only_known: x })} label="Answer only the voices it knows" />}
+        <p className="small muted">A voice is remembered when its owner says “Remember my voice, my name is …”. Ask other people first. Voices stay on this computer.</p>
+        <div className="row gap-s small"><span className="muted grow">{s.music?.songs ? `Knows ${s.music.songs} of your songs by ear` : "Kimi can name your own songs when it hears them"}{s.music?.folders?.length ? ` (${s.music.folders.join(", ")})` : " (no music folder found)"}</span>
+          <Button small disabled={!s.music?.folders?.length || !!s.music?.indexing} onClick={() => api.post("/music/learn").then(t.load).catch((e) => toast(e.message, "error"))}>{s.music?.indexing ? "Learning…" : s.music?.songs ? "Learn new ones" : "Learn my songs"}</Button></div>
+        {s.music?.songrec && <><Toggle checked={!!s.music.online} onChange={(x: boolean) => set({ music_online: x })} label="Ask Shazam about songs I do not have" />
+          <p className="small muted">Uses the SongRec program on this computer: it sends a fingerprint of the sound, not the sound, to Shazam's service.</p></>}</div>
       <div className="card stack-s wide"><h3>Things to say</h3><div className="talk-say">{SAY.map((x) => <span key={x}>“{x}”</span>)}</div>
         <p className="small muted">Volume, screens, apps, games, files, the weather, the calendar and your numbers need no model and happen at once. Kimi asks before it changes files or sends something; answer yes or no. Loudspeakers work; with headphones, interrupting works best.</p></div>
     </div>

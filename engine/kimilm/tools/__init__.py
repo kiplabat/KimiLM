@@ -172,9 +172,9 @@ class ToolContext:
 
 
 def builtin_tools():
-    from . import apps, browser, computer, control, devices, files, images, meta, python_exec, setup, sound, video, vision, web
+    from . import apps, browser, computer, control, devices, files, images, meta, music, python_exec, setup, sound, video, vision, web
     return (files.TOOLS + web.TOOLS + browser.TOOLS + python_exec.TOOLS + meta.TOOLS + vision.TOOLS + images.TOOLS
-            + sound.TOOLS + video.TOOLS + setup.TOOLS + devices.TOOLS + apps.TOOLS + control.TOOLS + computer.TOOLS)
+            + sound.TOOLS + video.TOOLS + setup.TOOLS + devices.TOOLS + apps.TOOLS + control.TOOLS + computer.TOOLS + music.TOOLS)
 
 
 GROUPS = {

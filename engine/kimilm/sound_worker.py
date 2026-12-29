@@ -349,6 +349,17 @@ def transcribe(job):
 def main(argv):
     job = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
     began = time.monotonic()
+    if job.get("action") == "music":                       # 2.65.0: songs: learn, look, take apart, remix
+        from . import music
+
+        def told(event="", done=0, total=1, text="", **_):
+            say(text=f"{text} ({done + 1} of {total})" if total > 1 else text, beat=total > 1)
+        try:
+            say(done=True, **music.work(job, told))
+        except Exception as exc:                          # noqa: BLE001
+            say(error=f"{type(exc).__name__}: {exc}"[:600])
+            return 1
+        return 0
     try:
         {"speak": speak, "transcribe": transcribe}[job["kind"]](job)
     except Exception as exc:
