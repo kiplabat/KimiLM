@@ -188,6 +188,8 @@ class App:
         self.models.jobs = self.jobs          # downloads are tasks too
         self.scheduler = Scheduler(self)
         self.phone = Phone(self)                                # 2.62.0: a page for paired phones on the home network
+        from .diary import Diary
+        self.diary = Diary(self)                                # 2.63.0: the calendar on this computer
         self.live = Live(self)                                  # 2.61.0: "Hey Kimi", talking with it
         self.energy = self.telemetry.energy = Energy(self)      # 2.60.0: joules, heat and environment of each piece of work
         self.energy_report = Report(self)
@@ -304,7 +306,7 @@ class App:
         self.procs.job = contain(self.memory_limit())
         await asyncio.to_thread(self.procs.end_leftovers)
         self._bg = [asyncio.create_task(self.scheduler.loop()), asyncio.create_task(self.triggers.loop()),
-                    asyncio.create_task(self.live.loop()),
+                    asyncio.create_task(self.live.loop()), asyncio.create_task(self.diary.loop()),
                     asyncio.create_task(self.phone.start()),
                     asyncio.create_task(self.energy.loop()),
                     asyncio.create_task(self.runtime.idle_watch()),

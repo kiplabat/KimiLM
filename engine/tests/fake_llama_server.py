@@ -168,6 +168,17 @@ def text_of(content):
 
 
 def decide(body):
+    names = {t["function"]["name"] for t in body.get("tools") or []}
+    if names == {"act"}:                                       # 2.63.0: a spoken turn: one tool, the others named with the request
+        said = next((text_of(m.get("content")) for m in reversed(body["messages"]) if m["role"] == "user"), "")
+        kit = re.findall(r"^- (\w+)\(", said, re.M)
+        if "find another way" in said and body["messages"][-1]["role"] != "tool":
+            return {"tool": ("act", {"tool": "find_tool", "arguments": {"what": "notes of a project"}})}
+        d = decide({**body, "tools": [{"function": {"name": n}} for n in kit], "messages": body["messages"]}) if "wrong tool please" not in said or body["messages"][-1]["role"] == "tool" \
+            else {"tool": ("weathr", {"places": ["Nairobi"]})}
+        if d.get("tool"):
+            d = {**d, "tool": ("act", {"tool": d["tool"][0], "arguments": d["tool"][1]})}
+        return d
     msgs = body["messages"]
     tools = {t["function"]["name"] for t in body.get("tools") or []}
     last_user = next((m for m in reversed(msgs) if m["role"] == "user"), {"content": ""})

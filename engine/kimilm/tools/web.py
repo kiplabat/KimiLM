@@ -508,6 +508,7 @@ async def fetch_page(url, max_bytes=40 * 2**20):
 async def web_fetch(ctx, url, start=0):
     if not re.match(r"https?://", url or ""):
         raise ToolError("Give a full http(s) URL")
+    await ctx.outside(url)
     page = await fetch_page(url)
     if page["kind"] == "error":
         raise ToolError(f"{page['url']}: {page['error']}")
@@ -549,6 +550,7 @@ async def save_url(url, folder, filename="", max_bytes=200 * 2**20):
 
 
 async def download_file(ctx, url, filename=""):
+    await ctx.outside(url)
     dest, size = await save_url(url, ctx.workspace / "downloads", filename)
     ctx.emit("file_changed", path=str(dest), action="downloaded")
     return f"Saved {size:,} bytes to {dest}"

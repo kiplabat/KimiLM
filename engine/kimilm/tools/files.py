@@ -3,6 +3,7 @@ import asyncio
 import fnmatch
 import os
 import shutil
+import time
 from pathlib import Path
 
 from . import Tool, ToolError
@@ -73,11 +74,14 @@ async def list_files(ctx, path=".", pattern="*", recursive=False):
         raise ToolError(f"No folder at {p}")
 
     def walk():
-        rows = []
+        rows, end = [], time.monotonic() + (8 if ctx.places else 3600)
         it = p.rglob(pattern) if recursive else p.glob(pattern)
         for item in it:
-            if any(part in SKIP_DIRS for part in item.relative_to(p).parts):
+            if any(part in SKIP_DIRS for part in item.relative_to(p).parts) or (ctx.places and ctx.private(item)):
                 continue
+            if time.monotonic() > end:
+                rows.append("…(more; it is a large folder: choose one inside it)")
+                break
             try:
                 size = item.stat().st_size if item.is_file() else None
             except OSError:
@@ -95,13 +99,18 @@ async def search_files(ctx, query, path=".", pattern="*"):
     needle = query.lower()
 
     def scan():
-        hits = []
+        hits, end = [], time.monotonic() + (12 if ctx.places else 3600)
         for dirpath, dirs, files in os.walk(root):
-            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+            if time.monotonic() > end:
+                hits.append("…(not all of it was searched: it is large. Choose a folder inside it)")
+                return hits
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (ctx.places and (d.startswith(".") or ctx.private(Path(dirpath) / d)))]
             for name in files:
                 if not fnmatch.fnmatch(name, pattern):
                     continue
                 fp = Path(dirpath) / name
+                if ctx.places and (fp.is_symlink() or ctx.private(fp)):
+                    continue
                 try:
                     if fp.stat().st_size > 5_000_000:
                         continue
@@ -115,6 +124,8 @@ async def search_files(ctx, query, path=".", pattern="*"):
                     continue
         return hits
     hits = await asyncio.to_thread(scan)
+    if hits and ctx.places and ctx.turn is not None and not any(root == r or r in root.parents for r in ctx.roots):
+        ctx.turn.looked_at.add(root.name or str(root))
     return "\n".join(hits) if hits else f"No matches for {query!r}"
 
 

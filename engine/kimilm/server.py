@@ -7,6 +7,7 @@ import mimetypes
 import os
 import re
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, File, Request, UploadFile, WebSocket
@@ -1028,6 +1029,29 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         finally:                                          # 2.62.0: a recording made for this is not kept
             if audio.resolve().is_relative_to((A().paths.data / "sound" / "uploads").resolve()):
                 audio.unlink(missing_ok=True)
+
+    # ------------------------------------------------------------------ the calendar on this computer (2.63.0)
+    @api.get("/api/diary")
+    async def diary_list():
+        a = A()
+        return {"events": [{**e, "past": a.diary.end(e) < datetime.now().isoformat()} for e in a.diary.all()], "file": str(a.paths.data / "calendar.ics")}
+
+    @api.post("/api/diary")
+    async def diary_add(request: Request):
+        """{title, when: "tomorrow at 3 pm" or 2027-01-05 15:00, minutes, people, place, remind}"""
+        from .diary import moment
+        data = await body(request)
+        got = moment(str(data.get("when") or ""))
+        if not got:
+            raise ValueError("Say a day and a time, such as tomorrow at 3 pm")
+        row, clash = A().diary.add(data.get("title"), got[0], data.get("minutes") if data.get("minutes") is not None else got[1],
+                                   data.get("people") or "", data.get("place") or "", data.get("remind") if data.get("remind") is not None else 10)
+        return {"event": row, "clash": clash}
+
+    @api.delete("/api/diary/{event_id}")
+    async def diary_remove(event_id: str):
+        A().diary.remove(event_id)
+        return {"ok": True}
 
     @api.get("/api/sound")
     async def sound_overview():

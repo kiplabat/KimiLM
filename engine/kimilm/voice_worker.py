@@ -152,6 +152,8 @@ class Ear:
         self.mode, self.said, self.spellings = "off", "", list(conf.get("spellings") or [])
         self.rest = np.zeros(0, dtype="float32")
         self.before = []                                # the last windows, so that a first word is whole
+        self.tagger = self.load_tagger(conf["room"]) if conf.get("room") else None
+        self.lately, self.heard_room = [], 0            # the last ten seconds, in memory only: what "what was that noise?" is about
         self.reset()
         self.recognise(np.zeros(RATE // 2, dtype="float32"))        # the first run is slow: let it be this one
 
@@ -164,6 +166,38 @@ class Ear:
         return self.so.OfflineRecognizer.from_whisper(
             encoder=one(d, "*encoder.int8.onnx", "*encoder.onnx"), decoder=one(d, "*decoder.int8.onnx", "*decoder.onnx"),
             tokens=one(d, "*tokens.txt"), language=str(m.get("language") or ""), num_threads=n)
+
+    def load_tagger(self, folder):
+        so = self.so
+        model = so.AudioTaggingModelConfig(zipformer=so.OfflineZipformerAudioTaggingModelConfig(model=one(folder, "model.int8.onnx")), num_threads=1)
+        return so.AudioTagging(so.AudioTaggingConfig(model=model, labels=one(folder, "class_labels*.csv"), top_k=6))
+
+    # ------------------------------------------------------------------ the room (2.63.0)
+    def loudness(self, windows, part):
+        """How loud (dB, 0 is the loudest there is) the windows are at that percentile."""
+        if not windows:
+            return -90.0
+        rms = [float(self.np.sqrt(self.np.mean(x * x)) + 1e-6) for x in windows]
+        return round(20 * float(self.np.log10(self.np.percentile(rms, part))), 1)
+
+    def sounds(self, windows):
+        """What kinds of sound these are: [[label, probability]], best first. Empty without the room model."""
+        if not self.tagger or not windows:
+            return []
+        s = self.tagger.create_stream()
+        s.accept_waveform(RATE, self.np.concatenate(windows[-int(8 * RATE / WINDOW):]))
+        return [[e.name, round(float(e.prob), 2)] for e in self.tagger.compute(s)]
+
+    def room(self, key):
+        """The last ten seconds without the question itself: the loudest second and a half of it, and all of it."""
+        heard = self.lately[: max(0, len(self.lately) - self.heard_room)] or self.lately
+        size, best = int(1.5 * RATE / WINDOW), None
+        for i in range(0, max(1, len(heard) - size), 8):
+            part = heard[i:i + size]
+            loud = self.loudness(part, 80)
+            if best is None or loud > best[0]:
+                best = (loud, part)
+        self.pipe.say("room", id=key, sounds=self.sounds(best[1] if best else []), all=self.sounds(heard), level=self.loudness(heard, 50), known=bool(self.tagger))
 
     def load_spotter(self, folder):
         import tempfile
@@ -215,6 +249,8 @@ class Ear:
         return self.np.concatenate([self.np.zeros(RATE // 8, dtype="float32"), *self.now[start:], self.np.zeros(RATE // 8, dtype="float32")])
 
     def window(self, w):
+        self.lately.append(w)
+        del self.lately[:-int(10 * RATE / WINDOW)]
         self.vad.accept_waveform(w)
         speaks = self.vad.is_speech_detected()
         while not self.vad.empty():
@@ -303,24 +339,28 @@ class Ear:
             text, woken, own, voiced = self.text, self.woken, self.verdict, self.spoke * WINDOW / RATE
             if silence < need:
                 text = self.transcript()                # half a minute without a pause: this much of it
+            speech, rest = self.now[: max(1, len(self.now) - self.quiet)], [w for w in self.lately[: max(0, len(self.lately) - len(self.now))]]
+            self.heard_room = len(self.now)
+            room = {"level": self.loudness(speech, 80), "floor": self.loudness(rest or speech, 30), "sounds": self.sounds(speech) if text and own not in ("own", "agree") else []}
             self.reset()
             if own in ("own", "agree"):
                 self.pipe.say("carry_on", why=own)
             elif text and not (voiced < 0.25 and not woken):
-                self.pipe.say("utterance", text=text, seconds=round(sec, 2), woken=bool(woken), more=silence < need)
+                self.pipe.say("utterance", text=text, seconds=round(sec, 2), woken=bool(woken), more=silence < need, **room)
             elif woken:
-                self.pipe.say("utterance", text="", seconds=round(sec, 2), woken=True, more=False)
+                self.pipe.say("utterance", text="", seconds=round(sec, 2), woken=True, more=False, **room)
             else:
-                self.pipe.say("carry_on", why="nothing")
+                self.pipe.say("carry_on", why="nothing", **room)
 
     def judge(self, final=False):
         """Speech over Kimi's own: is it an interruption?"""
+        from .spoken import is_stop
         if not self.said or self.verdict == "interrupt":
             return
         t = self.text
         sure = words(t) if final else words(t)[:-1]     # the last word may be half a word: "the wea" is no interruption
         like = likeness(" ".join(sure), self.said) if sure else 0.0
-        if HALT.match(t) and not is_echo(t, self.said, 0.8):
+        if (HALT.match(t) or is_stop(t)) and not is_echo(t, self.said, 0.8):
             self.verdict = "interrupt"
         elif like >= (0.55 if final else 0.62):
             self.verdict = "own"
@@ -367,6 +407,8 @@ def ear(pipe, conf):
                 e.hear(data)
             elif data.get("do") == "set":
                 e.set(data)
+            elif data.get("do") == "room":
+                e.room(data.get("id"))
             elif data.get("do") == "learn":
                 pipe.say("learned", id=data.get("id"), **e.learn(read_audio(data["audio"], RATE)))
         except Exception as exc:                        # noqa: BLE001 — one bad moment must not make Kimi deaf

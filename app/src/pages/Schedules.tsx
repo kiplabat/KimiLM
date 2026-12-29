@@ -143,6 +143,28 @@ export default function Schedules() {
           {routine.last_output ? <><div className="small muted">What its last run printed{routine.last_ok === false ? " (it failed)" : ""}:</div><pre className="code small" style={{ maxHeight: 160, overflow: "auto", whiteSpace: "pre-wrap" }}>{routine.last_output}</pre></> : null}
         </Modal>
       )}
+      <Diary />
     </div>
   );
+}
+
+/** 2.63.0: the calendar on this computer ("schedule a meeting with Sence tomorrow at three") */
+function Diary() {
+  const { toast } = useApp();
+  const [d, setD] = useState<any>(null);
+  const [f, setF] = useState({ title: "", when: "" });
+  const load = () => api.get("/diary").then(setD).catch(() => {});
+  useEffect(() => { load(); }, []);
+  useEvent((e) => { if (e.kind === "diary_changed") load(); });
+  const add = async () => { try { const r = await api.post("/diary", f); setF({ title: "", when: "" }); if (r.clash.length) toast(`At the same time as ${r.clash[0].title}`, "error"); } catch (e: any) { toast(e.message, "error"); } };
+  if (!d) return null;
+  const rows = d.events.filter((e: any) => !e.past);
+  const at = (e: any) => new Date(e.start).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", ...(e.minutes ? { hour: "2-digit", minute: "2-digit" } : {}) } as any);
+  return <div className="card stack-s"><h3>Calendar</h3>
+    <p className="small muted">Meetings and events you give Kimi, by voice or here, with a reminder ten minutes before. They stay on this computer, in <code>{d.file}</code>, which any calendar program can open. A calendar you connect under Plugins is used instead.</p>
+    {rows.map((e: any) => <div key={e.id} className="row gap-s"><span className="grow"><b>{e.title}</b> <span className="muted small">{at(e)}{e.minutes ? ` · ${e.minutes} min` : " · all day"}{e.place ? ` · ${e.place}` : ""}</span></span>
+      <ConfirmButton small onConfirm={() => api.del(`/diary/${e.id}`)}><Trash2 size={13} /></ConfirmButton></div>)}
+    <div className="row gap-s wrap"><input className="input grow" placeholder="Meeting with Sence" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} />
+      <input className="input grow" placeholder="tomorrow at 3 pm for an hour" value={f.when} onChange={(e) => setF({ ...f, when: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") add(); }} />
+      <Button small icon={<Plus size={13} />} disabled={!f.title || !f.when} onClick={add}>Add</Button></div></div>;
 }

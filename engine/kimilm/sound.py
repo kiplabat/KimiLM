@@ -104,6 +104,10 @@ CATALOG += [
      "url": f"{RELEASES}/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2", "licence": "Apache-2.0",
      "page": "https://k2-fsa.github.io/sherpa/onnx/kws/index.html", "voices": [],
      "about": "Listens for the wake phrase on this computer. Nothing it hears is kept or sent."},
+    {"key": "room-zipformer", "role": "room", "family": "tagging", "name": "Room sounds", "mb": 106,
+     "url": f"{RELEASES}/audio-tagging-models/sherpa-onnx-zipformer-small-audio-tagging-2024-04-15.tar.bz2", "licence": "Apache-2.0",
+     "page": "https://github.com/k2-fsa/icefall/pull/1421", "voices": [],
+     "about": "Tells speech from the sounds of a room (music, a television, a fan, a cough, a dog), so that Kimi answers people and not noise."},
 ]
 # Music on this computer: every model is four files from one repository (chosen from its listing when downloaded).
 ACE_REPO = "Serveurperso/ACE-Step-1.5-GGUF"
@@ -437,7 +441,7 @@ class Sound:
             return state
         state = self.downloads[key] = {"key": key, "name": entry["name"], "state": "starting", "done": 0,
                                        "total": entry["mb"] * 2**20, "error": None, "cancel": False}
-        self.app.jobs.follow("download", "Download: " + entry["name"] + " (" + {"tts": "voice", "clone": "voice", "stt": "transcription", "music": "music", "ear": "talking", "wake": "talking"}.get(entry.get("role"), "sound") + " model)",
+        self.app.jobs.follow("download", "Download: " + entry["name"] + " (" + {"tts": "voice", "clone": "voice", "stt": "transcription", "music": "music", "ear": "talking", "wake": "talking", "room": "talking"}.get(entry.get("role"), "sound") + " model)",
                              self._download(entry, state), lambda: state, stop=lambda: state.update(cancel=True),
                              payload={"what": "sound model", "key": key})
         return state

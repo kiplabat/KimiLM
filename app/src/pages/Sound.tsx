@@ -515,7 +515,7 @@ function ModelsTab({ state, reload }: any) {
             <div><b>{m.name}</b> <Badge>{ROLE[m.role]}</Badge> {m.default && <Badge kind="accent">default</Badge>} {!m.ready && <Badge kind="warn">{m.why}</Badge>}
               <div className="small muted">{fmtBytes(m.size)} · {m.licence}</div></div>
             <div className="row gap-s">
-              {!m.default && !["clone", "ear", "wake"].includes(m.role) && <Button small kind="ghost" icon={<Star size={13} />} title="Use by default" onClick={() => api.put(`/sound/models/${m.id}`, { default: true }).then(reload)} />}
+              {!m.default && !["clone", "ear", "wake", "room"].includes(m.role) && <Button small kind="ghost" icon={<Star size={13} />} title="Use by default" onClick={() => api.put(`/sound/models/${m.id}`, { default: true }).then(reload)} />}
               <ConfirmButton small kind="ghost" onConfirm={() => api.del(`/sound/models/${m.id}`).then(reload)}><Trash2 size={13} /></ConfirmButton>
             </div>
           </div>

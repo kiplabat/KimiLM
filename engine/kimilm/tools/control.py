@@ -37,6 +37,8 @@ SETTINGS = {
     "voice_follow_seconds": ("how long Kimi keeps listening after an answer, in seconds", "int", (3, 120)),
     "voice_interrupt": ("the user can interrupt Kimi by talking", "bool", None),
     "voice_waiting": ("Kimi says something while a model loads or works", "bool", None),
+    "voice_strict": ("Kimi answers only what is said to it, and asks when unsure", "bool", None),
+    "voice_remember_moves": ("remember how spoken requests were done, to do them at once the next time", "bool", None),
     "voice_announce": ("Kimi says when a task is finished", "bool", None),
 }
 YES, NO = ("on", "yes", "true", "1", "enable", "enabled"), ("off", "no", "false", "0", "disable", "disabled")

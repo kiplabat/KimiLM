@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { go, useApp, useShown } from "../store";
 import { Button } from "../components/ui";
+import { TalkHero } from "../components/Talk";
 import { Composer, ConnectorPicker, FolderPicker, HarnessPicker, ModelPicker, ThinkingToggle, uploadAll } from "../components/Pickers";
 
 const SUGGESTIONS = [
@@ -43,6 +44,7 @@ export default function Home({ projectId }: { projectId?: string }) {
       <div className="home-inner">
         <h1 className="hero">{greeting}{project ? <> · <span className="accent">{project.name}</span></> : ""}</h1>
         <p className="subtitle center">Everything runs on this computer. Ask, and the Planner decides how to work on it; pick another harness if you want one.</p>
+        <TalkHero />
         {boot.models.length === 0 && (
           <div className="notice">No model yet. <a onClick={() => go("models", "discover")}>Download the recommended model</a> to start (about 3 GB).</div>
         )}
