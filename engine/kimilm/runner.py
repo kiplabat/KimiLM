@@ -438,6 +438,7 @@ def resolve_tool(tools, name):
 
 class Turn:
     voice = None                                  # 2.61.0: set when the message was spoken (live.py)
+    kit = None                                    # 2.63.0: a spoken turn: every tool there is (spoken_tools)
     def __init__(self, app, chat_id, job):
         self.app, self.db = app, app.db
         self.job = job
