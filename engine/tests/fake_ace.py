@@ -6,6 +6,7 @@ write (request.json → request0.json → request00.mp3) and report on stderr in
 A caption containing "explode" fails in the planner; one containing "silent" fails in the renderer."""
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -38,6 +39,10 @@ def main(argv):
     models = Path(got["--models"])
     if not models.is_dir():
         fatal(tag, f"cannot scan --models {models}")
+    if "tired graphics" in Path(got["--request"]).read_text() and tool == "synth" and os.environ.get("GGML_BACKEND") != "CPU":
+        sys.stderr.write("[DiT] step 3/8\nterminate called after throwing an instance of 'vk::DeviceLostError'\n  what():  vk::Device::waitForFences: ErrorDeviceLost\n")
+        sys.stderr.flush()
+        os._exit(134)
     names = sorted(p.name for p in models.glob("*.gguf"))
     path = Path(got["--request"])
     try:

@@ -3288,6 +3288,16 @@ def test_music_is_made_on_this_computer_without_any_online_service(engine):
     for prompt, said in (("please explode", "while planning"), ("a silent piece", "while rendering")):
         bad = wait_sound(c, c.post("/api/sound/jobs", json={"kind": "music", "prompt": prompt}).json())
         assert bad["state"] == "failed" and said in bad["error"], bad
+    # 2.65.2: the graphics chip gives up while rendering ("ErrorDeviceLost"): that step is done on the processor, and from then on
+    for n in (1, 2):
+        got = wait_sound(c, c.post("/api/sound/jobs", json={"kind": "music", "prompt": f"amapiano for tired graphics {n}", "seconds": 10, "instrumental": True}).json())
+        assert got["state"] == "done", got
+    assert c.get("/api/sound").json()["music_engine"]["gpu_lost"]
+    state = c.post("/api/sound/music-engine", json={"device": "gpu"}).json()["music_engine"]
+    assert state["device"] == "gpu" and not state["gpu_lost"]
+    bad = wait_sound(c, c.post("/api/sound/jobs", json={"kind": "music", "prompt": "amapiano for tired graphics"}).json())
+    assert bad["state"] == "failed" and "ErrorDeviceLost" in bad["error"]     # chosen by hand: no quiet change of place
+    c.post("/api/sound/music-engine", json={"device": "auto"})
     # an agent makes music without being asked for permission: nothing leaves the computer
     chat = c.post("/api/chats", json={"harness": "agent"}).json()
     job = c.post(f"/api/chats/{chat['id']}/messages", json={"text": "compose music: a calm piano piece"}).json()

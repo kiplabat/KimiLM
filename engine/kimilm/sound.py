@@ -1068,6 +1068,7 @@ class Sound:
                 if exc.response.status_code == 404:
                     raise SoundError(await self._missing_build_reason(src)) from exc
                 raise
+            self.db.set_setting("music_gpu_lost", {})     # another build may do what this one could not
             tmp = target.with_name("acestep.tmp")
             shutil.rmtree(tmp, ignore_errors=True)
             tmp.mkdir(parents=True)
@@ -1108,15 +1109,39 @@ class Sound:
         row = self.default("music")
         return bool(row and row["kind"] == "local")
 
+    # 2.65.2: what the graphics chip's driver says when it was reset in the middle of the work, or never could do it
+    GPU_GAVE_UP = re.compile(r"device ?lost|vk::|vulkan|ggml_vk|cuda error|out of device memory|outofdevicememory|pipeline creation", re.I)
+
     async def _program(self, cmd, cwd, status, label, minutes, track=None):
-        """Run one of the music programs to its end; returns its last lines. Stops it when the job is stopped."""
+        """Run one of the music programs. 2.65.2: when the graphics chip gives up (a laptop's own chip is reset by its
+        driver when one piece of work takes it too long: "ErrorDeviceLost"), the same step is done again on the
+        processor: slower, and it gets there. After that this step goes to the processor straight away, until another
+        engine is installed or the user chooses the graphics chip again (setting `music_device`)."""
+        phase, chosen = Path(cmd[0]).stem, self.db.setting("music_device", "auto")
+        lost = self.db.setting("music_gpu_lost", {}) or {}
+        if chosen == "cpu" or (chosen == "auto" and lost.get(phase)):
+            return await self._program_once(cmd, cwd, status, f"{label} on the processor", minutes, track, cpu=True)
+        code, tail = await self._program_once(cmd, cwd, status, label, minutes, track)
+        if code == 0 or chosen == "gpu" or not self.GPU_GAVE_UP.search(" ".join(tail[-25:])):
+            return code, tail
+        self.app.log(f"music engine: {phase} lost the graphics chip (exit {code}): " + " | ".join(tail[-4:]))
+        self.db.set_setting("music_gpu_lost", {**lost, phase: True})
+        if track:
+            track.note("The graphics chip gave up (its driver reset it). Doing this step again on the processor, which takes longer. "
+                       "From now on it starts there; you can change that in Audio → Voices & models.")
+        return await self._program_once(cmd, cwd, status, f"{label} on the processor", minutes, track, cpu=True)
+
+    async def _program_once(self, cmd, cwd, status, label, minutes, track=None, cpu=False):
+        """One run of a program to its end; returns its last lines. Stops it when the job is stopped."""
         env = {**os.environ}
+        if cpu:
+            env["GGML_BACKEND"] = "CPU"                   # acestep.cpp, backend.h: this device and no other
         env.pop("KIMILM_TOKEN", None)
         if os.name != "nt":
             env["LD_LIBRARY_PATH"] = f"{cwd}{os.pathsep}{env.get('LD_LIBRARY_PATH', '')}"
         status(f"{label}…")
         if track:
-            track.note("Started: " + " ".join(Path(c).name if i == 0 else c for i, c in enumerate(cmd)))
+            track.note(("Started on the processor: " if cpu else "Started: ") + " ".join(Path(c).name if i == 0 else c for i, c in enumerate(cmd)))
         proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(cwd), env=env, stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.STDOUT,
                                                     creationflags=0x08000000 if os.name == "nt" else 0)
@@ -1335,7 +1360,8 @@ class Sound:
                 "music_engine": {"installed": bool(engine), **(engine or {}), **self.engine_source(),
                                  "installing": getattr(self, "engine_installing", None) and
                                  {k: v for k, v in self.engine_installing.items() if k != "cancel"},
-                                 "timeout_minutes": self.db.setting("music_timeout_minutes", 90)},
+                                 "timeout_minutes": self.db.setting("music_timeout_minutes", 90),
+                                 "device": self.db.setting("music_device", "auto"), "gpu_lost": bool(self.db.setting("music_gpu_lost", {}))},
                 "catalog": self.catalog(), "voices": self.voices(),
                 "defaults": {role: (self.default(role) or {}).get("id") for role in ROLES},
                 "default_voice": (self.voice() if can["tts"] and any(v["ready"] for v in self.voices()) else {}).get("id"),

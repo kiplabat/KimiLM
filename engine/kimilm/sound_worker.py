@@ -242,12 +242,22 @@ def speak(job):
     loaded, refs, pieces, marks, extras = {}, {}, [], [], []
     rate, at = int(job.get("rate") or 0), 0.0
     segments = [s for s in job["segments"] if str(s.get("text") or "").strip()]
-    if not segments:
+    # 2.65.2: a line of a dash, dots or an emoji has nothing to pronounce. It is a short silence; before, that one line
+    # (small models write them often) threw the whole podcast or narration away
+    silent = [not re.search(r"\w", s["text"]) for s in segments]
+    if not segments or all(silent):
         raise ValueError("There is nothing to say")
     words = sum(len(s["text"].split()) for s in segments) or 1
     spoken = 0
+    empty = []
     for i, seg in enumerate(segments):
         key = seg["model"]
+        if silent[i]:
+            rate = rate or 24000
+            marks.append({"start": round(at, 2), "end": round(at + 0.4, 2), "text": seg["text"], "speaker": seg.get("speaker") or ""})
+            pieces.append(np.zeros(int(rate * 0.4), dtype="float32"))
+            at += 0.4
+            continue
         if key not in loaded:
             say(progress=i / len(segments), text="Loading the voice…")
             model = dict(job["models"][key])
@@ -286,7 +296,10 @@ def speak(job):
         spoken += here
         samples = np.asarray(audio.samples, dtype="float32")
         if len(samples) == 0:
-            raise ValueError(f"The voice gave no sound for: {seg['text'][:80]}")
+            empty.append(seg["text"])                     # words of a script this voice cannot read: the rest is still said
+            rate = rate or int(audio.sample_rate)
+            marks.append({"start": round(at, 2), "end": round(at, 2), "text": seg["text"], "speaker": seg.get("speaker") or ""})
+            continue
         rate = rate or int(audio.sample_rate)
         samples = resample(samples, int(audio.sample_rate), rate)
         pause = float(seg.get("pause", 0.35 if i < len(segments) - 1 else 0.0))
@@ -297,6 +310,10 @@ def speak(job):
     for path in extras:
         if path:
             Path(path).unlink(missing_ok=True)
+    if not pieces or not any(p.any() for p in pieces):
+        raise ValueError(f"The voice gave no sound for: {(empty or ['this text'])[0][:80]}")
+    if empty:
+        say(text=f"{len(empty)} line{'s' if len(empty) > 1 else ''} could not be pronounced by this voice and {'were' if len(empty) > 1 else 'was'} left out")
     out = np.concatenate(pieces)
     write_wav(job["out"], out, rate)
     say(done=True, out=job["out"], seconds=round(len(out) / rate, 2), rate=rate, segments=marks)

@@ -2942,3 +2942,28 @@ def test_a_queued_message_comes_after_the_reply_saved_in_the_same_millisecond(tm
     for i in ("q1", "q2"):
         App.mark_message(app, db.get("messages", i), pending=None, created_now=True)
     assert [m["id"] for m in db.all("SELECT * FROM messages WHERE chat_id='c' ORDER BY created, rowid")] == ["a", "r", "q1", "q2"]
+
+
+def test_a_line_that_cannot_be_said_does_not_lose_the_recording(tmp_path, monkeypatch, capsys):
+    """2.65.2: a podcast's script held a line of one dash; the whole recording failed."""
+    import types
+    import sys as system
+    import numpy as np
+    from kimilm import sound_worker as w
+
+    class Voice:
+        sample_rate = 24000
+
+        def generate(self, text, sid=0, speed=1.0, callback=None):
+            return types.SimpleNamespace(samples=np.zeros(0) if text == "漢字" else np.ones(2400) * 0.1, sample_rate=24000)
+    monkeypatch.setitem(system.modules, "sherpa_onnx", types.SimpleNamespace())
+    monkeypatch.setattr(w, "load_tts", lambda m: Voice())
+    monkeypatch.setattr(w, "extra_lexicon", lambda *a: None)
+    seg = lambda t: {"model": "k", "text": t, "speaker": "A"}  # noqa: E731
+    job = {"out": str(tmp_path / "o.wav"), "models": {"k": {"family": "kokoro", "dir": "."}}}
+    w.speak({**job, "segments": [seg("Hello."), seg("—"), seg("漢字"), seg("👋 …"), seg("Goodbye.")]})
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["done"] and [m["text"] for m in out["segments"]] == ["Hello.", "—", "漢字", "👋 …", "Goodbye."] and 1.0 < out["seconds"] < 2.2
+    for bad in (["—", "👋"], ["漢字"]):
+        with pytest.raises(ValueError):
+            w.speak({**job, "segments": [seg(t) for t in bad]})
