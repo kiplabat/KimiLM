@@ -4226,7 +4226,8 @@ def test_your_own_voice_is_recorded_sentence_by_sentence_checked_kept_and_change
     assert "Labatt, calm" not in {v["name"] for v in c.get("/api/sound").json()["voices"]}
     # agents use voices; none of their tools makes, changes or deletes one
     from kimilm.tools import builtin_tools
-    assert [t.name for t in builtin_tools() if "voice" in t.name] == ["list_voices"]
+    # (2.65.0: remember_voice and forget_voice are about knowing who talks; nothing there can speak with that voice)
+    assert [t.name for t in builtin_tools() if "voice" in t.name and t.name not in ("remember_voice", "forget_voice")] == ["list_voices"]
 
 
 def test_a_take_is_measured_and_judged_and_its_best_second_found():
