@@ -300,7 +300,7 @@ def test_what_is_said_goes_into_the_open_chat_and_a_spoken_turn_has_one_tool_for
     t.speak("Kimi, find another way for me")
     t.said("Tools:")
     t.ws.close()
-    n = len(c.get(f"/api/chats/{chat}").json()["messages"])
+    n = len(replies(c, chat, 6))                          # the last answer is saved a moment after it is heard
     c.post(f"/api/chats/{chat}/messages", json={"text": "name your tools again"})
     typed = replies(c, chat, n + 2)[-1]["content"]
     assert "run_python" in typed.split("||")[0] and "sound_volume" not in typed.split("||")[0]          # typed: as before
