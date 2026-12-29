@@ -551,6 +551,10 @@ function ModelsTab({ state, reload }: any) {
           {desktop && <Button small icon={<FolderOpen size={13} />} onClick={async () => { const p = await desktop.pickFolder(); if (p) api.post("/sound/music-engine", { folder: p }).then(reload).catch((e) => toast(e.message, "error")); }}>I have the programs: choose their folder…</Button>}
           {eng.installed && <ConfirmButton small kind="ghost" onConfirm={() => api.del("/sound/music-engine").then(reload)}>Remove</ConfirmButton>}
         </div>
+        {eng.installed && <Field label="Where music is made" help={eng.gpu_lost ? "The graphics chip gave up while making music, so that step now runs on the processor. Choose “Chosen for you” again to let the graphics chip have another try." : "Chosen for you: the graphics chip when there is one, and the processor when the chip gives up."}>
+          <select className="input narrow-auto" value={eng.gpu_lost ? "lost" : eng.device} onChange={(e) => api.post("/sound/music-engine", { device: e.target.value }).then(reload).catch((err) => toast(err.message, "error"))}>
+            {eng.gpu_lost && <option value="lost" disabled>The processor, since the graphics chip gave up</option>}
+            <option value="auto">Chosen for you</option><option value="cpu">The processor</option><option value="gpu">The graphics chip only</option></select></Field>}
         {engine?.action === "failed" && <div className="small bad">{engine.error} <a href={eng.workflow} target="_blank" rel="noreferrer" onClick={external(eng.workflow)}>Open the workflow <ExternalLink size={11} /></a></div>}
         <div className="small muted">Then download “ACE-Step 1.5 (light)” in the list above. Built from {eng.built_from} at {String(eng.commit).slice(0, 7)}.</div>
       </div>

@@ -162,7 +162,7 @@ function Facts({ title, data }: { title: string; data: any }) {
 }
 
 // The plan and what is known so far, in words: the stages, then one block per part of the work.
-export function WorkPlan({ detail, running }: { detail: any; running: boolean }) {
+export function WorkPlan({ detail, running, failed }: { detail: any; running: boolean; failed?: boolean }) {
   const d = detail || {};
   const stages: string[] = d.stages || [];
   const at = typeof d.stage === "number" ? d.stage : -1;
@@ -174,8 +174,8 @@ export function WorkPlan({ detail, running }: { detail: any; running: boolean })
           <div className="work-h">Plan</div>
           <div className="work-stages">
             {stages.map((s, i) => {
-              const state = !running ? "done" : i < at ? "done" : i === at ? "now" : "todo";
-              return <div key={s} className={`work-stage work-stage-${state}`}>{state === "done" ? <CheckCircle2 size={14} className="ok" /> : state === "now" ? <Loader2 size={14} className="spin accent" /> : <Circle size={14} className="muted" />}{s}</div>;
+              const state = failed ? (i < at ? "done" : i === at ? "bad" : "todo") : !running ? "done" : i < at ? "done" : i === at ? "now" : "todo";
+              return <div key={s} className={`work-stage work-stage-${state}`}>{state === "done" ? <CheckCircle2 size={14} className="ok" /> : state === "now" ? <Loader2 size={14} className="spin accent" /> : state === "bad" ? <XCircle size={14} className="bad" /> : <Circle size={14} className="muted" />}{s}</div>;
             })}
           </div>
         </div>
@@ -273,7 +273,7 @@ export function WorkDetail({ id, onClose }: { id: string; onClose: () => void })
         {running && fraction != null && <div className="run-bar"><span style={{ width: `${Math.max(2, Math.round(fraction * 100))}%` }} /></div>}
         {job.status === "waiting" && <div className="work-now"><ShieldCheck size={14} className="warn" /><span>It waits for your approval{job.chat_id ? ": open the chat to answer." : "."}</span></div>}
         {job.error && <div className="bad small">{job.error}</div>}
-        <WorkPlan detail={detail} running={running} />
+        <WorkPlan detail={detail} running={running} failed={!!job && !running && job.status !== "done"} />
         <div className="work-block">
           <div className="work-h">What it did, step by step</div>
           <WorkTrail trail={trail} running={running} />

@@ -1188,6 +1188,11 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         data = await body(request)
         if "folder" in data:
             a.sound.set_music_engine(data["folder"])
+        elif "device" in data:                            # 2.65.2: auto | gpu | cpu
+            if data["device"] not in ("auto", "gpu", "cpu"):
+                raise ValueError("Choose auto, gpu or cpu")
+            a.db.set_setting("music_device", data["device"])
+            a.db.set_setting("music_gpu_lost", {})
         elif "timeout_minutes" in data:
             a.db.set_setting("music_timeout_minutes", max(5, min(720, int(data["timeout_minutes"] or 90))))
         elif not getattr(a.sound, "engine_installing", None):
