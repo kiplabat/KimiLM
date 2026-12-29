@@ -4,6 +4,10 @@ The window's API stays where it is, on this computer only. This is another serve
 little: list and read chats, send a message, stop a reply, answer an approval, and see what is running. It has no way
 to files, settings, models or keys.
 
+2.66.0: and it is one of Kimi's ears and mouths. `/talk` is the same conversation as in the window (live.py), one at a
+time wherever it is held; music, speech, podcasts from pasted text and notes from the phone's microphone are asked for
+here and made there. Only recordings of the library can be heard, by their id: a phone never names a file.
+
 How a phone comes in. The connection is encrypted with a certificate made here at first use (the phone warns once
 that nobody vouches for it: its fingerprint is shown beside the code to compare). In Settings a code is made, good for one phone and
 five minutes, shown as a QR picture; it is after the # of the address, which browsers do not send. The phone gives
@@ -32,6 +36,8 @@ CODE_SECONDS, WRONG_MOST = 300, 5
 LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 COOKIE = "kimi_phone"
 PAGE = Path(__file__).with_name("phone.html")
+SCRIPTS = {"face.js": Path(__file__).with_name("faces") / "face.js", "talk.js": Path(__file__).with_name("phone_talk.js"), "mic.js": Path(__file__).with_name("phone_mic.js")}
+HEAR_MOST = 40 * 2**20                                    # a note from the microphone: over an hour
 
 
 def addresses():
@@ -100,6 +106,7 @@ class Phone:
         self.server = self.task = None
         self.error, self.print, self.code, self.wrong = "", "", None, 0
         self.leaving = None
+        self.loose = {}                                   # sounds a talk on the phone may hear that are not in the library: id → file
 
     @property
     def enabled(self):
@@ -146,7 +153,7 @@ class Phone:
         row = {"id": secrets.token_hex(4), "name": str(name or "Phone").strip()[:40] or "Phone", "added": now(), "seen": now(), "key": hashed(key)}
         self.db.set_setting("phones", [*self.phones(), row])
         self.app.bus.publish("phones_changed")
-        self.app.bus.publish("notify", title="A phone was paired", level="info", body=f"{row['name']} can now read and write your chats. Remove it in Settings → Phone.")
+        self.app.bus.publish("notify", title="A phone was paired", level="info", body=f"{row['name']} can now read and write your chats, talk with Kimi and make recordings. Remove it in Settings → Phone.")
         return key
 
     def who(self, key):
@@ -156,6 +163,9 @@ class Phone:
         return next((p for p in self.phones() if hmac.compare_digest(p["key"], h)), None)
 
     def remove(self, phone_id):
+        talk = self.app.live.session                      # a phone that is taken away stops talking at once
+        if talk and talk.phone == phone_id:
+            asyncio.ensure_future(talk.close("This phone was unpaired"))
         self.db.set_setting("phones", [p for p in self.phones() if p["id"] != phone_id])
         self.app.bus.publish("phones_changed")
 
@@ -208,12 +218,65 @@ class Phone:
         if not ap["future"].done():
             ap["future"].set_result({"allow": bool(allow), "always": False})
 
+    # ---------------------------------------------------------------- sound (2.66.0)
+    def audio(self):
+        a, sound = self.app, self.app.sound
+        can, live = sound.can(), a.live.status()
+        rows = self.db.all("SELECT * FROM media WHERE kind='audio' OR (kind='video' AND model='kimi-face') ORDER BY created DESC LIMIT 40")
+        jobs = [{**{k: j.get(k) for k in ("id", "what", "state", "text", "title", "error")},
+                 "words": ((j.get("result") or {}).get("text") or "")[:20000] if j["what"] == "transcribe" else ""}
+                for j in list(sound.jobs.values())[-6:][::-1] if j["state"] != "done" or j["what"] == "transcribe"]
+        return {"talk": live["ready"], "face": live["face"], "can": {k: bool(can.get(k)) for k in ("music", "tts", "stt")}, "writer": bool(a.router.pick("worker")[0]),
+                "voices": [{k: v.get(k) for k in ("id", "name", "language")} for v in sound.voices() if v["ready"]] if can.get("tts") else [],
+                "voice": (live["voice"] or {}).get("id"), "jobs": jobs,
+                "recordings": [{"id": r["id"], "kind": r["kind"], "created": r["created"], "title": str((r.get("params") or {}).get("title") or r.get("prompt") or Path(r["path"]).stem)[:140]}
+                               for r in rows if Path(r["path"]).is_file()]}
+
+    def make(self, data):
+        """Only what the phone's page asks for, field by field: nothing here takes the name of a file."""
+        kind, text = data.get("kind"), str(data.get("text") or "").strip()[:60000]
+        if kind == "speak" and text:
+            job = {"text": text[:20000], "voice": str(data.get("voice") or "") or None}
+        elif kind == "music" and str(data.get("prompt") or "").strip():
+            job = {"prompt": str(data["prompt"]).strip()[:2000], "seconds": max(10, min(240, int(data.get("seconds") or 30))), "instrumental": bool(data.get("instrumental"))}
+        elif kind == "podcast" and text:
+            job = {"text": text, "minutes": max(1, min(20, float(data.get("minutes") or 5))), "style": "narration" if data.get("style") == "narration" else "conversation"}
+        else:
+            raise ValueError({"speak": "Write what should be said", "music": "Describe the music", "podcast": "Paste the text"}.get(kind, "The phone cannot ask for that"))
+        return {"id": self.app.sound.start_job(kind, job)["id"]}
+
+    def hear(self, data, kind):
+        ext = {"audio/webm": ".webm", "audio/mp4": ".m4a", "audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/aac": ".aac", "video/webm": ".webm", "video/mp4": ".m4a"}.get(kind)
+        if not ext or len(data) < 200:
+            raise ValueError("That is no recording")
+        folder = self.app.paths.data / "sound" / "uploads"
+        folder.mkdir(parents=True, exist_ok=True)
+        file = folder / f"phone-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}{ext}"
+        file.write_bytes(data)
+        return {"id": self.app.sound.start_job("transcribe", {"audio": str(file)})["id"]}
+
+    def recording(self, media_id):
+        row = self.db.get("media", media_id)
+        file = Path(row["path"]) if row and row["kind"] in ("audio", "video") else self.loose.get(media_id)
+        if not file or not file.is_file():
+            raise KeyError(media_id)
+        return file
+
+    def lend(self, path):
+        """An id by which the phone in a talk may hear this file."""
+        row = self.db.one("SELECT id FROM media WHERE path=?", (str(path),))
+        if row:
+            return row["id"]
+        key = "loose_" + secrets.token_hex(8)
+        self.loose = {**dict(list(self.loose.items())[-20:]), key: Path(path)}
+        return key
+
     # ---------------------------------------------------------------- the server
     def asgi(self):
-        from fastapi import FastAPI, Request
-        from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+        from fastapi import FastAPI, Request, WebSocket
+        from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
         api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-        headers = {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; "
+        headers = {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; worker-src 'self'; media-src 'self'; connect-src 'self' wss:; img-src 'self' data:; "
                    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
 
         def host_ok(host):
@@ -231,9 +294,10 @@ class Phone:
             host, origin = request.headers.get("host"), request.headers.get("origin")
             if not host_ok(host) or (origin and origin != f"https://{host}"):
                 return JSONResponse({"error": "refused"}, 403, headers=headers)
-            if request.method == "POST" and not (request.headers.get("content-type") or "").startswith("application/json"):
+            hears = request.url.path == "/hear"           # the one place that takes sound and not JSON; a page elsewhere cannot send that type unasked
+            if request.method == "POST" and not hears and not (request.headers.get("content-type") or "").startswith("application/json"):
                 return JSONResponse({"error": "refused"}, 415, headers=headers)
-            if int(request.headers.get("content-length") or 0) > 100_000:
+            if int(request.headers.get("content-length") or (0 if request.method == "GET" else HEAR_MOST + 1)) > (HEAR_MOST if hears else 100_000):
                 return JSONResponse({"error": "too long"}, 413, headers=headers)
             if request.url.path not in ("/", "/pair"):
                 phone = self.who(request.cookies.get(COOKIE))
@@ -248,8 +312,11 @@ class Phone:
                 r = JSONResponse({"error": "not found"}, 404)
             except (ValueError, PermissionError) as exc:
                 r = JSONResponse({"error": str(exc)}, 403 if isinstance(exc, PermissionError) else 400)
+            keep = r.headers.get("cache-control") if request.url.path.startswith("/faces/") else None
             for k, v in headers.items():
                 r.headers[k] = v
+            if keep:
+                r.headers["Cache-Control"] = keep
             return r
 
         @api.get("/")
@@ -296,6 +363,47 @@ class Phone:
             r.delete_cookie(COOKIE, path="/")
             return r
 
+        @api.get("/audio")
+        async def audio():
+            return await asyncio.to_thread(self.audio)
+
+        @api.post("/audio")
+        async def make(request: Request):
+            return self.make(await request.json())
+
+        @api.post("/audio/stop")
+        async def stop_job(request: Request):
+            self.app.sound.stop_job(str((await request.json()).get("id")))
+            return {"ok": True}
+
+        @api.post("/hear")
+        async def hear(request: Request):
+            data = await request.body()
+            return self.hear(data, (request.headers.get("content-type") or "").split(";")[0].strip().lower())
+
+        @api.get("/sound/{media_id}")
+        async def sound(media_id: str):
+            return FileResponse(self.recording(media_id))
+
+        @api.get("/{name}.js")
+        async def script(name: str):
+            return FileResponse(SCRIPTS[f"{name}.js"], media_type="text/javascript")
+
+        @api.get("/faces/{name}")
+        async def face(name: str):
+            from .faces import file
+            return FileResponse(file(name), headers={"Cache-Control": "private, max-age=604800"})
+
+        @api.websocket("/talk")
+        async def talk(socket: WebSocket):
+            """The conversation, from the phone. The guard above sees only http, so the same is asked here: who, from where."""
+            host, phone = socket.headers.get("host"), self.who(socket.cookies.get(COOKIE))
+            if not host_ok(host) or socket.headers.get("origin") != f"https://{host}" or not phone:
+                await socket.close(code=4401)
+                return
+            await socket.accept()
+            await self.app.live.serve(socket, awake=True, phone=phone["id"])
+
         @api.get("/events")
         async def events(request: Request):
             """What changes: the words of replies, and that something else changed (the page then asks)."""
@@ -311,6 +419,8 @@ class Phone:
                         out = {"t": e["type"], "chat_id": e["chat_id"], "text": e.get("text")}
                     elif kind == "chat" and e.get("type") in ("assistant_start", "assistant_end", "user_message", "approval", "agent_approval", "approval_done", "agent_approval_done", "tool_call"):
                         out = {"t": "chat", "chat_id": e["chat_id"], "what": e["type"], "label": ((e.get("call") or {}).get("description") or "")[:120]}
+                    elif kind in ("sound_job", "sound_changed"):
+                        out = {"t": "sound"}
                     elif kind in ("chats_changed", "job"):
                         out = {"t": "list"}
                     yield f"data: {json.dumps(out)}\n\n" if out else ": \n\n"

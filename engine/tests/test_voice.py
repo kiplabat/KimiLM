@@ -100,7 +100,7 @@ def engine(tmp_path_factory):
     env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
     env = {**env, "KIMILM_TOKEN": "t", "KIMILM_LLAMA_SERVER": str(llama), "KIMILM_SECRETS": "file",
            "KIMILM_VOICE_WORKER": str(HERE / "fake_voice_worker.py"), "KIMILM_SOUND_LIBRARY": "2.0.1", "KIMILM_DEV_API_PORT": str(free_port()),
-           "KIMILM_NO_APP_PREVIEW_ON_START": "1"}
+           "KIMILM_NO_APP_PREVIEW_ON_START": "1", "KIMILM_PHONE_ADDRESS": "127.0.0.1"}
     stand = data / "bin"                                      # 2.63.0: programs of the computer that spoken requests use
     stand.mkdir()
     for name, body in (("pactl", 'case "$*" in *list*) echo \'[{"name": "speakers", "description": "Speakers", "volume": {"l": {"value_percent": "40%"}}, "mute": false}]\';; '
@@ -225,6 +225,19 @@ def test_hey_kimi_answers_before_the_model_is_there_then_does_what_is_said(engin
     t.speak("goodbye")
     t.said("when you need me")
     t.read(lambda m: m.get("phase") == "asleep")
+    t.ws.close()
+
+
+def test_the_lips_come_with_the_sound_in_the_same_order(engine):
+    t = Talk(engine)
+    t.quiet()
+    t.speak("tell me a long story")
+    t.said("small fox")
+    n = next(m["n"] for m in t.log if m["type"] == "say" and "small fox" in m["text"])
+    t.read(lambda m: m["type"] == "said" and m["n"] == n)
+    mine = [m["type"] for m in t.log if m.get("n") == n and m["type"] in ("lips", "sound", "said")]
+    assert mine == ["lips", "sound", "said"] and next(m for m in t.log if m["type"] == "lips" and m["n"] == n)["rows"][1][1] == 10
+    t.ws.send(json.dumps({"type": "stop"}))
     t.ws.close()
 
 

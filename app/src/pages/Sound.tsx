@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { TalkSetup } from "../components/Talk";
 import { AudioLines, Cloud, Copy, Cpu, Download, ExternalLink, FileText, FolderOpen, Layers, Music, Play, Save, Plus, Podcast as PodcastIcon, Square, Star, Trash2, Upload, X } from "lucide-react";
 import { api, desktop, fileUrl, fmtBytes, fmtTime } from "../api";
+import { FilmButton } from "../components/Face";
 import { go, useApp, useEvent } from "../store";
 import { Badge, Button, ConfirmButton, Empty, Field, Modal, PageHeader, Progress, Spinner, Tabs } from "../components/ui";
 import { SplitPane } from "../components/Resizable";
@@ -390,7 +391,7 @@ function Library() {
     <div className="card stack-s">
       {items.map((i) => (
         <div key={i.id}>
-          <AudioClip item={i} onRemove={<ConfirmButton small kind="ghost" onConfirm={() => api.del(`/sound/library/${i.id}?file=1`).then(load)}><Trash2 size={13} /></ConfirmButton>} />
+          <AudioClip item={i} onRemove={<>{(i.params?.segments || ["speech", "script", "podcast"].includes(i.params?.mode)) && <FilmButton item={i} />}<ConfirmButton small kind="ghost" onConfirm={() => api.del(`/sound/library/${i.id}?file=1`).then(load)}><Trash2 size={13} /></ConfirmButton></>} />
           <div className="small muted ellipsis" title={i.prompt}>{fmtTime(i.created)}{i.chat_id ? <> · <a onClick={() => go("chat", i.chat_id)}>chat</a></> : null} · {i.prompt}</div>
         </div>
       ))}

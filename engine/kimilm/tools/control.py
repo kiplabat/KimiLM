@@ -33,6 +33,7 @@ SETTINGS = {
     "explore_when_idle": ("look for faster set-ups when the computer is idle", "bool", None),
     "energy_enabled": ("measure the energy of every piece of work", "bool", None),
     "sound_voice": ("Kimi's voice, by name", "voice", None),
+    "voice_face": ("show Kimi's face while talking", "bool", None),
     "voice_speed": ("how fast Kimi speaks, 1 is normal", "float", (0.6, 1.8)),
     "voice_follow_seconds": ("how long Kimi keeps listening after an answer, in seconds", "int", (3, 120)),
     "voice_interrupt": ("the user can interrupt Kimi by talking", "bool", None),

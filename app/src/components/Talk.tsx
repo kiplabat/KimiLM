@@ -2,10 +2,11 @@
 // both run at once, so that Kimi can be interrupted. The echo of its voice is taken out by the browser's own echo
 // cancellation; what is left of it is recognised by its words in the engine.
 import React, { createContext, useContext, useEffect, useRef, useState } from "react";
-import { AudioLines, Check, Download, MessageSquare, Mic, MicOff, Square, X } from "lucide-react";
+import { AudioLines, Check, Download, MessageSquare, Mic, MicOff, Smile, Square, X } from "lucide-react";
 import { api, fileUrl, TOKEN } from "../api";
 import { go, useApp, useEvent } from "../store";
 import { RecordButton } from "./Audio";
+import { clock, facePicture, FaceSetup, TalkFace } from "./Face";
 import { Badge, Button, Field, Progress, Toggle } from "./ui";
 
 type Phase = "off" | "starting" | "asleep" | "listening" | "hearing" | "thinking" | "speaking";
@@ -18,7 +19,7 @@ class Player {
   ctx = new AudioContext();
   gain = this.ctx.createGain();
   live = new Set<AudioBufferSourceNode>();
-  next = 0; asked = 0; said = 0; cut = 0; now = 0; quiet = 0;
+  face: any = null; shapes: any[] = []; next = 0; asked = 0; said = 0; cut = 0; now = 0; quiet = 0;
   constructor(private tell: (m: any) => void, private shows: (n: number) => void) { this.gain.connect(this.ctx.destination); }
   piece(data: ArrayBuffer) {
     const n = new DataView(data).getUint32(0), pcm = new Int16Array(data.slice(4));
@@ -35,11 +36,16 @@ class Player {
     (src as any).n = n;
     src.onended = () => { this.live.delete(src); const first: any = this.live.values().next().value; if (first) this.playing(first.n); else this.over(); };
     src.start(at);
+    const w = this.shapes.findIndex((x) => x.n === n);          // 2.66.0: the lips of this piece begin when it is heard
+    if (w >= 0) { const m = this.shapes.splice(w, 1)[0]; const t = clock() + at - this.ctx.currentTime + (this.ctx.outputLatency || this.ctx.baseLatency || 0); this.lined.push({ ...m, t }); this.show(this.lined.at(-1)); this.lined = this.lined.slice(-6); }
     if (!order.length) this.playing(n);
   }
+  lined: any[] = [];
+  show(m: any) { this.face?.lips(m.rows, m.t, m.seconds); if (m.text) this.face?.say(m.text, m.t); }
+  look(face: any) { this.face = face; if (face) for (const m of this.lined) if (m.t + m.seconds > clock()) this.show(m); }
   playing(n: number) { if (n !== this.now) { this.now = n; this.shows(n); this.tell({ type: "playing", n }); } }
   over() { if (!this.live.size && this.said >= this.asked && this.asked > this.quiet) { this.quiet = this.asked; this.tell({ type: "silent", n: this.asked }); } }
-  silence(n: number) { this.cut = Math.max(this.cut, n); this.quiet = Math.max(this.quiet, n); for (const s of this.live) { s.onended = null; try { s.stop(); } catch { /* not begun */ } } this.live.clear(); this.next = 0; this.volume(1); }
+  silence(n: number) { this.cut = Math.max(this.cut, n); this.quiet = Math.max(this.quiet, n); for (const s of this.live) { s.onended = null; try { s.stop(); } catch { /* not begun */ } } this.live.clear(); this.face?.hush(clock()); this.shapes = this.shapes.filter((x) => x.n > n); this.lined = []; this.next = 0; this.volume(1); }
   volume(v: number) { this.gain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.04); }
   tone(up: boolean) {
     const t = this.ctx.currentTime;
@@ -62,10 +68,11 @@ export function TalkProvider({ children }: { children: React.ReactNode }) {
   const [muted, setMuted] = useState(false);
   const [aside, setAside] = useState<any>(null);      // 2.63.0: heard, and not taken as said to Kimi
   const [status, setStatus] = useState<any>(null);
-  const conn = useRef<any>(null);
+  const conn = useRef<any>(null), face = useRef<any>(null);
+  const bindFace = (f: any) => { face.current = f; conn.current?.player?.look(f); };
   const want = useRef(false), tries = useRef(0), again = useRef<any>(null), wakeRef = useRef(wake), routeRef = useRef(route);
   wakeRef.current = wake; routeRef.current = route;
-  const load = () => api.get("/voice").then(setStatus).catch(() => {});
+  const load = () => api.get("/voice").then((r) => { setStatus(r); return r; }).catch(() => null);
 
   const end = () => {
     want.current = false;
@@ -92,7 +99,7 @@ export function TalkProvider({ children }: { children: React.ReactNode }) {
       const tell = (m: any) => { if (ws.readyState === 1) ws.send(JSON.stringify(m)); };
       c.tell = tell;
       const player = c.player = new Player(tell, (n) => { if (c.texts[n]) setSays(c.texts[n]); });
-      c.texts = {};
+      c.texts = {}; player.look(face.current);
       node.port.onmessage = (e) => { if (ws.readyState === 1 && !c.muted) ws.send(e.data); };
       c.stream.getAudioTracks()[0].onended = () => { if (conn.current === c) { toast("The microphone was taken away", "error"); end(); } };
       ws.onopen = () => { tries.current = 0; const r = routeRef.current; tell({ type: "page", page: r.page, id: r.id }); };
@@ -109,6 +116,7 @@ export function TalkProvider({ children }: { children: React.ReactNode }) {
           case "heard": setHeard(m.text); break;
           case "ignored": setHeard(""); setAside(m); break;
           case "say": player.asked = Math.max(player.asked, m.n); c.texts[m.n] = m.text; break;
+          case "lips": player.shapes.push({ ...m, text: c.texts[m.n] }); break;
           case "said": player.said = Math.max(player.said, m.n); player.over(); break;
           case "silence": player.silence(m.n); break;
           case "duck": player.volume(0.22); break;
@@ -148,16 +156,18 @@ export function TalkProvider({ children }: { children: React.ReactNode }) {
       if (e.action === "pause") all.filter((m) => !m.paused).forEach((m) => { m.dataset.kimiPaused = "1"; m.pause(); });
       if (e.action === "play") all.filter((m) => m.dataset.kimiPaused).forEach((m) => { delete m.dataset.kimiPaused; m.play().catch(() => {}); });
     }
+    if (e.kind === "voice_free" && wakeRef.current && !conn.current) start(false);       // the phone hung up (2.66.0)
     if (e.kind === "sound_changed" || e.kind === "settings_changed" || e.kind === "models_changed") load();
   });
-  const talk = () => {
-    if (!status?.ready) { sessionStorage.setItem("kimilm-sound-tab", "talk"); go("sound"); return; }
+  const talk = async () => {
+    if (!(status || await load())?.ready) {              // (pressed before the first answer came: it is waited for)
+     sessionStorage.setItem("kimilm-sound-tab", "talk"); go("sound"); return; }
     if (phase === "off") start(true); else if (phase === "asleep") conn.current?.tell?.({ type: "wake" });
   };
   const quit = () => { if (wake) conn.current?.tell?.({ type: "stop" }), conn.current?.tell?.({ type: "sleep" }); else end(); };
   const mute = () => { const c = conn.current; if (c) { c.muted = !c.muted; setMuted(c.muted); } };
   const stop = () => conn.current?.tell?.({ type: "stop" });
-  return <Ctx.Provider value={{ phase, aside, heard, says, chat, muted, status, wake, talk, quit, mute, stop, load }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ bindFace, face: status?.face || "w01", faceOn: !!boot?.settings?.voice_face, phase, aside, heard, says, chat, muted, status, wake, talk, quit, mute, stop, load }}>{children}</Ctx.Provider>;
 }
 
 export function TalkButton() {
@@ -170,17 +180,18 @@ export function TalkButton() {
 }
 
 export function TalkBar() {
-  const t = useTalk(), { route } = useApp();
+  const t = useTalk(), { route, refreshBoot } = useApp();
   if (["off", "asleep"].includes(t.phase)) return null;
   const line = t.phase === "speaking" ? t.says : t.heard || (t.aside ? "" : t.says);
-  return <div className="talk-bar" role="status" aria-live="polite">
+  return <>{t.faceOn && <TalkFace t={t} words={WORDS[t.phase as Phase]} />}<div className="talk-bar" role="status" aria-live="polite">
     <span className={`orb orb-big orb-${t.muted ? "off" : t.phase}`} />
     <div className="grow"><div className="small muted">{t.muted ? "Your microphone is muted" : WORDS[t.phase as Phase]}</div><div className="talk-line">{line || (t.aside ? <span className="muted">“{t.aside.text}” ({t.aside.why}; say “Kimi” first if it was)</span> : "Go ahead.")}</div></div>
     {t.chat && !(route.page === "chat" && route.id === t.chat) && <button className="icon-btn" title="Open this conversation" onClick={() => go("chat", t.chat)}><MessageSquare size={16} /></button>}
+    <button className="icon-btn" title={t.faceOn ? "Hide the face" : "Show Kimi's face"} aria-pressed={t.faceOn} onClick={() => api.put("/settings", { voice_face: !t.faceOn }).then(refreshBoot)}><Smile size={16} className={t.faceOn ? "accent" : ""} /></button>
     {["speaking", "thinking"].includes(t.phase) && <button className="icon-btn" title="Stop" onClick={t.stop}><Square size={15} /></button>}
     <button className={`icon-btn${t.muted ? " recording" : ""}`} title={t.muted ? "Unmute" : "Mute"} onClick={t.mute}>{t.muted ? <MicOff size={16} /> : <Mic size={16} />}</button>
     <button className="icon-btn" title="End the conversation" onClick={t.quit}><X size={16} /></button>
-  </div>;
+  </div></>;
 }
 
 const SAY = ["Turn it down a little.", "Brightness to forty percent on both screens.", "Connect my headphones.", "Let's play a game.", "Open Firefox.", "Find my thesis PDF.", "How busy is the computer, and what did I use this week?",
@@ -192,7 +203,7 @@ export function TalkHero() {
   const t = useTalk();
   if (!t) return null;
   const active = !["off", "asleep"].includes(t.phase);
-  return <div className="talk-home"><button className={`orb orb-hero orb-${t.phase}`} onClick={active ? t.quit : t.talk} aria-label={active ? "End the conversation" : "Talk with Kimi"}><AudioLines size={26} /></button>
+  return <div className="talk-home"><button className={`orb orb-hero orb-${t.phase}`} onClick={active ? t.quit : t.talk} aria-label={active ? "End the conversation" : "Talk with Kimi"}>{t.faceOn && t.status?.ready ? <img src={facePicture(t.face)} alt="" /> : <AudioLines size={26} />}</button>
     <div className="small muted">{active ? WORDS[t.phase as Phase] : t.status && !t.status.ready ? "Set up talking with Kimi" : t.wake ? "Say “Hey Kimi”, or press" : "Press and talk"}</div></div>;
 }
 
@@ -222,6 +233,7 @@ export function TalkSetup() {
         {s.ready && !s.has_model && <div className="note steer">Kimi can hear and speak. For answers it needs a language model: <a onClick={() => go("models")}>open Models</a>.</div>}</div>
     </div>
     <div className="chart-grid-2">
+      <FaceSetup t={t} />
       <div className="card stack-s"><h3>“Hey Kimi”</h3>
         <Toggle checked={v.voice_wake} disabled={!s.wake_ready} onChange={(x: boolean) => set({ voice_wake: x })} label="Wake up when I say “Hey Kimi”" />
         <p className="small muted">While this is on, the microphone stays open as long as KimiLM runs, also in the tray. Everything is heard on this computer; nothing is recorded or sent. It needs about 260 MB of memory.</p>

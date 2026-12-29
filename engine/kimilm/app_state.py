@@ -30,6 +30,7 @@ from .scheduler import Scheduler
 from .triggers import Triggers
 from .energy import Energy
 from .phone import Phone
+from .faces import Faces
 from .live import DEFAULTS as VOICE_SETTINGS, Live
 from .energy_report import Report
 from .secrets import Secrets
@@ -194,6 +195,7 @@ class App:
         self.music = Music(self)                                # 2.65.0: naming, taking apart and remixing songs
         from .exam import Exam
         self.exam = Exam(self)                                  # 2.64.0: what each model is good at, in a few minutes
+        self.faces = Faces(self)                                # 2.66.0: a face for each voice
         self.live = Live(self)                                  # 2.61.0: "Hey Kimi", talking with it
         self.energy = self.telemetry.energy = Energy(self)      # 2.60.0: joules, heat and environment of each piece of work
         self.energy_report = Report(self)

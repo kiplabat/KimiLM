@@ -327,7 +327,8 @@ async def make(app, *, sources=(), text="", minutes=5, style="conversation", hos
                                     out_dir=out_dir, name=title, length="longest", fade=0, chat_id=chat_id, job_id=job_id)
             for old in (record, tune):
                 sound.forget(old["id"], delete_file=True)
-            mixed["params"].update(voices=record["params"]["voices"])
+            mixed["params"].update(voices=record["params"]["voices"], segments=[
+                {**s, "start": round(s["start"] + 6.0, 2), "end": round(s["end"] + 6.0, 2)} for s in record["params"].get("segments") or []])
             record = mixed
         except SoundError as exc:                      # the episode is still there without music
             app.log(f"podcast: no opening music: {exc}")
@@ -337,7 +338,6 @@ async def make(app, *, sources=(), text="", minutes=5, style="conversation", hos
     params = {**record["params"], "mode": "podcast", "title": title, "summary": summary, "script": str(script),
               "sources": names, "words": sum(len(ln["text"].split()) for ln in lines), "parts": len(segments),
               "took": round(time.monotonic() - started, 1)}
-    params.pop("segments", None)
     app.db.update("media", record["id"], {"params": params, "prompt": f"{title}: {summary}"[:4000]})
     return {**record, "params": params, "prompt": f"{title}: {summary}",
             "lines": [{"speaker": names_map[ln["speaker"]], "text": ln["text"]} for ln in lines]}

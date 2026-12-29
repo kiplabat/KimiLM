@@ -31,6 +31,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import lips
 from .sound_worker import espeak, load_tts, one, pronounce, read_audio, resample, threads
 
 RATE, WINDOW = 16000, 512
@@ -436,18 +437,11 @@ def ear(pipe, conf):
 
 
 # ----------------------------------------------------------------------------------------------------------- the mouth
-class Mouth:
-    def __init__(self, pipe, conf):
-        import numpy as np
-        import sherpa_onnx as so
-        self.np, self.so, self.pipe, self.conf = np, so, pipe, conf
-        self.family = conf["family"]
-        self.tts = load_tts({"family": self.family, "dir": conf["dir"]})
-        self.sid, self.speed, self.stop_before = int(conf.get("sid") or 0), float(conf.get("speed") or 1.0), 0
-        self.ref = read_audio(conf["ref_audio"], 24000)[: 24000 * 10].tolist() if conf.get("ref_audio") else None
+class Sounds:
+    """English text as Kokoro's sounds, from its dictionary (2.66.0: also for the lips of a film, without a voice)."""
+    def __init__(self, folder):
         self.lex, self.tokens = {}, set()
-        if self.family == "kokoro" and conf.get("english", True) and not espeak():
-            self.dictionary(conf["dir"])
+        self.dictionary(folder)
 
     def dictionary(self, folder):
         files = sorted(Path(folder).glob("lexicon-us-en*.txt")) or sorted(Path(folder).glob("lexicon*en*.txt"))
@@ -474,6 +468,20 @@ class Mouth:
                 out.append(ph.replace(" ", ""))
         return re.sub(r"\s+", " ", "".join(out)).strip()
 
+
+class Mouth(Sounds):
+    def __init__(self, pipe, conf):
+        import numpy as np
+        import sherpa_onnx as so
+        self.np, self.so, self.pipe, self.conf = np, so, pipe, conf
+        self.family = conf["family"]
+        self.tts = load_tts({"family": self.family, "dir": conf["dir"]})
+        self.sid, self.speed, self.stop_before = int(conf.get("sid") or 0), float(conf.get("speed") or 1.0), 0
+        self.ref = read_audio(conf["ref_audio"], 24000)[: 24000 * 10].tolist() if conf.get("ref_audio") else None
+        self.lex, self.tokens = {}, set()
+        if self.family == "kokoro" and conf.get("english", True) and not espeak():
+            self.dictionary(conf["dir"])
+
     def say(self, item):
         n, text = int(item["n"]), str(item["text"])
         rate_out, length = 24000, 0
@@ -484,6 +492,13 @@ class Mouth:
             if n < self.stop_before:
                 return 0
             pcm = resample(self.np.asarray(samples, dtype="float32"), self.tts.sample_rate, rate_out)
+            # 2.66.0: what the mouth of Kimi's face does during this sound, sent before it. A voice that gives a
+            # sentence in one piece is timed by its sounds, one that streams by the sound alone
+            rows = lips.shapes(pcm, ph or lips.spelled(text)) if self.family == "kokoro" and not length else lips.guess(pcm)
+            if item.get("keep"):
+                shaped.extend([[round(t + length / rate_out, 3), *r] for t, *r in rows])
+            elif rows:
+                self.pipe.say("lips", n=n, rows=rows, seconds=round(len(pcm) / rate_out, 3))
             length += len(pcm)
             data = (self.np.clip(pcm, -1, 1) * 32767).astype("<i2").tobytes()
             if item.get("keep"):
@@ -491,7 +506,7 @@ class Mouth:
             else:
                 self.pipe.send(b"A", struct.pack(">I", n) + data)
             return 1
-        kept = []
+        kept, ph, shaped = [], "", []
         c = self.so.GenerationConfig()
         c.speed = float(item.get("speed") or self.speed)
         if self.family == "pocket":
@@ -509,6 +524,7 @@ class Mouth:
         if item.get("keep") and kept:
             tmp = Path(item["keep"] + ".part")
             tmp.write_bytes(b"".join(kept))
+            Path(item["keep"]).with_suffix(".lips").write_text(json.dumps(shaped))
             tmp.replace(item["keep"])
         self.pipe.say("said", n=n, seconds=round(length / rate_out, 3), took=round(time.monotonic() - began, 3), kept=bool(item.get("keep")))
 
