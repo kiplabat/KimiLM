@@ -95,7 +95,7 @@ async def split_song(ctx, song="", play=""):
         show(ctx, f, f"{Path(path).stem}: {what}", out["seconds"])
     want = 0 if re.search(r"sing|voc|voice", str(play)) else 1 if re.search(r"tune|music|instr|melod", str(play)) else None
     if want is not None:
-        ctx.app.bus.publish("play_audio", path=out["files"][want])
+        ctx.app.live.play(out["files"][want])
     await asyncio.to_thread(m.tidy)
     return f"Done: the singing and the tune of {Path(path).stem} are two files now." + ("" if want is None else f" Here is {'the singing' if want == 0 else 'the tune'}.")
 
@@ -142,7 +142,7 @@ async def remix_song(ctx, song="", style="", tempo=None, pitch=None, singing=Non
                        "name": f"{title}-{clean(name).replace(' ', '-') or 'remix'}-{time.strftime('%H%M%S')}", **want}, ctx.progress)
     m.remixed = {"path": path, "want": want, "at": time.time()}
     show(ctx, out["path"], f"{title}: {name or 'remix'}", out["seconds"])
-    ctx.app.bus.publish("play_audio", path=out["path"])
+    ctx.app.live.play(out["path"])
     await asyncio.to_thread(m.tidy)
     return f"Here is {title}, {name or 'remixed'}" + (f", at {out['bpm']} beats a minute" if out.get("bpm") else "") + "."
 

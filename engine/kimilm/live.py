@@ -43,7 +43,9 @@ DEFAULTS = {"voice_wake": False, "voice_follow_seconds": 12, "voice_interrupt": 
             # 2.63.0: look at the whole computer (read); a spoken yes is enough for a device that moves; answer only what is said to Kimi;
             # keep how a request was done; where the user last asked the weather for
             "voice_reads_computer": True, "voice_confirm_physical": False, "voice_strict": True, "voice_remember_moves": True, "voice_place": "",
-            "voice_only_known": False}                    # 2.65.0: answer only the voices Kimi was asked to remember
+            "voice_only_known": False,
+            "voice_face": False, "voice_faces": {}}           # 2.66.0: talk face to face; a face chosen for a voice, by its id
+                               # 2.65.0: answer only the voices Kimi was asked to remember
 PHRASES = {
     "yes": ["Yes?", "I'm listening.", "Hi, go ahead."],
     "yes_loading": ["Yes? Go ahead, I'm getting the model ready while you talk."],
@@ -350,7 +352,7 @@ class Live:
         rows = {c["key"]: c for c in self.app.sound.catalog()}
         s = self.session
         return {"library": bool(self.app.sound.library()), "ready": bool(ear and voice), "wake_ready": bool(ear), "ear": (ear or {}).get("id"),
-                "voice": voice and {"id": voice["id"], "name": voice["name"]},
+                "voice": voice and {"id": voice["id"], "name": voice["name"]}, "face": self.app.faces.of(voice),
                 "missing": [{k: rows[n][k] for k in ("key", "name", "mb", "download")} for n in need if n in rows],
                 "settings": {k: self.set(k) for k in DEFAULTS}, "phase": s.phase if s else "off", "chat_id": s.chat_id if s else None,
                 "has_model": bool(self.model()), "room_ready": bool(self.room_model()), "moves": len(self.db.setting("voice_moves", {}) or {}),
@@ -446,7 +448,7 @@ class Live:
         return self.app.paths.data / "voice-cache" / f"{key}.pcm"
 
     def unrecorded(self):
-        return [t for ts in PHRASES.values() for t in ts if not self.cache(t).exists()]
+        return [t for ts in PHRASES.values() for t in ts if not (self.cache(t).exists() and self.cache(t).with_suffix(".lips").exists())]
 
     def record_phrases(self):
         """Has the mouth record what is missing, one phrase at a time and only while it has nothing to say."""
@@ -463,6 +465,7 @@ class Live:
         files = sorted(folder.glob("*.pcm"), key=lambda p: p.stat().st_mtime, reverse=True)
         for old in files[200:]:
             old.unlink(missing_ok=True)
+            old.with_suffix(".lips").unlink(missing_ok=True)
 
     def phrase(self, kind):
         options = PHRASES[kind]
@@ -535,10 +538,16 @@ class Live:
             await e.stop()
 
     # ---------------------------------------------------------------- the window's connection
-    async def serve(self, socket, awake=False):
+    async def serve(self, socket, awake=False, phone=None):
+        """`phone`: the id of the paired phone this conversation is held on (2.66.0), None for the window."""
+        if self.session and self.session.phone and not phone and not awake:
+            await socket.send_text(json.dumps({"type": "closed", "text": "Kimi is talking on the phone now"}))
+            await socket.close()                          # a window that only waits for "Hey Kimi" does not end a call
+            return
         if self.session:
             await self.session.close("another window is listening now")
         s = self.session = Session(self, socket)
+        s.phone = phone
         try:
             await s.run(awake)
         finally:
@@ -546,6 +555,16 @@ class Live:
             if self.session is s:
                 self.session = None
                 await self._drop_ear()
+                if phone:                                 # the window goes back to waiting for "Hey Kimi"
+                    self.app.bus.publish("voice_free")
+
+    def play(self, path):
+        """Lets a sound be heard where the user is talking: on the phone, or in the window."""
+        s = self.session
+        if s and s.phone:
+            s.send(type="play", id=self.app.phone.lend(path))
+        else:
+            self.app.bus.publish("play_audio", path=path)
 
 
 class Session:
@@ -570,6 +589,7 @@ class Session:
         self.level, self.noisy_at, self.doubted_at, self.spoke_at = None, 0.0, 0.0, 0.0
         self.first = True                                 # nothing was said since Kimi woke up
         self.found = None
+        self.phone = None
         self.speaker, self.prints = "", []                # 2.65.0: who spoke last; the last voices heard: (print, when)
 
     # ---------------------------------------------------------------- the socket
@@ -794,6 +814,10 @@ class Session:
         if file and file.exists():
             data = file.read_bytes()
             self.pieces[n] = [struct.pack(">I", n) + data[i:i + 48000] for i in range(0, len(data), 48000)]
+            try:                                          # 2.66.0: the lips that go with it (one written before then has none)
+                self.pieces[n].insert(0, {"type": "lips", "n": n, "rows": json.loads(file.with_suffix(".lips").read_text()), "seconds": len(data) / 48000})
+            except (OSError, ValueError):
+                pass
             self.ended.add(n)
         else:
             mouth = self.live.need_mouth()
@@ -836,6 +860,9 @@ class Session:
             if n in self.pieces and n >= self.head:
                 self.pieces[n].append(sound)
                 self.pass_on()
+        elif m["event"] == "lips":
+            if m["n"] in self.pieces and m["n"] >= self.head:
+                self.pieces[m["n"]].append({"type": "lips", "n": m["n"], "rows": m["rows"], "seconds": m["seconds"]})
         elif m["event"] in ("said", "trouble") and m.get("n") in self.pieces:
             self.ended.add(m["n"])
             self.pass_on()
@@ -1319,7 +1346,7 @@ class Session:
         ap = self.app.approvals.get(e.get("approval_id")) or {}
         self.live.need_mouth()
         what = Speech.clean(str(e.get("description") or e.get("label") or "a change"))[:180].rstrip(".")
-        if ap.get("always_asks") and not (ap.get("physical") and self.live.set("voice_confirm_physical")):
+        if ap.get("always_asks") and (self.phone or not (ap.get("physical") and self.live.set("voice_confirm_physical"))):
             self.say("I need your approval.")
             self.say(f"{what}.")
             self.aside("confirm")

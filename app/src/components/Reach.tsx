@@ -26,7 +26,7 @@ export function PhoneCard() {
   const put = async (v: any) => { try { setCode(null); take(await api.put("/phone", v)); } catch (e: any) { toast(e.message, "error"); } };
   return <div className="card stack-s">
     <h3><Smartphone size={16} /> KimiLM on your phone</h3>
-    <p className="muted small">A page for phones on your home network: read and write chats, see what is running, stop it, and answer when Kimi asks. The work stays on this computer. A phone gets no files, settings or keys, and moving a real device is approved here only.</p>
+    <p className="muted small">A page for phones on your home network: talk with Kimi face to face, make music, recordings and podcasts and hear them, read and write chats, see what is running, stop it, and answer when Kimi asks. The work stays on this computer. A phone gets no files, settings or keys, and moving a real device is approved here only.</p>
     <Toggle checked={s.enabled} onChange={(v: boolean) => put({ enabled: v })} label="Let paired phones in" />
     {s.error && <div className="note bad">The page could not start: {s.error}</div>}
     {s.running && !code && <div><Button small kind="primary" onClick={() => api.post("/phone/code").then(setCode).catch((e) => toast(e.message, "error"))}>Pair a phone</Button></div>}

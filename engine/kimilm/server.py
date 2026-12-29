@@ -1016,6 +1016,41 @@ def create_app(data_dir=None, resources_dir=None, token=None):
     async def voice_status():
         return await asyncio.to_thread(A().live.status)
 
+    # ------------------------------------------------------------------ Kimi's face (2.66.0)
+    @api.get("/api/faces")
+    async def faces_status():
+        return A().faces.status()
+
+    @api.put("/api/faces")
+    async def faces_choose(request: Request):
+        """{"voice": id, "face": id or null for the usual one}"""
+        data = await body(request)
+        return A().faces.choose(data["voice"], data.get("face"))
+
+    @api.get("/api/faces/{name}")
+    async def faces_file(name: str):
+        from .faces import file
+        return FileResponse(file(name), headers={"Cache-Control": "max-age=86400"})
+
+    @api.post("/api/films")
+    async def film_begin(request: Request):
+        """{"media": id of a recording, "shape": square | wide | tall}: what the lips do; the window then sends the pictures"""
+        data = await body(request)
+        return await A().faces.begin(data["media"], data.get("shape") or "square")
+
+    @api.post("/api/films/{film_id}/frames")
+    async def film_frames(film_id: str, request: Request):
+        return await A().faces.frames(film_id, await request.body())
+
+    @api.post("/api/films/{film_id}/end")
+    async def film_end(film_id: str):
+        return await A().faces.end(film_id)
+
+    @api.delete("/api/films/{film_id}")
+    async def film_drop(film_id: str):
+        A().faces.drop(film_id)
+        return {"ok": True}
+
     @api.post("/api/voice/setup")
     async def voice_setup():
         return A().live.setup()

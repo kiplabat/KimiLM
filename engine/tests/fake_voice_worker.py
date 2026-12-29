@@ -48,7 +48,9 @@ while True:
             time.sleep(1)
         pcm = b"\0\0" * 2400
         if data.get("keep"):
+            open(data["keep"][:-4] + ".lips", "w").write("[[0, 10, 0.8]]")
             open(data["keep"], "wb").write(pcm)
         else:
+            say(event="lips", n=data["n"], rows=[[0, 1, 1.0], [0.05, 10, 0.8]], seconds=0.1)
             send(b"A", struct.pack(">I", data["n"]) + pcm)
         say(event="said", n=data["n"], seconds=0.1, took=0.1, kept=bool(data.get("keep")))

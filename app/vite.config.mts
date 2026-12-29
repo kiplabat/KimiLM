@@ -13,6 +13,7 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    fs: { allow: [".."] },                    // 2.66.0: the face is drawn by engine/kimilm/faces/face.js
     proxy: { "/api": { target: `http://127.0.0.1:${enginePort}`, changeOrigin: true, ws: true },
              "/appframe": { target: `http://127.0.0.1:${enginePort}`, changeOrigin: false } },   // 2.34.0: apps' frames
   },
