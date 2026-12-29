@@ -294,6 +294,10 @@ def test_what_is_said_goes_into_the_open_chat_and_a_spoken_turn_has_a_short_list
 def test_teaching_the_wake_phrase(engine, tmp_path):
     c = engine["client"]
     said = lambda text: (tmp_path / "a.txt").write_text(text) and c.post("/api/voice/learn", json={"audio": str(tmp_path / "a.txt")}).json()   # noqa: E731
+    mine = engine["data"] / "sound" / "uploads" / "take.webm"
+    mine.parent.mkdir(parents=True, exist_ok=True)
+    mine.write_text("Hey Kimi.")
+    assert c.post("/api/voice/learn", json={"audio": str(mine)}).json()["known"] and not mine.exists()      # not kept
     assert said("Hey Kimi.")["known"] and not said("Hey Kimi.")["added"]
     r = said("Hey, can me")
     assert r["added"] and r["spellings"] == ["hey can me"] and said("Hey can me!")["known"]

@@ -1022,7 +1022,12 @@ def create_app(data_dir=None, resources_dir=None, token=None):
     @api.post("/api/voice/learn")
     async def voice_learn(request: Request):
         """{"audio": a recording of the user saying "Hey Kimi"}: how it is heard, kept when it was not known yet."""
-        return await A().live.learn((await body(request))["audio"])
+        audio = Path((await body(request))["audio"])
+        try:
+            return await A().live.learn(audio)
+        finally:                                          # 2.62.0: a recording made for this is not kept
+            if audio.resolve().is_relative_to((A().paths.data / "sound" / "uploads").resolve()):
+                audio.unlink(missing_ok=True)
 
     @api.get("/api/sound")
     async def sound_overview():
