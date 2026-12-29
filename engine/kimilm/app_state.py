@@ -190,6 +190,8 @@ class App:
         self.phone = Phone(self)                                # 2.62.0: a page for paired phones on the home network
         from .diary import Diary
         self.diary = Diary(self)                                # 2.63.0: the calendar on this computer
+        from .exam import Exam
+        self.exam = Exam(self)                                  # 2.64.0: what each model is good at, in a few minutes
         self.live = Live(self)                                  # 2.61.0: "Hey Kimi", talking with it
         self.energy = self.telemetry.energy = Energy(self)      # 2.60.0: joules, heat and environment of each piece of work
         self.energy_report = Report(self)

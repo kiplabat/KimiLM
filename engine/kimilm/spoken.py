@@ -238,6 +238,19 @@ def understand(text, page="", game=False, before="", place="", programs=None):
     if re.fullmatch(r"(?:what (?:was|is) that (?:sound|noise)|what(?:'s| is) that (?:sound|noise)|(?:what|what else) (?:can|do) you hear(?: around me| in (?:the|this) room)?|do you hear (?:that|anything))", t):
         return Do("room_sounds", {}, direct=True)
 
+    # --- the models: what is there, load, unload, test, which is best
+    m = re.fullmatch(r"(?:what|which|list|show|tell me|show me|tell me about)(?: (?:the|my|all|all the|all my))? ?(?:language )?models? ?(?:do (?:i|you|we) have|are (?:available|installed|there|here|loaded)|can you (?:see|use)|you have|i have)?(?: here| installed| available| loaded| on (?:this|my) computer)*", t)
+    if m and t != "what model":
+        return Do("models", {"do": "list"}, direct=True)
+    m = re.fullmatch(r"unload (?:the |my )?(.+?)(?: models?)?|(?:free|clear)(?: up)? (?:the |some )?memory|unload(?: the)? models?", t)
+    if m:
+        return Do("models", {"do": "unload", "model": "" if not m[1] or m[1] in ("all", "all the", "every", "model", "models", "everything") else m[1]}, direct=True)
+    m = re.fullmatch(r"(?:test|examine|evaluate|check)(?: (?:all|the|my|all the|all my|your))* models?(?: .*)?|(?:test|examine) (?:what )?(?:the |my |your )?models (?:are good at|can do)", t)
+    if m:
+        return Do("models", {"do": "test"}, direct=True)
+    m = re.fullmatch(r"(?:which|what)(?:'s| is)?(?: the)? (?:model is (?:the )?best|best model|model is good|model should i use)(?: (?:for|at|to))? (.+)", t)
+    if m:
+        return Do("best_model", {"work": m[1]}, direct=True)
     # --- the model that answers
     if n <= 18 and re.search(MODEL, t) and (re.search(r"\b(?:use|switch|load|change|go back|want|know|need|put)\b", t)) and not re.search(r"\b(?:download|train|fine|compare|for (?:pictures|images|music)|write|control|device|train(?:ed)?)\b", t):
         m = re.search(r"\b(?:usual|default) (?:one|model)\b", t)
@@ -339,6 +352,11 @@ def tell(tool, args, result, ok=True):
             return r
         names = [re.split(r"[/\\]", re.sub(r"/? \([^)]*\)$", "", x))[-1] for x in rows]
         return (f"I found {names[0]}" if len(rows) == 1 else f"I found {len(rows)}. The best match is {names[0]}") + ". It's on the screen. Say open it, and I will."
+    if tool == "models" and args.get("do", "list") == "list" and " (" in r:
+        rows = r.splitlines()
+        on = [x.split(" (")[0] for x in rows if "; loaded" in x]
+        return f"You have {len(rows)} model{'s' if len(rows) > 1 else ''}: " + ", ".join(x.split(" (")[0] for x in rows[:5]) + (f", and {len(rows) - 5} more" if len(rows) > 5 else "") + "." + \
+            (f" Loaded now: {', '.join(on)}." if on else " None is loaded.") + " What each is good at is on the screen."
     if tool == "devices":
         names = re.findall(r"^- [^:]+(?::[^: ]+)*: (.+?) \(", r, re.M)
         return f"I can see {len(names)} devices: " + ", ".join(names[:6]) + (", and more on the screen." if len(names) > 6 else ".") if names else "Nothing is attached that I can see."
@@ -470,7 +488,7 @@ SAME = [(r"\b(?:e-?mail|message|reply|inbox)\b", "mail message send gmail outloo
         (r"\b(?:wallpaper|dark mode|light mode|theme|night light|font|mouse speed|touchpad|system setting)\b", "setting_set setting_get"),
         (r"\b(?:install|uninstall)\b", "install_program app_install app_remove"), (r"\b(?:write|draft|letter|document|note|essay|save)\b", "write_file"),
         (r"\b(?:read|summari[sz]e|what does|file|folder|document|pdf)\b", "find_files read_file list_files"), (r"\b(?:command|terminal|shell|script|calculate|compute|percent|how many|how much|average)\b", "run_python run_command"),
-        (r"\b(?:screenshot|on my screen|look at)\b", "screenshot look_at_image"), (r"\bskill\b", "load_skill"), (r"\b(?:game|build an app|make an app)\b", "build_app play_game"),
+        (r"\bmodels?\b", "models best_model use_model"), (r"\b(?:screenshot|on my screen|look at)\b", "screenshot look_at_image"), (r"\bskill\b", "load_skill"), (r"\b(?:game|build an app|make an app)\b", "build_app play_game"),
         (r"\b(?:settings?|(?:keep|stop) listening|listen(?:ing)? longer|your voice|speak|talk (?:faster|slower)|default model|game mode|notifications?)\b", "change_setting"), (r"\b(?:task|tasks|running|working on)\b", "running_work stop_work run_schedule")]
 STAPLES = ("web_search", "find_files", "start_agent", "devices")
 

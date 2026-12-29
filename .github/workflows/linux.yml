@@ -20,7 +20,7 @@ jobs:
       matrix:
         include:
           - part: units, online and apps
-            files: tests/test_units.py tests/test_online.py tests/test_apps.py tests/test_endpoints.py tests/test_triggers.py tests/test_scanned.py tests/test_energy.py tests/test_voice.py tests/test_spoken.py tests/test_phone.py
+            files: tests/test_units.py tests/test_online.py tests/test_apps.py tests/test_endpoints.py tests/test_triggers.py tests/test_scanned.py tests/test_energy.py tests/test_voice.py tests/test_spoken.py tests/test_loops.py tests/test_phone.py
           - part: engine
             files: tests/test_engine.py
     name: test (${{ matrix.part }})

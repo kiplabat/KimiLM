@@ -404,7 +404,7 @@ def test_loop_guard_stops_a_looping_agent(engine):
     assert wait_job(c, job["job_id"])["status"] == "done"
     msg = last_assistant(c, chat["id"])
     tools = [s for s in msg["meta"]["steps"] if s["type"] == "tool"]
-    assert tools[0]["ok"] and all(s.get("blocked") for s in tools[1:]) and len(tools) <= 8
+    assert tools[0]["ok"] and all(s.get("blocked") for s in tools[1:]) and len(tools) <= 14          # stopped, sent another way once (2.64.0), stopped
     assert "repeating" in msg["meta"]["guard"] or "nothing new" in msg["meta"]["guard"]
     assert any(s["type"] == "note" and "Stopped using tools" in s["text"] for s in msg["meta"]["steps"])
 

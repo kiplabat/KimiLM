@@ -1414,6 +1414,18 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         data = await body(request)
         return A().evals.start(model=data.get("model"), only=data.get("only") or data.get("skills"))
 
+    @api.get("/api/exam")
+    async def exam_view():
+        """2.64.0: the quick test of every model: what it is good and weak at, and the one running now."""
+        a = A()
+        return {"models": a.exam.view(), "current": a.exam.current, "untested": a.exam.untested()}
+
+    @api.post("/api/exam")
+    async def exam_start(request: Request):
+        """{"models": [ids]}; without it, every model that was never tested (or all of them, when all were)."""
+        data = await body(request) if request.headers.get("content-length") not in (None, "0") else {}
+        return A().exam.start((data or {}).get("models"))
+
     @api.get("/api/abilities")
     async def abilities_view():
         """2.32.0: what each model is good at (Check this setup, by skill) and the models a planner may choose."""

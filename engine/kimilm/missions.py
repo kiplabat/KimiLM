@@ -41,6 +41,7 @@ from .db import now
 from .forecast import pretty_seconds, pretty_tokens
 from .abilities import SKILL_IDS
 from . import sizing
+from .loops import News
 from .orchestrator import (GRANTABLE, MAKE_TEXT, SETTLED, Orchestra, _clip, clean_grant, make_prop,
                            same_objection)
 from .providers import is_cloud
@@ -405,6 +406,8 @@ class Mission(Orchestra):
         self.time_limit = float("inf")
 
     # ------------------------------------------------------------------ what was used, against the limits
+    news = None                               # loops.News, made when the first step is handed back
+
     def spent(self):
         stats = self.turn.stats
         tokens = sum(int((t.get("used") or {}).get("tokens") or 0) for t in self.tasks.values())
@@ -762,6 +765,9 @@ class Mission(Orchestra):
             parts.append(f"My latest message to you: {_clip(self.said, 900)}")
         parts.append("Your understanding so far: " + (self.understanding or "(none yet — write it now: what the "
                                                       "problem is, what is known, how you will go about it)"))
+        if self.news is not None and self.news.quiet >= 2:
+            parts.append(f"Attention: the last {self.news.quiet} steps brought nothing new (no new file, no new finding). Do not send another step of the same kind. "
+                         "Finish if the task is done; otherwise take a different way, or ask me.")
         if self.outline:
             parts.append("What you expected to come next: " + "; ".join(self.outline))
         if self.services:
@@ -853,6 +859,16 @@ class Mission(Orchestra):
         self.note_handoffs()
         if len(self.handoffs) > before:
             self.wave = self.handoffs[before:]       # what the last move's steps handed back (2.31.0)
+            if self.news is None:                    # 2.64.0: do the steps still bring anything? (loops.py)
+                self.news = News(self.handoffs[:before])
+            fresh = [self.news.add(h) for h in self.wave if h["status"] in ("done", "incomplete")]
+            if any(fresh):
+                self.news.quiet = 0
+            most = max(3, int(self.db.setting("quiet_steps", 5) or 5))
+            if self.news.quiet >= most and not self.said and not self.finished:
+                self.news.quiet = 0
+                return self.stop_for("stuck", f"the last {most} steps were accepted but brought nothing new: no file and no finding that was not there before. Tell it what is still "
+                                              "missing, or finish the task")
         if self.finished:
             return False
         why = self.limit_reached()

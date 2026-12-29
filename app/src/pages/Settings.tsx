@@ -92,7 +92,7 @@ function EvaluationCard() {
     <div className="stack">
     <div className="card stack-s">
       <h3>Check this setup</h3>
-      <p className="muted small">Runs {data?.tasks?.length || 20} small tasks, each testing a kind of work agents do (planning, research, browsing a website, coding, data, file work, extraction, writing, reasoning, long documents), with the model you choose, and checks each answer in code. No internet (the website is a few saved pages), nothing personal, approvals off inside the test folder only. Test every model you have: the planner uses the results to give each step the model that does it best. On a slow laptop the whole set can take an hour or more; pick only some skills to be quicker.</p>
+      <p className="muted small">Runs {data?.tasks?.length || 20} small tasks, each testing a kind of work agents do (planning, research, browsing a website, coding, data, file work, extraction, writing, reasoning, long documents), with the model you choose, and checks each answer in code. No internet (the website is a few saved pages), nothing personal, approvals off inside the test folder only. Test every model you have: the planner uses the results to give each step the model that does it best. On a slow laptop the whole set can take an hour or more; pick only some skills to be quicker. The quick test asks each model thirteen short questions instead (a few minutes each); KimiLM also does it by itself while the computer is idle. Kimi, Auto, the planner and the agents choose models by all of these results.</p>
       <div className="row gap-m wrap">
         {data?.current
           ? <><span className="small"><b>{data.current.paused ? "Paused" : "Running"}:</b> task {data.current.done + 1} of {data.current.total} · {data.current.task}</span>
@@ -108,6 +108,8 @@ function EvaluationCard() {
                   {ab.candidates.filter((c: any) => c.kind === "cloud").map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</optgroup>}
               </select>
               <Button small onClick={run}>Run {count} task{count === 1 ? "" : "s"}</Button>
+              <Button small onClick={async () => { try { const r = await api.post("/exam", model ? { models: [model] } : {}); toast(`Testing ${r.models.length} model${r.models.length === 1 ? "" : "s"}; see Activity`, "ok"); } catch (e: any) { toast(e.message, "error"); } }}
+                title="Thirteen short questions with answers code can check: a few minutes per model. Without a model chosen: every model not tested yet (or all of them)">Quick test{model ? "" : " of every model"}</Button>
               {data?.runs?.length > 0 && <Button small kind="ghost" onClick={exportRuns}>Export all results (CSV)</Button>}
             </>}
       </div>

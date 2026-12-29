@@ -133,6 +133,12 @@ class Explorer:
                 return "fastest setup", m
         if not self.db.setting("explore_evaluate", True):
             return None, None
+        exam = getattr(self.app, "exam", None)              # 2.64.0: a few minutes; whole tasks come after it
+        if exam:
+            left = set(exam.untested())
+            for m in models:
+                if m["id"] in left:
+                    return "quick test", m
         last = self.db.setting("explore_last_evaluation")
         try:
             if last and age(last) < timedelta(days=self._s("explore_evaluate_days", 7.0)):
@@ -196,7 +202,9 @@ class Explorer:
         self.app.log(f"explore: {what} of {model_id} while idle")
         entry = {"at": now(), "model_id": model_id, "what": what}
         try:
-            if what == "evaluation":
+            if what == "quick test":
+                await self._examine(model_id, entry)
+            elif what == "evaluation":
                 await self._evaluate(model_id, entry)
             else:
                 await self._tune(model_id, entry)
@@ -223,6 +231,22 @@ class Explorer:
                 break
         result = self.app.models.tunes.get(model_id) or {}
         entry.update(result=result.get("state"), best=result.get("best"))
+
+    async def _examine(self, model_id, entry):
+        work = asyncio.ensure_future(self.app.exam.one(model_id))
+        try:
+            while not work.done():
+                await asyncio.wait({work}, timeout=5)
+                why = None if work.done() else self._interrupted()
+                if why:
+                    entry["stopped"] = why
+                    entry["result"] = "stopped"
+                    return
+            rows = work.result()
+            entry.update(result="done", passed=sum(r["passed"] for r in rows), of=len(rows))
+        finally:
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
 
     async def _evaluate(self, model_id, entry):
         self.db.set_setting("explore_last_evaluation", now())

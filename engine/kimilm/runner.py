@@ -43,6 +43,7 @@ from . import media, run_script as launcher, toolcheck, with_old_names
 from .cloud import USAGE, CloudError
 from .db import new_id, now
 from .llm import LLMContextFull, LLMError, LLMTimeout, LLMUnreachable, estimate_tokens
+from .loops import Circle, distinct
 from .mcp import tool_key
 from .orchestrator import KIT_WORDS, Orchestra, RunFit, looks_multistep, make_prop, team_tools
 from .procs import end_tree
@@ -141,6 +142,8 @@ class LoopGuard:
         self.caps.update({k: int(v) for k, v in (h.get("tool_limits") or {}).items()})
         minutes = float(lim.get("time_limit_minutes") or h.get("time_limit_minutes") or
                         db.setting("turn_time_limit_minutes", 30) or 30)
+        if getattr(turn, "spoken", False):                    # 2.64.0: somebody is waiting: a few minutes, then say how it stands
+            minutes, self.max_calls = min(minutes, float(db.setting("voice_time_limit_minutes", 5) or 5)), min(self.max_calls, 14)
         self.minutes = minutes
         self.deadline = time.monotonic() + minutes * 60
         self.counts = Counter()
@@ -158,6 +161,8 @@ class LoopGuard:
         # instead of a third time, and code that failed gets one fix (the same error twice stops it)
         self.fast = bool(getattr(turn, "fast", False))
         self.tripped = None       # (class, reason, tool, error, wanted) when the app stopped the agent
+        self.circle = Circle()    # 2.64.0: calls that succeed and come back in the same order (loops.py)
+        self.looping = False      # the stop is about going round, not about time or the number of calls
         self.refused = 0          # paths refused because they were outside the agent's folders
 
     def check(self, name, args):
@@ -196,6 +201,9 @@ class LoopGuard:
         self.total += 1
         self.counts[name] += 1
         self.done[sig] = result
+        going = self.circle.add(name, _norm_args(args), result)
+        if going and not self.stop_reason:
+            self.stop_reason, self.looping = f"it was going round in circles ({', then '.join(going)}, again and again)", True
         if name == "web_search":
             self.searches.append(_terms((args or {}).get("query", "")))
         if not ok:
@@ -209,6 +217,7 @@ class LoopGuard:
                                "another tool or another source; if there is none, say so in your answer.")
             elif self.errors[key] >= 3 and not self.stop_reason:
                 self.stop_reason = f"{name} failed three times with the same error ({first[:140]})"
+                self.looping = True
         digest = hashlib.sha1(result[:4000].encode("utf-8", "ignore")).hexdigest()
         useless = (not ok) or result.startswith(self.UNPRODUCTIVE) or digest in self.results
         self.results.add(digest)
@@ -234,6 +243,13 @@ class LoopGuard:
                             "wanted": wanted}
             self.stop_reason = found[1]
 
+    def fresh_start(self):
+        """After a way out was found (Turn.unstick): what was done stays known, the counting begins again."""
+        self.stop_reason, self.looping, self.tripped = None, False, None
+        self.streak = self.blocked = self.nudged_at = 0
+        self.errors.clear()
+        self.circle = Circle()
+
     def nudge(self):
         if self.streak >= 3 and self.streak != self.nudged_at:
             self.nudged_at = self.streak
@@ -248,9 +264,9 @@ class LoopGuard:
         if time.monotonic() > self.deadline:
             self.stop_reason = f"the time limit of {self.minutes:g} minutes was reached"
         elif self.streak >= 6:
-            self.stop_reason = "the last six tool calls produced nothing new"
+            self.stop_reason, self.looping = "the last six tool calls produced nothing new", True
         elif self.blocked >= 5:
-            self.stop_reason = "the agent kept repeating calls that were already made"
+            self.stop_reason, self.looping = "the agent kept repeating calls that were already made", True
         if self.fast and self.stop_reason and not self.tripped and not self.stop_reason.startswith("the time limit"):
             # going round in circles: a write-up by the model would only cost another turn (2.20.0)
             self.tripped = {"class": "approach", "reason": self.stop_reason, "tool": None, "error": "", "wanted": None}
@@ -466,9 +482,9 @@ class Turn:
         self._lease = None
         self.fast = bool(team)                    # an agent of a run fails fast (2.20.0): see flag_failure
         self.flagged = None                       # the register entry this agent wrote, once it could not finish
+        self.voice = (job.get("payload") or {}).get("voice")      # 2.61.0: spoken (live.py): {"heard": what of an interrupted answer}
         self.guard = LoopGuard(self)
         self.ctx_need = 0                         # context this turn found it needs (it ran out once): 2.26.0
-        self.voice = (job.get("payload") or {}).get("voice")      # 2.61.0: spoken (live.py): {"heard": what of an interrupted answer}
         self.kit = None                           # 2.63.0: every tool there is, for a spoken turn: the model sees `act` (spoken_tools)
         self.looked_at = set()                    # files read only because a spoken turn may look at the whole computer
         self._room = None                         # tokens of the model's shared context this turn booked (2.55.0)
@@ -1956,6 +1972,17 @@ class Turn:
         if not tools and "<tool_call>" in text:   # asked for a final answer but it still tried to call tools
             text = TEXT_TOOLCALL.sub("", text).strip()
             self.emit("text_replace", text=_lead + text)
+        if end.get("finish_reason") == "repeat":          # 2.64.0: it began to say the same thing again and again (loops.py)
+            self.stats["repeats"] = int(self.stats.get("repeats") or 0) + 1
+            if not is_cloud(self.model_id) and "<tool_call>" not in text:
+                text = end.get("content") or ""
+                self.emit("text_replace", text=_lead + text)
+            if len(text.strip()) < 80 and not calls and self.stats["repeats"] < 3:
+                self.status("It began to repeat itself; asking again…")
+                self.emit("text_replace", text=_lead)
+                return await self.stream_text(messages + [{"role": "user", "content": "(From the app) Your last try only repeated itself and was cut. Answer briefly, in other words."}],
+                                              tools, final=final, max_tokens=max_tokens, _no_think=True, _room=_room, _lead=_lead, _part=_part)
+            self.note("The model began to say the same thing again and again; its reply was cut there.")
         cut = end.get("finish_reason") == "length"
         room = int(_room or max_tokens or self.max_reply)
         if cut and not _room and any(isinstance(c.get("arguments"), dict) and "_unparsed" in c["arguments"]
@@ -2447,6 +2474,8 @@ class Turn:
                 self.flag_failure("app", **self.guard.tripped)
             if self.flagged:
                 return self.fast_end()
+            if reason and step < max_steps - 1 and await self.unstick(messages, reason):
+                reason = None
             if reason:
                 return await self.write_up(messages, reason)
             if use_json:
@@ -2538,11 +2567,51 @@ class Turn:
         notes = {k: v for k, v in self.ctx.notes.items() if k not in ("call_id", "log", "media")}
         return dataclasses.replace(self.ctx, notes=notes)
 
+    async def unstick(self, messages, reason):
+        """2.64.0: the way out of a circle, once per reply. The model is told what goes round and to leave that way; on a
+        computer with a better model for this kind of work (by its tests, else a stronger one that is quick enough) that
+        one goes on. False when there is no second chance: the reply then says what it has and what it needs."""
+        if not self.guard.looping or getattr(self, "unstuck", False) or self.fast or time.monotonic() > self.guard.deadline - 0.15 * self.guard.minutes * 60:
+            return False
+        self.unstuck = True
+        tried = list(dict.fromkeys(f"{s.get('label') or s['name']}" + ("" if s.get("ok") else " (did not work)") for s in self.steps if s.get("type") == "tool"))[-6:]
+        self.guard.fresh_start()
+        other, why = (None, "") if self.voice is not None or self.limits.get("tools") else self.other_model()
+        if other:
+            name = (self.app.models.get_any(other) or {}).get("name") or other
+            await self.drop_model()
+            self.model_id = other
+            await self.hold_model()
+            self.record_effective()
+            self.note(f"It was stuck ({reason}). {name} goes on from here{': ' + why if why else ''}.")
+        else:
+            self.note(f"It was stuck ({reason}), so the app sent it another way.")
+        messages.append({"role": "user", "content": (
+            f"(From the app) Stop: {reason}. Tried so far: {'; '.join(tried) or 'nothing that helped'}. Doing it again gives the same. First say to yourself in one line what must be true for my "
+            "request to be done and what is actually in the way. Then take a way you have not tried: another tool, another source, a smaller part first. If what is missing "
+            "is something only I can give, ask me for that one thing and stop.")})
+        return True
+
+    def other_model(self):
+        """A model on this computer that has a better chance: it did this kind of work better in its tests, or it is
+        clearly stronger and writes fast enough to be waited for."""
+        if not self.model_id or is_cloud(self.model_id) or not self.db.setting("escalate_models", True) or self.chat.get("origin") == "eval" or self.vision:
+            return None, ""
+        from .abilities import suited
+        mid, why = suited(self.app, self.last_user_text(), self.model_id)
+        if mid and not is_cloud(mid):
+            return mid, why
+        rows = {c["id"]: c for c in self.app.router.local()}
+        mine = (rows.get(self.model_id) or {}).get("strength", 0)
+        better = [c for c in rows.values() if c["strength"] >= mine + 0.4 and self.app.forecaster.speeds(c["id"])[1] >= 2 and c["id"] != self.model_id]
+        return (max(better, key=lambda c: c["strength"])["id"], "it is a stronger model") if better else (None, "")
+
     async def write_up(self, messages, reason):
         self.wrote_up = True                      # run_planner: this is the answer, it is not asked for again
         self.status("Writing up what was found…")
         self.note(f"Stopped using tools because {reason}.")
-        messages.append({"role": "user", "content": f"Stop using tools now ({reason}). Using only what you have "
+        messages.append({"role": "user", "content": f"Stop using tools now ({reason}). In two or three short spoken sentences: what you found or did, what stopped you, and the one thing you need from me or suggest instead."
+                         if self.kit is not None else f"Stop using tools now ({reason}). Using only what you have "
                                                      "already found, tell me: what you did, what you found (with "
                                                      "sources/files), and what is still missing or could not be done."})
         self.text = []
@@ -2597,6 +2666,7 @@ class Turn:
                 schema=schema, max_tokens=600))["json"]["steps"]
         except LLMError:
             plan = [{"title": "Do the task", "detail": ""}]
+        plan = distinct(plan, lambda s: f"{s['title']} {s.get('detail', '')}")        # 2.64.0: no step twice
         self.plan = [{"title": s["title"], "detail": s.get("detail", ""), "state": "todo"} for s in plan]
         self.emit("plan", steps=self.plan)
         total = int(self.limits.get("max_steps") or self.harness.get("max_steps") or 12)

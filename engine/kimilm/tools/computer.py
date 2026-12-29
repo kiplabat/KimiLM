@@ -596,6 +596,60 @@ async def use_model(ctx, model):
     return f"From now on I use {hit['name']}."
 
 
+async def models(ctx, do="list", model=""):
+    """What is here, what is loaded, how fast it is and what it is good at; load, unload, test."""
+    app = ctx.app
+    from .. import abilities
+    if do in ("load", "unload", "test") and model and clean(model) not in ("all", "all models", "everything", "every model", "them all"):
+        found = find_model(app, model)
+        if not found:
+            raise ToolError(f"There is no model like {model} here.")
+        hit = found[0]
+    else:
+        hit = None
+    if do == "unload":
+        busy = [s.model_id for s in app.runtime.servers.values() if s.users and (not hit or s.model_id == hit["id"])]
+        gone = await app.runtime.release(only=[hit["id"]] if hit else None)
+        names = [(app.models.get_any(g if isinstance(g, str) else g.get("model_id")) or {}).get("name") or str(g) for g in gone]
+        return (f"Unloaded {', '.join(names)}." if names else "Nothing to unload." if not busy else "") + (" It is in use right now, so it stays until that is done." if busy else "")
+    if do == "load":
+        if not hit:
+            raise ToolError("Which model?")
+
+        async def load():
+            async with app.runtime.lease(hit["id"]):
+                pass
+            app.bus.publish("notify", title=f"{hit['name']} is loaded", level="info", body="")
+        app.spawn(load())
+        return f"I'm loading {hit['name']}."
+    if do == "test":
+        got = app.exam.start([hit["id"]] if hit else None)
+        return f"I'm testing {len(got['models'])} model{'s' if len(got['models']) > 1 else ''} now. It takes some minutes each, and I'll tell you when it's done."
+    profs, view = abilities.profiles(app), app.exam.view()
+    rows = []
+    for c in abilities.candidates(app, ctx.chat, ctx.project):
+        reads, writes = app.forecaster.speeds(c["id"])
+        good = view.get(c["id"], {}).get("good") or [abilities.LABEL[k] for k, s in (profs.get(c["id"]) or {}).get("skills", {}).items() if s.get("score") == 1.0 and k in abilities.LABEL]
+        bits = ["online" if c["kind"] == "cloud" else f"{c['size_gb']} GB", "loaded" if c["loaded"] and c["kind"] != "cloud" else ""]
+        bits += [f"writes {writes:.0f} tokens a second" if c["kind"] != "cloud" and c["speed"] else "", f"good at {', '.join(good[:5])}" if good else "not tested yet"]
+        rows.append(f"{c['name']} ({'; '.join(b for b in bits if b)})")
+    return "\n".join(rows) or "No model is installed yet."
+
+
+async def best_model(ctx, work):
+    from .. import abilities
+    kind = abilities.kind_of(work) or next((k for k, l, _ in abilities.SKILLS if clean(work) in (k, l)), None)
+    if not kind:
+        raise ToolError("For what kind of work? Coding, writing, data, research, reasoning, planning …")
+    profs = abilities.profiles(ctx.app)
+    rows = sorted(((s["score"], s["ran"], c) for c in abilities.candidates(ctx.app, ctx.chat, ctx.project) for s in [(profs.get(c["id"]) or {}).get("skills", {}).get(kind)] if s and s["ran"]),
+                  key=lambda r: (-r[0], -r[1], -r[2]["speed"]))
+    if not rows:
+        return f"None of your models was tested for {abilities.LABEL[kind]} yet. Say, test my models."
+    top = rows[0]
+    return f"For {abilities.LABEL[kind]}, {top[2]['name']}: it passed {round(top[0] * top[1])} of {top[1]} tests." + (f" Next is {rows[1][2]['name']}, with {round(rows[1][0] * rows[1][1])} of {rows[1][1]}." if len(rows) > 1 else "")
+
+
 async def which_model(ctx):
     live = ctx.app.live
     row = ctx.app.models.get_any(live.model(ctx.app.db.get("chats", ctx.chat["id"]))) or {}
@@ -621,6 +675,10 @@ async def start_agent(ctx, task, harness="", model=""):
         raise ToolError("Harnesses: " + ", ".join(h["name"] for h in rows))
     h = next((x for x in rows if names and names[0] in (x["name"], x["id"])), None)
     found = find_model(ctx.app, model) if model else []
+    if not found:                                        # 2.64.0: the model that does this kind of work best here
+        from ..abilities import suited
+        mid, _ = suited(ctx.app, task, ctx.app.models.default_model())
+        found = [{"id": mid}] if mid else []
     chat = ctx.app.create_chat(project_id=ctx.project["id"] if ctx.project else None, harness=h["id"] if h else ctx.app.harnesses.default_id(),
                                model=found[0]["id"] if found else None, title=" ".join(str(task).split())[:70])
     ctx.app.start_turn(chat["id"], str(task), notify=True)
@@ -728,6 +786,10 @@ TOOLS = [
          summary=lambda a: "Usage and performance"),
     Tool("use_model", "Choose and load the model that answers in this conversation, by name or size; 'default' for the usual one.", S({"model": T}, ["model"]),
          use_model, "control", label="Choose the model", summary=lambda a: f"Use {a.get('model')}"),
+    Tool("models", "The models on this computer: list (what is there, loaded, speed, what each is good at), load, unload (one, or all to free memory), or test them.",
+         S({"do": {"enum": ["list", "load", "unload", "test"]}, "model": T}), models, "control", label="Models", summary=lambda a: f"{a.get('do') or 'list'} {a.get('model') or ''}".strip()),
+    Tool("best_model", "Which model is best for a kind of work (coding, writing, data, research, reasoning, planning …), by its tests here.", S({"work": T}, ["work"]), best_model, "control",
+         label="Best model", summary=lambda a: f"Best model for {a.get('work')}"),
     Tool("which_model", "Which model answers in this conversation.", S({}), which_model, "control", label="Which model", summary=lambda a: "Which model"),
     Tool("room_sounds", "What sounds the microphone heard in the room in the last seconds.", S({}), room_sounds, "control", label="Listen to the room",
          summary=lambda a: "What was that sound?"),
