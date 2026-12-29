@@ -6,6 +6,7 @@ out), then the analysis on made-up calls whose answer is known, then a running e
 import http.server
 import json
 import math
+import os
 import random
 import threading
 import time
@@ -184,6 +185,7 @@ def test_with_nothing_to_measure_there_is_no_number(tmp_path, monkeypatch):
     assert c.e.now["watts"] == 6 and c.e.now["whole_watts"] == 55 and c.e.now["whole_scope"] == "plug"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux's power meters; their folder names cannot be made on Windows")
 def test_raplcounters_wrap(tmp_path):
     z = tmp_path / "intel-rapl:0"
     z.mkdir()
