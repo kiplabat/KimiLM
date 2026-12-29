@@ -52,6 +52,7 @@ from .db import new_id, now
 from .forecast import pretty_seconds, pretty_tokens
 from .llm import LLMError, estimate_tokens
 from .abilities import SKILL_IDS
+from .loops import distinct
 from .providers import is_cloud
 from .tools import Tool
 
@@ -950,6 +951,8 @@ class Orchestra:
                 r.pop("model_why", None)
         self.chain = self.chain_planned()
         stated = sum(len(t.get("depends_on") or []) for t in out["tasks"])
+        if not self.roster:                    # 2.64.0: a small planner writes the same step twice
+            out["tasks"] = distinct(out["tasks"], lambda t: t.get("goal") if isinstance(t, dict) else t)
         self.add(out["tasks"][:self.max_tasks])
         if not self.tasks:
             return False
@@ -2091,6 +2094,12 @@ class Orchestra:
                 continue
             if kind == "add":
                 if len(self.tasks) >= self.max_tasks * 2:
+                    continue
+                goal = str(a.get("goal") or text or "")          # 2.64.0: what failed this way, or is done, is not added again
+                same = next((x for x in self.tasks.values() if goal and (len(distinct([x["goal"], goal], str)) == 1 if x["status"] == "done" else
+                                                                        x["status"] == "failed" and recovery.same_goal(x["goal"], goal))), None)
+                if same and (same["status"] == "done" or recovery.refusal({"goal": goal, "harness": a.get("harness") or same.get("harness"), "model": a.get("model") or same.get("model")}, self.failures)):
+                    said.append(f"wanted {same['id']} once more, which {'is done' if same['status'] == 'done' else 'already failed that way'}: not added")
                     continue
                 before = set(self.tasks)
                 chain, self.chain = self.chain, False      # an added step needs only what it says it needs

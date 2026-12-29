@@ -152,6 +152,11 @@ class Router:
                       + (f" ({why_not})." if why_not else "."))
         else:
             reason = f"Auto: a routine task, so {name} does it."
+            if not needs_vision and not is_cloud(mid) and self.app.db.setting("auto_by_results", True):
+                from .abilities import suited                    # 2.64.0: what the models showed in their tests
+                better, why = suited(self.app, text, mid)
+                if better:
+                    return better, f"Auto: {why}.", role
         return mid, reason, role
 
     def roster(self, chat=None, project=None):

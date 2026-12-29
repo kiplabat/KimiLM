@@ -3,7 +3,7 @@
 //   python/  Python 3.12 with the engine's packages pre-installed: the embeddable build on Windows, a
 //            relocatable python-build-standalone build on Linux (2.22.0)
 //   llama/cpu/  the llama.cpp CPU build (GPU builds are downloaded from inside the app when wanted)
-// Usage: node scripts/prepare-resources.mjs [--platform win|linux] [--skip-python] [--skip-llama]
+// Usage: node scripts/prepare-resources.mjs [--platform win|linux|darwin] [--skip-python] [--skip-llama]
 // The Linux Python is installed with its own pip, so --platform linux must run on Linux of the same architecture.
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -69,15 +69,17 @@ async function engine() {
   console.log(`   engine copied to ${dest}`);
 }
 
-async function pythonLinux() {
-  step("Python for Linux (python-build-standalone)");
+// 2.62.0: also for macOS (--platform darwin, on a Mac of the same kind)
+async function pythonStandalone() {
+  step(`Python for ${platform} (python-build-standalone)`);
   const dest = path.join(out, "python");
-  if (process.platform !== "linux") throw new Error("The Linux Python must be prepared on Linux (its pip installs the engine's packages).");
+  if (process.platform !== platform) throw new Error(`The Python for ${platform} must be prepared there (its pip installs the engine's packages).`);
   const arch = { x64: "x86_64", arm64: "aarch64" }[process.arch];
   const ps = versions.python_standalone;
-  const sha = arch && ps.sha256[arch];
+  const target = arch && (platform === "darwin" ? `${arch}-apple-darwin` : `${arch}-unknown-linux-gnu`);
+  const sha = target && ps.sha256[platform === "darwin" ? target : arch];
   if (!sha) throw new Error(`No pinned Python for ${process.arch}`);
-  const name = `cpython-${ps.version}+${ps.tag}-${arch}-unknown-linux-gnu-install_only.tar.gz`;
+  const name = `cpython-${ps.version}+${ps.tag}-${target}-install_only.tar.gz`;
   const archive = await download(`https://github.com/${ps.repo}/releases/download/${ps.tag}/${encodeURIComponent(name)}`, path.join(cache, name));
   const got = crypto.createHash("sha256").update(fs.readFileSync(archive)).digest("hex");
   if (got !== sha) { fs.rmSync(archive, { force: true }); throw new Error(`${name}: checksum ${got} does not match the pinned ${sha}`); }
@@ -94,7 +96,7 @@ async function pythonLinux() {
 }
 
 async function python() {
-  if (platform === "linux") return pythonLinux();
+  if (platform === "linux" || platform === "darwin") return pythonStandalone();
   step("Embedded Python");
   const dest = path.join(out, "python");
   if (platform !== "win") { console.log("   skipped (only the Windows and Linux builds bundle Python; dev uses engine/.venv)"); return; }
@@ -130,8 +132,8 @@ async function llama() {
     if (!r.ok) throw new Error(`GitHub API ${r.status} for ${url}: ${body.message || ""}`);
     return body;
   };
-  // Windows and macOS builds are .zip; Linux builds are .tar.gz.
-  const ext = key.startsWith("linux") ? ".tar.gz" : ".zip";
+  // Windows builds are .zip; Linux and macOS builds are .tar.gz (2.62.0: checked on b12207).
+  const ext = key === "windows" ? ".zip" : ".tar.gz";
   const match = (rel) => (rel.assets || []).find((a) => pats.every((p) => a.name.includes(p)) && a.name.endsWith(ext) && !a.name.startsWith("cudart"));
   // The archive of the pinned release, once downloaded, is used again without asking GitHub: its API allows 60
   // questions an hour per internet address without a token (addresses are often shared), and a build that stops

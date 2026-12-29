@@ -104,6 +104,18 @@ CATALOG += [
      "url": f"{RELEASES}/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2", "licence": "Apache-2.0",
      "page": "https://k2-fsa.github.io/sherpa/onnx/kws/index.html", "voices": [],
      "about": "Listens for the wake phrase on this computer. Nothing it hears is kept or sent."},
+    {"key": "voice-prints", "role": "who", "family": "print", "name": "Voices of people", "mb": 28,
+     "url": f"{RELEASES}/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx", "licence": "Apache-2.0",
+     "page": "https://github.com/modelscope/3D-Speaker", "voices": [],
+     "about": "Tells who is talking, once Kimi was asked to remember a voice. Voices are kept on this computer only."},
+    {"key": "spleeter", "role": "parts", "family": "spleeter", "name": "Singing and tune", "mb": 47,
+     "url": f"{RELEASES}/source-separation-models/sherpa-onnx-spleeter-2stems-int8.tar.bz2", "licence": "MIT",
+     "page": "https://github.com/deezer/spleeter", "voices": [],
+     "about": "Takes a song apart into its singing and its tune, for karaoke and remixes: a song of four minutes in some fifteen seconds on two processor cores."},
+    {"key": "room-zipformer", "role": "room", "family": "tagging", "name": "Room sounds", "mb": 106,
+     "url": f"{RELEASES}/audio-tagging-models/sherpa-onnx-zipformer-small-audio-tagging-2024-04-15.tar.bz2", "licence": "Apache-2.0",
+     "page": "https://github.com/k2-fsa/icefall/pull/1421", "voices": [],
+     "about": "Tells speech from the sounds of a room (music, a television, a fan, a cough, a dog), so that Kimi answers people and not noise."},
 ]
 # Music on this computer: every model is four files from one repository (chosen from its listing when downloaded).
 ACE_REPO = "Serveurperso/ACE-Step-1.5-GGUF"
@@ -437,7 +449,7 @@ class Sound:
             return state
         state = self.downloads[key] = {"key": key, "name": entry["name"], "state": "starting", "done": 0,
                                        "total": entry["mb"] * 2**20, "error": None, "cancel": False}
-        self.app.jobs.follow("download", "Download: " + entry["name"] + " (" + {"tts": "voice", "clone": "voice", "stt": "transcription", "music": "music", "ear": "talking", "wake": "talking"}.get(entry.get("role"), "sound") + " model)",
+        self.app.jobs.follow("download", "Download: " + entry["name"] + " (" + {"tts": "voice", "clone": "voice", "stt": "transcription", "music": "music", "ear": "talking", "wake": "talking", "room": "talking", "who": "talking", "parts": "music"}.get(entry.get("role"), "sound") + " model)",
                              self._download(entry, state), lambda: state, stop=lambda: state.update(cancel=True),
                              payload={"what": "sound model", "key": key})
         return state
@@ -461,8 +473,12 @@ class Sound:
             state.update(state="unpacking")
             publish()
             target = folder / entry["key"]
-            await asyncio.to_thread(self._unpack, archive, target)
-            archive.unlink(missing_ok=True)
+            if archive.suffix == ".onnx":                       # 2.65.0: a model that is one file
+                target.mkdir(parents=True, exist_ok=True)
+                os.replace(archive, target / "model.onnx")
+            else:
+                await asyncio.to_thread(self._unpack, archive, target)
+                archive.unlink(missing_ok=True)
             if entry["role"] in ("stt", "ear") and not (folder / "silero_vad.onnx").exists():
                 await download(VAD_URL, folder / "silero_vad.onnx")      # finds where speech is in a recording
             size = sum(p.stat().st_size for p in target.rglob("*") if p.is_file())

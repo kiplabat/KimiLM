@@ -57,6 +57,7 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
   };
   useEffect(() => { setApp(null); setErrors([]); setAsks([]); load(); }, [appId]);
   useEvent((e) => {
+    if (e.kind === "app_keys" && e.id === appId && shown) frame.current?.contentWindow?.postMessage({ kimi: 1, event: "keys", data: e.keys }, "*");   // 2.63.0: "Kimi, go left"
     if ((e.kind === "apps_changed" || e.kind === "app_built") && e.app_id === appId) {
       const before = appRef.current?.current;
       load().then((a) => { if (a && a.current !== before) { setFrameKey((k) => k + 1); setErrors([]); if (e.kind === "app_built" && a.current) toast(`${a.name}: version ${a.current} is ready`, "ok"); } });

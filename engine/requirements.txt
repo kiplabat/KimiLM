@@ -10,6 +10,8 @@ PyYAML==6.0.3
 croniter==7.0.0
 psutil==7.2.2
 keyring==25.7.0
+cryptography==51.0.1       # 2.62.0: the phone page's certificate (authlib needs it too)
+segno==1.6.6               # 2.62.0: the picture a phone scans
 beautifulsoup4==4.15.0
 # used by run_python, the file tools and plugin pipelines
 pandas==3.1.1

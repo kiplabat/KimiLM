@@ -20,6 +20,8 @@ import time
 import httpx
 from jsonschema import ValidationError, validate
 
+from .loops import Babble
+
 
 class LLMError(RuntimeError):
     pass
@@ -259,6 +261,10 @@ class LLM:
             body = {**body, "return_progress": True}
         prompt_tokens, written = 0, 0
         began = time.monotonic()
+        # 2.64.0: a reply that only repeats itself is ended where it is noticed (loops.py): its text, its thinking and the
+        # arguments of its tool calls, each on its own
+        ears = {k: Babble(strict=k == "calls" or bool(body.get("response_format"))) for k in ("text", "thought", "calls")}
+        round_and_round = ""
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10), trust_env=False) as http:
                 request = http.build_request("POST", server.base_url + "/v1/chat/completions", json=body,
@@ -350,9 +356,13 @@ class LLM:
                             if delta.get("reasoning_content"):
                                 reasoning.append(delta["reasoning_content"])
                                 yield "reasoning", delta["reasoning_content"]
+                                if ears["thought"].add(delta["reasoning_content"]):
+                                    round_and_round = "thought"
                             if delta.get("content"):
                                 content.append(delta["content"])
                                 yield "token", delta["content"]
+                                if ears["text"].add(delta["content"]):
+                                    round_and_round = "text"
                             for tc in delta.get("tool_calls") or []:
                                 slot = calls.setdefault(tc.get("index", len(calls)),
                                                         {"id": tc.get("id"), "name": "", "arguments": ""})
@@ -363,11 +373,16 @@ class LLM:
                                     slot["name"] += fn["name"]
                                 if fn.get("arguments"):
                                     slot["arguments"] += fn["arguments"]
+                                    if ears["calls"].add(fn["arguments"]):
+                                        round_and_round = "calls"
                             if choice.get("finish_reason"):
                                 finish = choice["finish_reason"]
                             if room and prompt_tokens and (delta.get("content") or delta.get("reasoning_content")
                                                            or delta.get("tool_calls")):
                                 written += 1
+                        if round_and_round and not finish:
+                            finish = "repeat"
+                            break
                         if room and prompt_tokens and not finish and prompt_tokens + written >= room:
                             finish = "length"                 # its room is full: stop here (closing the call stops
                             break                             # the model server writing)
@@ -379,6 +394,11 @@ class LLM:
         except httpx.HTTPError as exc:
             raise LLMUnreachable(f"the model server is not reachable ({type(exc).__name__})") from exc
         tool_calls = []
+        if finish == "repeat":
+            if round_and_round == "calls":
+                calls = {}                                # half a call, and half of that the same line
+            elif round_and_round == "text":
+                content = [ears["text"].kept()]
         for i, slot in sorted(calls.items()):
             try:
                 args = json.loads(slot["arguments"] or "{}")
@@ -423,16 +443,17 @@ class LLM:
                 value = json.loads(text)
                 validate(value, schema)
             except (json.JSONDecodeError, ValidationError) as exc:
-                raise LLMError(f"model returned invalid JSON ({str(exc)[:160]})") from exc
+                raise LLMError("the model wrote the same thing again and again instead of finishing its answer" if out["finish_reason"] == "repeat"
+                               else f"model returned invalid JSON ({str(exc)[:160]})") from exc
             out["json"] = value
         return out
 
     async def json(self, messages, schema, *, max_tokens=512, retries=1, temperature=0.1, server=None, on_token=None):
         last = None
-        for _ in range(retries + 1):
+        for n in range(retries + 1):
             try:
                 return (await self.complete(messages, schema=schema, max_tokens=max_tokens,
-                                            temperature=temperature, server=server, on_token=on_token))["json"]
+                                            temperature=temperature + 0.35 * n, server=server, on_token=on_token))["json"]
             except LLMError as exc:
                 if is_recoverable(exc) or isinstance(exc, LLMContextFull):
                     raise                     # asking again does not help: the caller restarts or shrinks

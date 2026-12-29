@@ -31,14 +31,19 @@ from pathlib import Path
 
 from .providers import is_cloud
 from .sound import CATALOG, spell_english
-from .voice_worker import HALT, wake_match, words
+from .spoken import WRONG, Do, Moves, attention, called, is_stop, noise_name, understand_any
+from .voice_worker import wake_match, words
 
-EAR, WAKE = "moonshine-base-en", "wake-zipformer"
+EAR, WAKE, ROOM, WHO, PARTS = "moonshine-base-en", "wake-zipformer", "room-zipformer", "voice-prints", "spleeter"
 MOUTH_IDLE = 180
 CHAT_KEEPS = 30 * 60                 # a conversation goes on in the same chat for so long
 SPOKEN_MOST = 900                    # characters of one answer that are said; the rest is on the screen
 DEFAULTS = {"voice_wake": False, "voice_follow_seconds": 12, "voice_interrupt": True, "voice_speed": 1.0, "voice_waiting": True,
-            "voice_announce": True, "voice_model": "", "voice_language": "en", "voice_spellings": []}
+            "voice_announce": True, "voice_model": "", "voice_language": "en", "voice_spellings": [],
+            # 2.63.0: look at the whole computer (read); a spoken yes is enough for a device that moves; answer only what is said to Kimi;
+            # keep how a request was done; where the user last asked the weather for
+            "voice_reads_computer": True, "voice_confirm_physical": False, "voice_strict": True, "voice_remember_moves": True, "voice_place": "",
+            "voice_only_known": False}                    # 2.65.0: answer only the voices Kimi was asked to remember
 PHRASES = {
     "yes": ["Yes?", "I'm listening.", "Hi, go ahead."],
     "yes_loading": ["Yes? Go ahead, I'm getting the model ready while you talk."],
@@ -52,15 +57,19 @@ PHRASES = {
     "long": ["This will take a while. I'll tell you when it's done."],
     "stopped": ["Okay, I stopped."],
     "sleep": ["Okay. Say, hey Kimi, when you need me."],
-    "again": ["Sorry, I didn't catch that."],
+    "again": ["Sorry, I didn't catch that. Could you say it again?", "I heard you, but not the words. Once more?"],
+    "to_me": ["Were you talking to me?", "Was that for me?"],
+    "noisy": ["It's noisy around you, so I may mishear. Could you say that again, a bit closer?"],
+    "not_me": ["Okay. I'm here if you need me."],
+    "listening": ["I'm listening."],
     "no_model": ["I need a language model first. Open Models and download one."],
     "screen": ["The rest is on the screen."],
     "confirm": ["Please confirm this one on the screen."],
     "allowed": ["Okay, going ahead."], "refused": ["Okay, I won't."], "ask_again": ["Was that a yes, or a no?"],
     "problem": ["Something went wrong. The details are on the screen."],
 }
-MANNER = ("The user is talking with you: this message was spoken and written down by a program, so a name or a word may be written "
-          "wrongly, and your answer is read aloud. Answer in one to three short sentences of plain speech, the answer first. No "
+MANNER = ("What the user says was written down by a program: a name or a word may be written wrongly, so work out what was meant. "
+          "Your answer is read aloud. Answer in one to three short sentences of plain speech, the answer first. No "
           "lists, headings, tables, code, links, symbols or emoji. Put longer material in a file, or say that it is on the screen. "
           "When the user asks for work, use your tools and do it. If you may have misheard something and a wrong guess would matter, "
           "ask one short question.")
@@ -239,6 +248,8 @@ class Live:
         self.recording = False
         self.used = {}                                    # phrases said last, so that they vary
         self.mouth_quiet = time.monotonic()
+        self.moves = Moves(app.db)                        # 2.63.0: how spoken requests were done before
+        self.waiting_room = {}
         app.bus.taps.append(self.on_bus)
 
     def set(self, key):
@@ -269,6 +280,54 @@ class Live:
         except (SoundError, StopIteration):
             return None
 
+    def room_model(self):
+        return next((m["path"] for m in self.app.sound.models() if m["id"] == ROOM and m["ready"]), None)
+
+    # ---------------------------------------------------------------- whose voice (2.65.0)
+    def who_model(self):
+        return next((m["path"] for m in self.app.sound.models() if m["id"] == WHO and m["ready"]), None)
+
+    def people(self):
+        return self.db.setting("voice_people", {}) or {}
+
+    def who(self, v, least=0.52):
+        """(name, how alike) of the remembered voice this is, or ("", best). Measured with ten voices: the same one 0.76
+        to 0.86, another one 0.60 at most and mostly under 0.41."""
+        if not v:
+            return "", 0.0
+        rows = sorted(((sum(a * b for a, b in zip(v, p["v"])), name) for name, p in self.people().items()), reverse=True)
+        if not rows:
+            return "", 0.0
+        sure = rows[0][0] >= least and (len(rows) < 2 or rows[0][0] - rows[1][0] >= 0.06)
+        return (rows[0][1] if sure else ""), round(rows[0][0], 2)
+
+    async def record_room(self):
+        """A file with the last fifteen seconds from the microphone, or None when it is off. The caller deletes it."""
+        folder = self.app.paths.data / "tmp"
+        folder.mkdir(exist_ok=True)
+        path = folder / f"room-{time.monotonic_ns()}.wav"
+        got = await self.hear_room(save=str(path))
+        return str(path) if got.get("saved") and path.exists() else None
+
+    def instructions(self):
+        """The whole system prompt of a spoken turn: the voice harness's own text and how to speak. Nothing in it changes
+        from turn to turn, so a model reads it once and has it back from its snapshot ever after."""
+        return (self.app.harnesses.get("voice").get("system_prompt") or "").strip() + "\n\n" + MANNER
+
+    async def hear_room(self, save=None):
+        """What the microphone heard in the last ten seconds, as kinds of sound."""
+        if not self.ear or self.ear.task.done() or not self.session:
+            return {"known": False, "sounds": [], "all": []}
+        fut, key = asyncio.get_running_loop().create_future(), f"r{time.monotonic()}"
+        self.waiting_room[key] = fut
+        self.ear.tell(do="room", id=key, **({"save": save} if save else {}))
+        try:
+            return await asyncio.wait_for(fut, 6)
+        except asyncio.TimeoutError:
+            return {"known": False, "sounds": [], "all": []}
+        finally:
+            self.waiting_room.pop(key, None)
+
     def mouth_conf(self):
         v = self.voice()
         if not v:
@@ -294,7 +353,13 @@ class Live:
                 "voice": voice and {"id": voice["id"], "name": voice["name"]},
                 "missing": [{k: rows[n][k] for k in ("key", "name", "mb", "download")} for n in need if n in rows],
                 "settings": {k: self.set(k) for k in DEFAULTS}, "phase": s.phase if s else "off", "chat_id": s.chat_id if s else None,
-                "has_model": bool(self.model()), "phrases_ready": bool(voice) and not self.unrecorded()}
+                "has_model": bool(self.model()), "room_ready": bool(self.room_model()), "moves": len(self.db.setting("voice_moves", {}) or {}),
+                "model": (self.app.models.get_any(self.model()) or {}).get("name"),
+                "room": {k: rows[ROOM][k] for k in ("key", "name", "mb", "download")} if ROOM in rows else None,
+                "more": [{**{k: rows[n][k] for k in ("key", "name", "mb", "download", "about")}, "ready": bool(ready)} for n, ready in
+                         ((WHO, self.who_model()), (PARTS, self.app.music.model())) if n in rows],
+                "people": sorted(self.people()), "music": self.app.music.status(),
+                "phrases_ready": bool(voice) and not self.unrecorded()}
 
     def setup(self):
         for m in self.status()["missing"]:
@@ -302,10 +367,34 @@ class Live:
         return self.status()
 
     def model(self, chat=None):
-        mid = (chat or {}).get("model") or self.set("voice_model") or self.app.models.default_model()
-        if mid in (None, "", "auto"):
-            mid = self.app.router.pick("worker")[0]
-        return mid
+        """The model that answers: the one chosen for talking; an open chat's own; else the one that suits a conversation."""
+        mine = (chat or {}).get("model") if chat and chat.get("harness") != "voice" else None
+        mid = self.set("voice_model") or mine
+        if mid and mid != "auto" and self.app.models.get_any(mid):
+            return mid
+        mid = self.app.models.default_model()
+        return mid if mid and is_cloud(mid) else self.quick_model() or self.app.router.pick("worker")[0]
+
+    def quick_model(self):
+        """2.63.0: the most capable model here that still answers in about ten seconds: reading some 450 tokens and
+        writing 45 at the speeds measured on this computer, or, for one that never ran, at what its size suggests. When
+        none is so quick, the quickest that is not tiny (a model under a gigabyte misunderstands too much)."""
+        rows = [r for r in self.app.models.installed() if r.get("exists") and (r.get("size") or 0) > 0]
+        if not rows:
+            return None
+
+        def wait(r):
+            server = self.app.runtime.servers.get(r["id"])
+            reads = float(getattr(server, "read_tps", 0) or 0) or float((r.get("bench") or {}).get("prompt_per_second") or 0)
+            writes = float(getattr(server, "write_tps", 0) or 0) or float((r.get("bench") or {}).get("predicted_per_second") or 0)
+            gb = r["size"] / 1e9
+            moe = 0.35 if re.search(r"\bA\d+B\b", str(r["name"]), re.I) else 1.0      # it uses a part of itself for each word
+            return 450 / (reads or 60 / (gb * moe)) + 45 / (writes or 18 / (gb * moe))
+        most = float(self.db.setting("voice_wait_seconds", 10) or 10)
+        good = [r for r in rows if wait(r) <= most and r["size"] >= 1e9]
+        if good:
+            return max(good, key=lambda r: r["size"])["id"]
+        return min([r for r in rows if r["size"] >= 1e9] or rows, key=wait)["id"]
 
     # ---------------------------------------------------------------- the processes
     async def need_ear(self):
@@ -315,7 +404,7 @@ class Live:
         if not model:
             raise ValueError("Set up talking first: Audio → Talk")
         conf = {"model": model, "vad": str(self.app.sound.folder() / "silero_vad.onnx"), "wake": self.wake_model(),
-                "spellings": self.set("voice_spellings")}
+                "spellings": self.set("voice_spellings"), "room": self.room_model(), "who": self.who_model()}
         self.ear = Worker(self.app, "ear", conf, self.on_ear)
         return self.ear
 
@@ -386,6 +475,10 @@ class Live:
             return
         if msg["event"] == "learned":
             fut = self.waiting_learn.pop(msg.get("id"), None)
+            if fut and not fut.done():
+                fut.set_result(msg)
+        elif msg["event"] == "room":
+            fut = self.waiting_room.get(msg.get("id"))
             if fut and not fut.done():
                 fut.set_result(msg)
         elif self.session:
@@ -470,6 +563,14 @@ class Session:
         self.talked_at = 0.0
         self.spare = None                                 # a chat made ready at "Hey Kimi" that nothing was said in yet
         self.order = asyncio.Lock()
+        # 2.63.0
+        self.used = ""                                    # the tool used last: "a bit more" is about it
+        self.pending = None                               # a question of Kimi's own that the next words answer: (Do, argument)
+        self.doubt = None                                 # what was heard and may not have been for Kimi: (text, time)
+        self.level, self.noisy_at, self.doubted_at, self.spoke_at = None, 0.0, 0.0, 0.0
+        self.first = True                                 # nothing was said since Kimi woke up
+        self.found = None
+        self.speaker, self.prints = "", []                # 2.65.0: who spoke last; the last voices heard: (print, when)
 
     # ---------------------------------------------------------------- the socket
     def send(self, **data):
@@ -591,6 +692,7 @@ class Session:
 
     def wake(self, by_hand=False, how=""):
         self.stay = by_hand
+        self.first, self.pending, self.doubt = True, None, None
         self.talked_at = time.monotonic()
         self.live.need_mouth()
         self.to("listening" if by_hand else "hearing")
@@ -674,10 +776,9 @@ class Session:
             if self.phase == "speaking" and not self.live.set("voice_interrupt"):
                 self.send(type="unduck")
                 return
-            self.talked_at = time.monotonic()
             if m["text"]:
                 self.send(type="heard", text=m["text"], final=True)
-            self.spawn(self.handle(m["text"], woken=m.get("woken")))
+            self.spawn(self.handle(m["text"], woken=m.get("woken"), ear=m))
 
     # ---------------------------------------------------------------- the mouth
     def say(self, text, kind=None):
@@ -759,8 +860,9 @@ class Session:
             self.live.ear.tell(do="set", said="")
         for n in [x for x in self.texts if x < self.n - 20]:
             self.texts.pop(n, None)
+        self.spoke_at = time.monotonic()
         if self.phase == "speaking":
-            self.to("listening" if self.asking else "thinking" if self.turn and not self.turn["done"] else "listening")
+            self.to("listening" if self.asking or self.pending or self.doubt else "thinking" if self.turn and not self.turn["done"] else "listening")
 
     def cut(self, cancel=False):
         """Kimi stops talking, now."""
@@ -803,32 +905,210 @@ class Session:
         if chat and (self.page.get("page") == "chat" or fresh):
             return chat
         chat = self.app.create_chat(project_id=self.page.get("id") if self.page.get("page") == "project" else None, harness="voice",
-                                    model=self.live.set("voice_model") or None, origin="user", thinking=False)
+                                    model=self.live.model(None) or None, origin="user", thinking=False)
         if quiet:
             self.spare = chat["id"]
         else:
             self.app.bus.publish("chats_changed", project_id=chat.get("project_id"))
         return chat
 
-    async def handle(self, text, woken=False):
+    async def handle(self, text, woken=False, ear=None):
+        """What was heard → what happens. The cheap and certain things come first: stop, an answer to a question of
+        Kimi's, a request that needs no model; then, is it meant for Kimi at all?; and only then a model."""
         async with self.order:
+            ear = ear or {}
             rest = wake_match(text, self.live.set("voice_spellings"))      # "Hey Kimi" said while awake
             woken = woken or rest is not None
             text = (text if rest is None else rest).strip()
-            if not text:
-                if woken:
+            named, bare = called(text)
+            level = ear.get("level")
+            quieter = max(0.0, self.level - level) if level is not None and self.level is not None else 0.0
+            busy = bool(self.turn and not self.turn["done"] and not self.turn["cut"])
+            if ear.get("print"):
+                self.speaker = self.live.who(ear["print"])[0]
+                self.prints = [*self.prints, (ear["print"], time.monotonic())][-8:]
+                if self.live.set("voice_only_known") and self.live.people() and not self.speaker and ear.get("seconds", 0) >= 1.2 and not is_stop(text, True):
+                    self.send(type="ignored", text=text, why="a voice Kimi does not know")
+                    return self.settle()
+            if not text or (named and not words(bare)):
+                if woken or named:
                     self.aside("yes_loading" if self.loading() else "yes")
                 else:
-                    self.to("listening")
+                    self.settle()
                 return
+            stop = is_stop(text, woken or named)
+            if stop and not (self.asking and re.match(r"\W*(?:no\b|cancel|don't)", text, re.I)):
+                return self.halt(stop)
             if self.asking and self.answer(text):
                 return
+            was, self.doubt = self.doubt, None
+            if was and time.monotonic() - was[1] < 25 and len(words(text)) <= 5:      # "Were you talking to me?"
+                if YES.match(text) and not NO.search(text):
+                    text, woken = was[0], True
+                elif NO.search(text):
+                    self.aside("not_me")
+                    return
+            pend, self.pending = self.pending, None
+            if pend and len(words(text)) <= 8 and not YES.match(text):
+                it = self.sees(text)
+                if not it:
+                    if re.match(r"\W*(?:no\b|none|nothing|forget)", text, re.I):
+                        self.settle()
+                        return
+                    do, slot = pend
+                    said = re.sub(r"^\W*(?:(?:i want|i'd like|let's play|play|the|for|in|open|it's|my)\s+)+", "", bare.strip(), flags=re.I).rstrip(" .!?")
+                    do.args[slot] = [said] if slot == "places" else said
+                    self.level_is(level)
+                    return await self.do(do, text)
+            it = self.sees(text)
             if self.command(text):
+                self.level_is(level)
                 return
+            if it and (woken or named or quieter < 14):
+                self.level_is(level)
+                self.first = False
+                return await self.do(it, text)
+            if not (woken or named):
+                recent = time.monotonic() - max(self.spoke_at, self.talked_at if self.first else 0.0)
+                verdict = attention(text, quieter=quieter, sounds=ear.get("sounds") or (), asked=bool(self.last) and self.last[-1].rstrip().endswith("?") and recent < 20,
+                                    first=self.first, busy=busy, recent=recent, strict=bool(self.live.set("voice_strict")))
+                if verdict != "yes":
+                    return self.doubted(verdict, text, ear, busy)
+            self.level_is(level)
+            self.first = False
             if not self.live.model(self.chat()):
                 self.aside("no_model")
                 return
-            await self.post(text)
+            voice = {"speaker": self.speaker} if self.speaker and len(self.live.people()) > 1 else {}
+            if WRONG.search(text):
+                self.live.moves.forget()                  # the way it was done the last time was not the right one
+                voice["mood"] = "unhappy"
+            if self.noise(ear):
+                voice["noisy"] = True
+            await self.post(text, voice)
+
+    def remember(self, name):
+        """Keep the voice that speaks now under a name: the mean of its last sentences."""
+        if not self.prints:
+            return False
+        last = self.prints[-1][0]
+        mine = [v for v, _ in self.prints if sum(a * b for a, b in zip(v, last)) >= 0.5]
+        mean = [sum(x) / len(mine) for x in zip(*mine)]
+        size = sum(x * x for x in mean) ** 0.5 or 1.0
+        self.live.db.set_setting("voice_people", {**self.live.people(), name: {"v": [round(x / size, 4) for x in mean], "n": len(mine)}})
+        self.speaker = name
+        self.app.bus.publish("settings_changed")
+        return True
+
+    def sees(self, text):
+        """The request as something that can be done without a model, or None."""
+        page = self.page.get("page") or ""
+        it = understand_any(text, page=page, game=page == "apps" and bool(self.page.get("id")), before=self.used, place=self.live.set("voice_place"), programs=self.programs) \
+            or self.live.moves.get(text)
+        if it and it.args.get("target") == "$found":
+            if not self.found:
+                return None
+            it.args["target"] = self.found
+        return it
+
+    def programs(self, name, game):
+        """Is there an app (or a game) called so? Read once in five minutes."""
+        from .tools.computer import find_program, installed_programs
+        at, rows = getattr(self.live, "known_programs", (0, []))
+        if time.monotonic() - at > 300 or not at:
+            rows = [{"name": a["name"], "game": a["kind"] == "game"} for a in self.app.apps.list() if a["ready"]] + installed_programs()
+            self.live.known_programs = (time.monotonic(), rows)
+        return find_program(name, [r for r in rows if r["game"] or not game]) is not None
+
+    def level_is(self, level):
+        """How loud the user is: learned from what was certainly said to Kimi."""
+        self.talked_at = time.monotonic()
+        if level is not None:
+            self.level = level if self.level is None else 0.7 * self.level + 0.3 * level
+
+    @staticmethod
+    def noise(ear):
+        return ear.get("floor") is not None and ear["floor"] > -45 and ear["level"] - ear["floor"] < 9
+
+    def settle(self):
+        """Back to what Kimi was doing."""
+        busy = self.turn and not self.turn["done"] and not self.turn["cut"]
+        self.to("speaking" if self.head <= self.n and self.phase == "speaking" else "thinking" if busy else "listening")
+
+    def doubted(self, verdict, text, ear, busy):
+        """Heard, and perhaps not for Kimi: it does not become a message. The window shows it for a moment."""
+        now = time.monotonic()
+        sound = noise_name(ear.get("sounds"))
+        self.send(type="ignored", text=text, why=sound if sound and sound != "someone talking" else "not for Kimi")
+        if busy or verdict == "no":
+            return self.settle()
+        if verdict == "repeat":
+            noisy = self.noise(ear) and now - self.noisy_at > 120
+            if noisy:
+                self.noisy_at = now
+            self.first = False
+            return self.aside("noisy" if noisy else "again")
+        if now - self.doubted_at < 45:                    # asked a moment ago: once is polite, twice is a nuisance
+            return self.settle()
+        self.doubt, self.doubted_at = (text, now), now
+        self.aside("to_me")
+
+    def halt(self, how):
+        """"Stop", in any words: the voice, the reply, and what was waiting to be told to the agent."""
+        self.pending = self.doubt = None
+        t = self.turn
+        if how == "wait":
+            self.cut_voice()
+            self.to("listening")
+            return
+        chat = t["chat_id"] if t and not t["done"] else None
+        if chat:
+            for row in self.app.pending_messages(chat):
+                self.db.delete("messages", row["id"])
+                self.app.bus.publish("chat", chat_id=chat, type="message_deleted", message_id=row["id"])
+        stopped = self.cancel_reply()
+        if self.asking:
+            ap = self.app.approvals.get(self.asking[0])
+            if ap and not ap["future"].done():
+                ap["future"].set_result({"allow": False, "always": False})
+            self.asking = None
+        self.cut_voice()
+        if stopped:
+            self.aside("stopped")
+        else:
+            self.to("listening")
+
+    def cut_voice(self):
+        if self.head <= self.n or self.phase == "speaking":
+            self.cut()
+
+    async def do(self, it, text):
+        """Done at once, without a model. In the chat it is a message and an answer like any other; while the chat is at
+        work on something else, what is quick is done beside it."""
+        self.used = it.tool
+        if it.tool == "say":
+            nxt = it.args.get("then")
+            if nxt:
+                self.pending = (Do(nxt["tool"], dict(nxt["args"]), slot=nxt["slot"]), nxt["slot"])
+            self.say(it.args["text"])
+            return
+        if it.tool == "weather" and it.args.get("places"):
+            self.db.set_setting("voice_place", it.args["places"][0])
+        chat = self.chat()
+        if it.direct and chat and self.app.jobs.running_for_chat(chat["id"]):
+            from .runner import Turn
+            from .spoken import tell
+            from .tools import ToolDenied, ToolError, builtin_tools
+            turn = Turn(self.app, chat["id"], {"id": "", "kind": "chat", "payload": {"voice": {}}})
+            turn.emit = lambda *a, **k: None
+            tool = next(t for t in builtin_tools() if t.name == it.tool)
+            try:
+                said = tell(it.tool, it.args, await tool.func(turn.new_ctx(), **it.args))
+            except (ToolError, ToolDenied, ValueError, OSError) as exc:
+                said = tell(it.tool, it.args, str(exc), False)
+            self.say(said)
+            return
+        await self.post(text, {"do": {"tool": it.tool, "args": it.args, "answer": it.answer, "slot": it.slot}})
 
     def answer(self, text):
         """A yes or a no to an approval asked aloud."""
@@ -860,14 +1140,7 @@ class Session:
             self.turn = self.turn if self.turn and not self.turn["done"] else None
             asyncio.get_running_loop().call_later(3, lambda: self.to("asleep") if self.open and self.phase in ("listening", "speaking") else None)
             return True
-        if HALT.match(text) and len(t.split()) <= 4:
-            stopped = self.cancel_reply() if not re.match(r"(?:wait|hold on|hang on|one moment|just a)", t) else False
-            if stopped:
-                self.aside("stopped")
-            else:
-                self.to("listening")
-            return True
-        m = re.fullmatch(r"(?:open|show|show me|go to|take me to|switch to)\s+(.+)", t)
+        m = re.fullmatch(r"(?:open|show|show me|go to|take me to|switch to)(?: up)?\s+(.+?)(?: (?:page|section|tab))?", t)
         if m:
             from .tools.control import find_page, page_name
             page = find_page(m.group(1))
@@ -903,21 +1176,30 @@ class Session:
             return True
         return False
 
-    async def post(self, text):
+    async def post(self, text, voice=None):
+        voice = voice or {}
+        do = voice.get("do")
         before = self.turn
+        if before and not before["done"] and not before["cut"] and not before["tools"] and not do:
+            # said while the answer was still being thought about: "actually, in Mombasa". It starts again with both
+            before["cut"], before["heard"] = True, None
+            self.cancel_reply()
         if before and before["cut"] and not before["done"] and not before["tools"]:
             for _ in range(60):                           # the reply that was interrupted is ending
                 if not self.app.jobs.running_for_chat(before["chat_id"]):
                     break
                 await asyncio.sleep(0.05)
         chat = self.choose_chat()
+        mid = self.live.model(chat)
+        if chat.get("harness") == "voice" and mid and chat.get("model") != mid:
+            self.db.update("chats", chat["id"], {"model": mid})
         self.chat_id, self.chat_at = chat["id"], time.monotonic()
-        payload = {"voice": {"heard": before["heard"][-400:]} if before and before["cut"] and before["heard"] is not None else {}}
+        payload = {"voice": {**voice, **({"heard": before["heard"][-400:]} if before and before["cut"] and before["heard"] is not None else {})}}
         busy = self.app.jobs.running_for_chat(chat["id"])
         self.last = []
         if not busy:
             self.turn = {"chat_id": chat["id"], "at": time.monotonic(), "first": self.n + 1, "speech": Speech(), "said": [], "tools": 0,
-                         "worked": False, "done": False, "cut": False, "heard": None, "asides": set(), "aside_at": 0.0}
+                         "worked": bool(do and not do["answer"]), "do": do, "done": False, "cut": False, "heard": None, "asides": set(), "aside_at": 0.0}
         else:                                             # handed to the agent at work; its answer is still to come
             self.turn["cut"] = False
         self.to("thinking")
@@ -944,7 +1226,7 @@ class Session:
                 t["asides"].add(kind)
                 t["aside_at"] = time.monotonic()
                 self.aside(kind)
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(2.0 if t.get("do") and not t["do"]["answer"] else 0.25)
         while self.open and self.turn is t and not t["done"] and not t["cut"] and not t["said"]:
             if self.app.jobs.waiting_for(t["chat_id"]):   # for the user's yes or no: nothing to announce
                 t["aside_at"] = time.monotonic()
@@ -1008,6 +1290,15 @@ class Session:
                 return None
             for line in t["speech"].finish():
                 self.speak_answer(t, line)
+            content, do = str(e.get("content") or ""), t.get("do")
+            used = [x for x in (e.get("meta") or {}).get("steps", []) if x.get("type") == "tool" and x.get("ok")]
+            if used:
+                self.used = used[-1]["name"]
+                if self.used == "find_files":
+                    first = re.match(r"(.+?)/? \(\d", str(used[-1].get("result") or ""))
+                    self.found = first.group(1) if first else None
+            if do and do.get("slot") and content.rstrip().endswith("?"):
+                self.pending = (Do(do["tool"], dict(do["args"]), slot=do["slot"]), do["slot"])
             if not t["said"]:
                 if t.get("error"):
                     self.say(t["error"] if len(t["error"]) < 160 else self.live.phrase("problem"))
@@ -1028,7 +1319,7 @@ class Session:
         ap = self.app.approvals.get(e.get("approval_id")) or {}
         self.live.need_mouth()
         what = Speech.clean(str(e.get("description") or e.get("label") or "a change"))[:180].rstrip(".")
-        if ap.get("always_asks"):
+        if ap.get("always_asks") and not (ap.get("physical") and self.live.set("voice_confirm_physical")):
             self.say("I need your approval.")
             self.say(f"{what}.")
             self.aside("confirm")

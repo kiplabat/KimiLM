@@ -43,13 +43,14 @@ from . import media, run_script as launcher, toolcheck, with_old_names
 from .cloud import USAGE, CloudError
 from .db import new_id, now
 from .llm import LLMContextFull, LLMError, LLMTimeout, LLMUnreachable, estimate_tokens
+from .loops import Circle, distinct
 from .mcp import tool_key
 from .orchestrator import KIT_WORDS, Orchestra, RunFit, looks_multistep, make_prop, team_tools
 from .procs import end_tree
 from .providers import is_cloud
 from .recovery import public as public_entry, signature
 from .runtime import RuntimeError_
-from .tools import ALWAYS, GROUPS, ON_REQUEST, Tool, ToolContext, ToolDenied, ToolError, builtin_tools
+from .tools import ALWAYS, GROUPS, ON_REQUEST, Tool, ToolContext, ToolDenied, ToolError, builtin_tools, whole_computer
 
 TOOL_RESULT_LIMIT = 6000      # characters of a tool result a model is given (online models, and the default)
 ROLES = ("worker", "strategist", "vision")
@@ -141,6 +142,8 @@ class LoopGuard:
         self.caps.update({k: int(v) for k, v in (h.get("tool_limits") or {}).items()})
         minutes = float(lim.get("time_limit_minutes") or h.get("time_limit_minutes") or
                         db.setting("turn_time_limit_minutes", 30) or 30)
+        if getattr(turn, "spoken", False):                    # 2.64.0: somebody is waiting: a few minutes, then say how it stands
+            minutes, self.max_calls = min(minutes, float(db.setting("voice_time_limit_minutes", 5) or 5)), min(self.max_calls, 14)
         self.minutes = minutes
         self.deadline = time.monotonic() + minutes * 60
         self.counts = Counter()
@@ -158,6 +161,8 @@ class LoopGuard:
         # instead of a third time, and code that failed gets one fix (the same error twice stops it)
         self.fast = bool(getattr(turn, "fast", False))
         self.tripped = None       # (class, reason, tool, error, wanted) when the app stopped the agent
+        self.circle = Circle()    # 2.64.0: calls that succeed and come back in the same order (loops.py)
+        self.looping = False      # the stop is about going round, not about time or the number of calls
         self.refused = 0          # paths refused because they were outside the agent's folders
 
     def check(self, name, args):
@@ -196,6 +201,9 @@ class LoopGuard:
         self.total += 1
         self.counts[name] += 1
         self.done[sig] = result
+        going = self.circle.add(name, _norm_args(args), result)
+        if going and not self.stop_reason:
+            self.stop_reason, self.looping = f"it was going round in circles ({', then '.join(going)}, again and again)", True
         if name == "web_search":
             self.searches.append(_terms((args or {}).get("query", "")))
         if not ok:
@@ -209,6 +217,7 @@ class LoopGuard:
                                "another tool or another source; if there is none, say so in your answer.")
             elif self.errors[key] >= 3 and not self.stop_reason:
                 self.stop_reason = f"{name} failed three times with the same error ({first[:140]})"
+                self.looping = True
         digest = hashlib.sha1(result[:4000].encode("utf-8", "ignore")).hexdigest()
         useless = (not ok) or result.startswith(self.UNPRODUCTIVE) or digest in self.results
         self.results.add(digest)
@@ -234,6 +243,13 @@ class LoopGuard:
                             "wanted": wanted}
             self.stop_reason = found[1]
 
+    def fresh_start(self):
+        """After a way out was found (Turn.unstick): what was done stays known, the counting begins again."""
+        self.stop_reason, self.looping, self.tripped = None, False, None
+        self.streak = self.blocked = self.nudged_at = 0
+        self.errors.clear()
+        self.circle = Circle()
+
     def nudge(self):
         if self.streak >= 3 and self.streak != self.nudged_at:
             self.nudged_at = self.streak
@@ -248,9 +264,9 @@ class LoopGuard:
         if time.monotonic() > self.deadline:
             self.stop_reason = f"the time limit of {self.minutes:g} minutes was reached"
         elif self.streak >= 6:
-            self.stop_reason = "the last six tool calls produced nothing new"
+            self.stop_reason, self.looping = "the last six tool calls produced nothing new", True
         elif self.blocked >= 5:
-            self.stop_reason = "the agent kept repeating calls that were already made"
+            self.stop_reason, self.looping = "the agent kept repeating calls that were already made", True
         if self.fast and self.stop_reason and not self.tripped and not self.stop_reason.startswith("the time limit"):
             # going round in circles: a write-up by the model would only cost another turn (2.20.0)
             self.tripped = {"class": "approach", "reason": self.stop_reason, "tool": None, "error": "", "wanted": None}
@@ -422,6 +438,7 @@ def resolve_tool(tools, name):
 
 class Turn:
     voice = None                                  # 2.61.0: set when the message was spoken (live.py)
+    kit = None                                    # 2.63.0: a spoken turn: every tool there is (spoken_tools)
     def __init__(self, app, chat_id, job):
         self.app, self.db = app, app.db
         self.job = job
@@ -466,9 +483,11 @@ class Turn:
         self._lease = None
         self.fast = bool(team)                    # an agent of a run fails fast (2.20.0): see flag_failure
         self.flagged = None                       # the register entry this agent wrote, once it could not finish
+        self.voice = (job.get("payload") or {}).get("voice")      # 2.61.0: spoken (live.py): {"heard": what of an interrupted answer}
         self.guard = LoopGuard(self)
         self.ctx_need = 0                         # context this turn found it needs (it ran out once): 2.26.0
-        self.voice = (job.get("payload") or {}).get("voice")      # 2.61.0: spoken (live.py): {"heard": what of an interrupted answer}
+        self.kit = None                           # 2.63.0: every tool there is, for a spoken turn: the model sees `act` (spoken_tools)
+        self.looked_at = set()                    # files read only because a spoken turn may look at the whole computer
         self._room = None                         # tokens of the model's shared context this turn booked (2.55.0)
 
     # ------------------------------------------------------------------ approving on its own (2.29.0)
@@ -514,6 +533,8 @@ class Turn:
     # ------------------------------------------------------------------ settings
     @property
     def max_reply(self):
+        if self.kit is not None and not self.limits.get("max_reply_tokens"):
+            return 900                                    # it is read aloud; long material goes into a file (write_file needs the room)
         return int(self.limits.get("max_reply_tokens") or self.harness.get("max_reply_tokens") or
                    self.db.setting("max_reply_tokens", 2048))
 
@@ -714,7 +735,7 @@ class Turn:
         self.app.approvals[approval_id] = {"future": fut, "chat_id": self.chat["id"], "job_id": self.job["id"],
                                            "tool": tool.name, "label": tool.label or tool.name, "description": description,
                                            "parent_chat_id": self.chat.get("parent_chat_id"),
-                                           "agent": self.chat.get("agent_name"), "always_asks": bool(ignore_auto)}
+                                           "agent": self.chat.get("agent_name"), "always_asks": bool(ignore_auto), "physical": physical}
         self.emit("approval", approval_id=approval_id, tool=tool.name, label=tool.label or tool.name,
                   description=description, arguments=_preview(args))
         if self.chat.get("parent_chat_id"):  # agents in a team ask in the lead's chat too
@@ -843,7 +864,135 @@ class Turn:
         self.left_out = sorted(g for g in groups if g not in keep and g not in ALWAYS)
         return keep
 
+    # ------------------------------------------------------------------ talking (2.63.0)
+    @property
+    def spoken(self):
+        """A spoken turn on a local model works with one small tool, `act`, and reaches everything through it."""
+        return self.voice is not None and not is_cloud(self.model_id) and self.harness.get("mode", "agent") in ("agent", "planner", "chat") \
+            and self.harness.get("type") != "pipeline" and self.db.setting("voice_kit", True) and not self.chat.get("parent_chat_id")
+
+    def every_tool(self):
+        """Every built-in tool that can work on this computer now."""
+        groups = {g for g in GROUPS}
+        if not self.db.setting("allow_python", True):
+            groups.discard("python")
+        if not self.db.setting("install_programs", True):
+            groups -= set(ALWAYS)
+        if not self.vision:
+            groups.discard("vision")
+        if not self.app.images.available():
+            groups.discard("images")
+        hidden = self.app.sound.hidden_tools()
+        clip = self.app.video.can()["clip"]
+        return [t for t in builtin_tools() if t.group in groups and t.name not in hidden and (clip or t.name != "generate_video_clip")]
+
+    async def spoken_tools(self):
+        """What a spoken turn can do: everything. All the tools (KimiLM's, the operating system's, every connected
+        service's) are in tool_map; the model is given one, `act`, whose text never changes, so that its instructions
+        are read once and restored from a snapshot afterwards. The few tools that fit the words are named with the
+        request (request_context). That is some 300 tokens to read where the full list was several thousand."""
+        from .tools.computer import MINE
+        tools = self.every_tool()
+        connectors = self.app.connectors
+        ids = [c["id"] for c in connectors.all() if c.get("enabled", True)]
+
+        async def listed(cid):
+            try:
+                return cid, await asyncio.wait_for(connectors.list_tools(cid), 12)
+            except Exception as exc:                      # noqa: BLE001 — a service that is away must not hold up an answer
+                self.app.log(f"voice: {cid}: {type(exc).__name__}: {exc}")
+                return cid, []
+        for cid, rows in await asyncio.gather(*(listed(c) for c in ids)):
+            conf = connectors.get(cid, reveal=False)
+            if conf:
+                tools += [self._connector_tool(cid, conf, t, connectors.approval_mode(conf)) for t in rows]
+        if any(t.source.startswith("connector:") and re.search(r"(?:create|add|insert|schedule)\w*[_-]?(?:calendar|event|meeting)|(?:calendar|event)s?[_-](?:create|add|insert)", t.name, re.I) for t in tools):
+            tools = [t for t in tools if t.name not in MINE]          # the user's own calendar goes before KimiLM's
+        self.kit = tools
+        self.tool_map = {t.name: t for t in tools}
+        self.services, self.skills_added = None, False
+        return [Tool("act", "Use a tool on this computer. The request lists tools that fit it; find_tool finds others.",
+                     {"type": "object", "properties": {"tool": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["tool", "arguments"]},
+                     None, "control", label="Act")]
+
+    def kit_lines(self, text):
+        """The tools that fit the words, one line each, and the skills. How many follows how fast the model reads."""
+        from .spoken import shortlist, signature
+        reads, _ = self.app.forecaster.speeds(self.model_id)
+        most = 4 if reads < 25 else 6 if reads < 120 else 10
+        lines = [signature(t)[:330] for t in shortlist(self.kit, text, most)]
+        want = {_stem(w) for w in re.findall(r"[a-z]{4,}", text.lower())}
+        skills = sorted(((len(want & {_stem(w) for w in re.findall(r"[a-z]{4,}", f"{s['name']} {s['description']}".lower())}), s["name"]) for s in self.app.skills.enabled()), reverse=True)
+        fit = [n for k, n in skills[:2] if k >= 2 or (k and "skill" in text.lower())]
+        return "\n".join(lines) + (f"\nSkills that may fit (act with load_skill first): {', '.join(fit)}" if fit else "")
+
+    def unwrap(self, call):
+        """`act` → the tool it names. Returns (call, None), or (call, text) when there is nothing to run."""
+        from .spoken import shortlist, signature
+        a = call.get("arguments") if isinstance(call.get("arguments"), dict) else {}
+        name = str(a.get("tool") or a.get("name") or "").strip()
+        inner = a.get("arguments", a.get("args"))
+        if isinstance(inner, str):
+            try:
+                inner = json.loads(inner)
+            except ValueError:
+                inner = None
+        if not isinstance(inner, dict):
+            inner = {k: v for k, v in a.items() if k not in ("tool", "name", "arguments", "args")}
+        if "(" in name:                                    # it copied the line of the list
+            name = name.split("(")[0].strip("- ")
+        if name in ("find_tool", "find_tools", "act", ""):
+            rows = shortlist(self.kit, " ".join(str(v) for v in inner.values()) or name, 8)
+            return call, "Tools:\n" + "\n".join(signature(t)[:330] for t in rows)
+        if name not in self.tool_map:
+            hit = resolve_tool(self.kit, name)
+            if not hit:
+                rows = shortlist(self.kit, name.replace("_", " "), 5)
+                return call, f"There is no tool {name!r}. These are close:\n" + "\n".join(signature(t)[:330] for t in rows)
+            name = hit.name
+        return {**call, "name": name, "arguments": inner}, None
+
+    async def run_spoken(self):
+        """A request that needed no model to understand (spoken.understand): the tool runs and its result is said.
+        True: that was all. False: a model is to answer with what the tool found (run_loop makes the call then)."""
+        from .spoken import tell
+        do = (self.voice or {}).get("do")
+        if not do or do.get("answer"):
+            return False
+        self.new_ctx()
+        self.tool_map = {t.name: t for t in self.every_tool()}
+        self.route_reason, self.model_id, self.auto = None, None, False
+        if do["tool"] not in self.tool_map:               # a service's or the system's own tool, remembered (spoken.Moves)
+            await self.spoken_tools()
+            self.kit = None
+        if do["tool"] not in self.tool_map:
+            text = {"generate_image": "There is no picture model yet. Open Images, and I can get one for you.",
+                    "generate_music": "There is no music model yet. Open Audio, and choose one under Voices and models."}.get(do["tool"], "I can't do that on this computer yet.")
+        else:
+            result = await self.run_tool({"id": "said", "name": do["tool"], "arguments": dict(do["args"])})
+            step = self.steps[-1]
+            text = "Okay, I won't." if step.get("declined") and "declined" in str(result).lower() else tell(do["tool"], do["args"], result, step.get("ok", True))
+        self.text = [text]
+        self.stats["instant"] = True
+        self.emit("token", text=text)
+        return True
+
+    def learn_move(self):
+        """Remember how this spoken request was done, when one tool call did it: the next time needs no thinking."""
+        used = [s for s in self.steps if s.get("type") == "tool" and s.get("name") in self.tool_map]
+        if self.kit is None or len(used) != 1 or not used[0].get("ok") or self.stats.get("instant") or (self.voice or {}).get("do"):
+            return
+        tool = self.tool_map[used[0]["name"]]
+        system = tool.source.startswith("connector:") and tool.source.split(":", 1)[1] in self.app.connectors.system_ids()
+        if tool.changes and not (system or tool.group in ("control", "devices")):
+            return                                        # a mail is not sent again because the same words were said
+        if tool.destructive or tool.physical or tool.name in ("start_agent", "start_long_task", "build_app", "run_command", "run_python", "write_file", "calendar_add", "create_schedule", "create_trigger_task", "use_model"):
+            return
+        self.app.live.moves.keep(self.last_user_text(), tool.name, used[0].get("arguments") or {}, used[0].get("result"))
+
     async def build_tools(self):
+        if self.spoken:
+            return await self.spoken_tools()
         if self.harness.get("mode") == "chat":
             return []
         groups = self.tool_groups()
@@ -1048,6 +1197,11 @@ class Turn:
                     summary=lambda a: "Start agents: " + ", ".join(t.get("name", "?") for t in a.get("tasks") or []))
 
     def system_prompt(self, tools):
+        if self.kit is not None:                          # 2.63.0: short, and the same for every spoken turn
+            parts = [self.app.live.instructions()]
+            if self.project and (self.project.get("instructions") or "").strip():
+                parts.append(f"Project “{self.project['name']}”: {self.project['instructions'].strip()[:1200]}")
+            return "\n\n".join(parts)
         model = self.app.models.get_any(self.model_id) if self.model_id else None
         name = (model or {}).get("name") or self.model_id or "local model"
         where = (f"This reply comes from {name}, an online model the user chose for this work; KimiLM's tools "
@@ -1320,6 +1474,9 @@ class Turn:
                 if await self.run_routine():          # 2.53.0: the task's own program did this run: no model
                     self.finish(time.monotonic() - started)
                     return
+                if self.voice is not None and await self.run_spoken():
+                    self.finish(time.monotonic() - started)
+                    return
                 if not self.model_id or self.model_id == "auto":
                     raise TurnStopped("No model is installed yet. Open Models and download one (the recommended "
                                       "one is marked).")
@@ -1454,7 +1611,7 @@ class Turn:
         self.emit("assistant_end", content=content, meta=meta)
         if not error and not stopped and self.harness.get("learn", True) and self.harness.get("type") != "pipeline" \
                 and not self.chat.get("parent_chat_id") and self.chat.get("origin") != "eval" \
-                and not self.stats.get("routine"):      # 2.53.0: a routine's run has no conversation to learn from
+                and not self.stats.get("routine") and not self.stats.get("instant"):      # 2.53.0: a routine's run has no conversation to learn from
             self.app.memory.schedule_learning(self.chat["id"])
 
     def new_ctx(self):
@@ -1462,6 +1619,8 @@ class Turn:
                                folders=self.folders(), readonly=self.app.skills.roots(), emit=self.emit,
                                approve=self.approve, job_id=self.job["id"], model_id=self.model_id,
                                harness=self.harness, turn=self)
+        if self.voice is not None and self.db.setting("voice_reads_computer", True):
+            self.ctx.places = whole_computer()
         return self.ctx
 
     async def recall(self):
@@ -1494,6 +1653,26 @@ class Turn:
         message, so the system prompt and tool list stay identical between turns and the model reuses them from
         its cache instead of re-reading them (on a laptop CPU that is minutes per turn)."""
         recall = getattr(self, "recall_blocks", {})
+        if self.kit is not None:
+            text = self.last_user_text()
+            at = datetime.now()
+            parts = [f"It is {at.strftime('%A %d %B %Y, %H:%M')}.", "Tools that fit (use them with act; * is required):\n" + self.kit_lines(text)]
+            if self.voice.get("heard") is not None:
+                parts.append("The user interrupted your last answer." + (f" They heard: “{self.voice['heard'][-200:]}”" if self.voice["heard"] else ""))
+            if self.voice.get("speaker"):
+                parts.append(f"{self.voice['speaker']} is speaking (known by voice).")
+            if self.voice.get("mood") == "unhappy":
+                parts.append("The user is not satisfied with you. Say in a few plain words what went wrong as far as you can tell, without excuses or flattery, and put it right now; "
+                             "if it is not clear what they wanted, ask that one thing.")
+            if self.voice.get("noisy"):
+                parts.append("It is noisy where the user is: words may be wrong.")
+            for key, most in (("memory", 700), ("notes", 500), ("knowledge", 1500)):
+                if recall.get(key):
+                    self.private.add(key)
+                    parts.append(str(recall[key])[:most])
+            if self.chat.get("summary"):
+                parts.append("Earlier: " + self.chat["summary"][-800:])
+            return "\n\n".join(parts)
         # The date is here and not in the system prompt (2.6.0): the system prompt and tool list then stay the
         # same from day to day, so their saved snapshot (snapshots.py) is good until they really change.
         parts = [f"Today is {datetime.now().strftime('%A %d %B %Y')}."]
@@ -1563,6 +1742,9 @@ class Turn:
         system = self.system_prompt(tools)
         context = self.request_context()
         history = self.history()
+        if self.kit is not None:                          # talk is short: the last turns, cut in steps, so the start stays cached
+            history = history[max(0, (len(history) - 9) // 6 * 6):] if len(history) > 14 else history
+            history = [{**m, "content": m["content"][:900]} if isinstance(m["content"], str) and m is not history[-1] else m for m in history]
         history = await self.fit_history(system + ("\n\n" + context if context else ""), tools, history)
         messages = [{"role": "system", "content": system}] + [
             {k: v for k, v in m.items() if not k.startswith("_")} for m in history]
@@ -1574,6 +1756,16 @@ class Turn:
         tools = await self.build_tools() if mode != "research" else []
         messages = await self.base_messages(tools)
         if await self.continue_run(messages):
+            return
+        if self.kit is not None:
+            do = self.voice.get("do")
+            if do:                                        # understood without a model: only the answer is left to write
+                call = {"id": "said", "name": "act", "arguments": {"tool": do["tool"], "arguments": dict(do["args"])}}
+                messages.append({"role": "assistant", "content": "", "tool_calls": [{"id": "said", "type": "function",
+                                 "function": {"name": "act", "arguments": json.dumps(call["arguments"])}}]})
+                messages.append({"role": "tool", "tool_call_id": "said", "content": await self.run_tool(call)})
+            await self.agent_loop(messages, tools, 8)
+            self.learn_move()
             return
         if mode in ("agent", "planner") and tools and self.wants_team():
             orch = Orchestra(self, fit=self.run_fit)
@@ -1621,6 +1813,8 @@ class Turn:
         speed = float(getattr(self.server, "read_tps", 0) or 0) if self.server is not None else 0
         if is_cloud(self.model_id) or budget <= 0 or speed <= 0:
             return TOOL_RESULT_LIMIT
+        if self.kit is not None:                          # somebody is waiting for a word: a quarter of the time
+            return int(max(900, min(8000, speed * budget * 0.9)))
         return int(max(2500, min(24000, speed * budget * 3.6)))
 
     async def recover_model(self, exc):
@@ -1781,6 +1975,17 @@ class Turn:
         if not tools and "<tool_call>" in text:   # asked for a final answer but it still tried to call tools
             text = TEXT_TOOLCALL.sub("", text).strip()
             self.emit("text_replace", text=_lead + text)
+        if end.get("finish_reason") == "repeat":          # 2.64.0: it began to say the same thing again and again (loops.py)
+            self.stats["repeats"] = int(self.stats.get("repeats") or 0) + 1
+            if not is_cloud(self.model_id) and "<tool_call>" not in text:
+                text = end.get("content") or ""
+                self.emit("text_replace", text=_lead + text)
+            if len(text.strip()) < 80 and not calls and self.stats["repeats"] < 3:
+                self.status("It began to repeat itself; asking again…")
+                self.emit("text_replace", text=_lead)
+                return await self.stream_text(messages + [{"role": "user", "content": "(From the app) Your last try only repeated itself and was cut. Answer briefly, in other words."}],
+                                              tools, final=final, max_tokens=max_tokens, _no_think=True, _room=_room, _lead=_lead, _part=_part)
+            self.note("The model began to say the same thing again and again; its reply was cut there.")
         cut = end.get("finish_reason") == "length"
         room = int(_room or max_tokens or self.max_reply)
         if cut and not _room and any(isinstance(c.get("arguments"), dict) and "_unparsed" in c["arguments"]
@@ -1894,6 +2099,10 @@ class Turn:
         """Run one tool call and return what the model is given back. ctx (2.49.0): a context of its own when
         several calls of one reply run at the same time, so that what each tool reports stays with its own step."""
         ctx = ctx or self.ctx
+        if self.kit is not None and call["name"] == "act":
+            call, said = self.unwrap(call)
+            if said:
+                return said
         # `save_to` (2.19.0) is the app's, not the tool's: taken off before the call is checked
         args = call["arguments"] if isinstance(call["arguments"], dict) else {}
         save_to = args.pop("save_to", None) if "save_to" not in self.params_of(call["name"]) else None
@@ -1931,7 +2140,7 @@ class Turn:
                 ctx.notes.pop("media", None)
                 # a picture made on this computer needs memory: this turn's text model is given back meanwhile
                 # (it is unloaded only if the image model does not fit beside it) and taken again afterwards
-                lend = not is_cloud(self.model_id) and (
+                lend = bool(self.model_id) and not is_cloud(self.model_id) and (
                     (tool.group == "images" and self.app.images.local_default())
                     or (tool.name == "generate_music" and self.app.sound.local_music())
                     or (tool.name == "make_video" and self.app.images.local_default())
@@ -2268,6 +2477,8 @@ class Turn:
                 self.flag_failure("app", **self.guard.tripped)
             if self.flagged:
                 return self.fast_end()
+            if reason and step < max_steps - 1 and await self.unstick(messages, reason):
+                reason = None
             if reason:
                 return await self.write_up(messages, reason)
             if use_json:
@@ -2359,11 +2570,51 @@ class Turn:
         notes = {k: v for k, v in self.ctx.notes.items() if k not in ("call_id", "log", "media")}
         return dataclasses.replace(self.ctx, notes=notes)
 
+    async def unstick(self, messages, reason):
+        """2.64.0: the way out of a circle, once per reply. The model is told what goes round and to leave that way; on a
+        computer with a better model for this kind of work (by its tests, else a stronger one that is quick enough) that
+        one goes on. False when there is no second chance: the reply then says what it has and what it needs."""
+        if not self.guard.looping or getattr(self, "unstuck", False) or self.fast or time.monotonic() > self.guard.deadline - 0.15 * self.guard.minutes * 60:
+            return False
+        self.unstuck = True
+        tried = list(dict.fromkeys(f"{s.get('label') or s['name']}" + ("" if s.get("ok") else " (did not work)") for s in self.steps if s.get("type") == "tool"))[-6:]
+        self.guard.fresh_start()
+        other, why = (None, "") if self.voice is not None or self.limits.get("tools") else self.other_model()
+        if other:
+            name = (self.app.models.get_any(other) or {}).get("name") or other
+            await self.drop_model()
+            self.model_id = other
+            await self.hold_model()
+            self.record_effective()
+            self.note(f"It was stuck ({reason}). {name} goes on from here{': ' + why if why else ''}.")
+        else:
+            self.note(f"It was stuck ({reason}), so the app sent it another way.")
+        messages.append({"role": "user", "content": (
+            f"(From the app) Stop: {reason}. Tried so far: {'; '.join(tried) or 'nothing that helped'}. Doing it again gives the same. First say to yourself in one line what must be true for my "
+            "request to be done and what is actually in the way. Then take a way you have not tried: another tool, another source, a smaller part first. If what is missing "
+            "is something only I can give, ask me for that one thing and stop.")})
+        return True
+
+    def other_model(self):
+        """A model on this computer that has a better chance: it did this kind of work better in its tests, or it is
+        clearly stronger and writes fast enough to be waited for."""
+        if not self.model_id or is_cloud(self.model_id) or not self.db.setting("escalate_models", True) or self.chat.get("origin") == "eval" or self.vision:
+            return None, ""
+        from .abilities import suited
+        mid, why = suited(self.app, self.last_user_text(), self.model_id)
+        if mid and not is_cloud(mid):
+            return mid, why
+        rows = {c["id"]: c for c in self.app.router.local()}
+        mine = (rows.get(self.model_id) or {}).get("strength", 0)
+        better = [c for c in rows.values() if c["strength"] >= mine + 0.4 and self.app.forecaster.speeds(c["id"])[1] >= 2 and c["id"] != self.model_id]
+        return (max(better, key=lambda c: c["strength"])["id"], "it is a stronger model") if better else (None, "")
+
     async def write_up(self, messages, reason):
         self.wrote_up = True                      # run_planner: this is the answer, it is not asked for again
         self.status("Writing up what was found…")
         self.note(f"Stopped using tools because {reason}.")
-        messages.append({"role": "user", "content": f"Stop using tools now ({reason}). Using only what you have "
+        messages.append({"role": "user", "content": f"Stop using tools now ({reason}). In two or three short spoken sentences: what you found or did, what stopped you, and the one thing you need from me or suggest instead."
+                         if self.kit is not None else f"Stop using tools now ({reason}). Using only what you have "
                                                      "already found, tell me: what you did, what you found (with "
                                                      "sources/files), and what is still missing or could not be done."})
         self.text = []
@@ -2418,6 +2669,7 @@ class Turn:
                 schema=schema, max_tokens=600))["json"]["steps"]
         except LLMError:
             plan = [{"title": "Do the task", "detail": ""}]
+        plan = distinct(plan, lambda s: f"{s['title']} {s.get('detail', '')}")        # 2.64.0: no step twice
         self.plan = [{"title": s["title"], "detail": s.get("detail", ""), "state": "todo"} for s in plan]
         self.emit("plan", steps=self.plan)
         total = int(self.limits.get("max_steps") or self.harness.get("max_steps") or 12)

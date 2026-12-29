@@ -4,18 +4,8 @@
   "type": "loop",
   "mode": "agent",
   "tools": [
-    "control",
-    "automation",
-    "web",
-    "files",
-    "memory",
-    "skills",
-    "images",
-    "sound",
-    "video",
-    "vision",
-    "devices",
-    "python"
+    "*",
+    "control"
   ],
   "connectors": true,
   "max_steps": 10,

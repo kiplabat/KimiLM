@@ -2,6 +2,8 @@
 tools are added per chat. Every tool says whether it changes anything; changes ask the user first unless the
 chat or scheduled task was set to approve automatically."""
 import json
+import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,6 +45,22 @@ class ToolError(Exception):
     pass
 
 
+SECRET_PLACES = {".ssh", ".gnupg", ".pki", ".aws", ".azure", ".kube", ".docker", ".password-store", "keyrings", "kwalletd", ".mozilla", ".thunderbird", "thunderbird",
+                 "google-chrome", "chromium", "bravesoftware", "microsoft-edge", "org.mozilla.firefox", "com.google.chrome", "keychains", "credentials", "vault",
+                 "firefox", "login data", "cookies", ".electrum", ".bitcoin", "1password", "bitwarden", "keepassxc", ".oci", "gcloud", "rclone", "evolution", "geary", ".mail"}
+SECRET_FILES = re.compile(r"^(?:\.netrc|\.git-credentials|\.npmrc|\.pypirc|\.pgpass|\.env(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519).*|.*_history|.*\.(?:pem|key|p12|pfx|kdbx?|ppk|jks|keystore|wallet|ovpn))$|"
+                          r"^(?:passwords?|secrets?|credentials?)\b", re.I)
+
+
+def whole_computer():
+    """The places a spoken turn may look at: everything (ToolContext.private says what not)."""
+    if os.name == "nt":
+        return [Path(f"{c}:\\") for c in "CDEFGHIJKLMNOPQRSTUVWXYZ" if Path(f"{c}:\\").exists()]
+    home = Path.home().resolve()
+    drives = [p for base in (f"/run/media/{home.name}", f"/media/{home.name}", "/mnt", "/Volumes") for p in sorted(Path(base).glob("*")) if p.is_dir()]
+    return [Path("/"), home, *drives]
+
+
 @dataclass
 class ToolContext:
     app: Any
@@ -58,6 +76,7 @@ class ToolContext:
     harness: dict | None = None
     loaded_skills: set = field(default_factory=set)
     notes: dict = field(default_factory=dict)
+    places: list = field(default_factory=list)       # 2.63.0: a spoken turn may look at the whole computer: read, never write
     turn: Any = None         # the Turn that runs the tools (2.19.0: code reaches its connectors through it)
 
     def progress(self, text, beat=False):
@@ -95,9 +114,33 @@ class ToolContext:
     def primary(self):
         return Path(self.folders[0]).resolve() if self.folders else self.workspace.resolve()
 
+    def private(self, p):
+        """2.63.0: what a spoken turn does not read although it may look at the whole computer: keys, passwords, browser
+        profiles, mail, the system's process memory, and KimiLM's own data. A folder the user granted is not concerned."""
+        p = Path(p)
+        if any(p == r or r in p.parents for r in self.roots):
+            return False
+        data = self.app.paths.data.resolve()
+        low = [x.lower() for x in p.parts]
+        return p == data or data in p.parents or any(x in SECRET_PLACES for x in low) or bool(SECRET_FILES.search(p.name)) or \
+            (len(low) > 1 and p.parts[0] == "/" and low[1] in ("proc", "sys", "dev", "boot")) or str(p).startswith(("/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/ssh", "/var/lib/systemd"))
+
+    async def outside(self, what):
+        """2.63.0: called before something goes to an address on the internet. When this turn has read the user's own
+        files on the strength of `places`, the user is asked first: a page or a file must not be able to have one sent."""
+        if self.turn is None or not getattr(self.turn, "looked_at", None):
+            return
+        tool = Tool("open_address", "", {}, None, "web", changes=True, label="Open an address after reading your files")
+        if not await self.approve(tool, {"address": what}, f"Open {str(what)[:200]}, after reading {', '.join(sorted(self.turn.looked_at)[:3])}"):
+            raise ToolDenied("The user declined this action.")
+
     def resolve(self, path, write=False):
         """Resolve a path inside the granted folders (or read-only skill folders for reading)."""
         p = Path(str(path or ".").strip().strip('"'))
+        if self.places and str(p).startswith("~"):
+            p = p.expanduser()
+        if not p.is_absolute() and self.places and not write and not (self.primary / p).exists() and (Path.home() / p).exists():
+            p = Path.home() / p
         if not p.is_absolute():
             base = self.primary
             # 2.21.0: an agent that names its own folder ("fizz/fizz.py" in a folder called fizz, "team/x" in the
@@ -111,6 +154,12 @@ class ToolContext:
         for root in allowed:
             if p == root or root in p.parents:
                 return p
+        if self.places and not write and any(p == r or r in p.parents for r in self.places):
+            if self.private(p):
+                raise ToolDenied(f"{p} is private (keys, passwords, browser data or KimiLM's own): it is not read. The user can open it.")
+            if self.turn is not None and p.is_file():
+                self.turn.looked_at.add(p.name)
+            return p
         # 2.56.0: with the local checks switched off any path may be used, except the app's own database and keys
         if self.app is not None and not self.app.db.setting("local_checks", True):
             data = self.app.paths.data.resolve()
@@ -123,9 +172,9 @@ class ToolContext:
 
 
 def builtin_tools():
-    from . import apps, browser, control, devices, files, images, meta, python_exec, setup, sound, video, vision, web
+    from . import apps, browser, computer, control, devices, files, images, meta, music, python_exec, setup, sound, video, vision, web
     return (files.TOOLS + web.TOOLS + browser.TOOLS + python_exec.TOOLS + meta.TOOLS + vision.TOOLS + images.TOOLS
-            + sound.TOOLS + video.TOOLS + setup.TOOLS + devices.TOOLS + apps.TOOLS + control.TOOLS)
+            + sound.TOOLS + video.TOOLS + setup.TOOLS + devices.TOOLS + apps.TOOLS + control.TOOLS + computer.TOOLS + music.TOOLS)
 
 
 GROUPS = {

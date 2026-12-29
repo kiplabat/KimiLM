@@ -13,6 +13,8 @@ turns the results into a profile per model and gives the planner what it needs t
   - planners(): models that planned better than the current one (to hand the planning to)
 Only results count: a model that was never tested for a skill is never chosen for it on a guess (online models
 that were never tested are offered to the planner by their strength, marked as not tested)."""
+import re
+
 from .providers import is_cloud
 
 SKILLS = [
@@ -55,6 +57,13 @@ def profiles(app, runs=80):
             latest[key] = r
             if model not in when:
                 when[model] = (row.get("created"), row.get("version"))
+    # 2.64.0: the quick exam (exam.py) counts beside the whole tasks: one question of a kind is one try of that kind
+    for model, e in ((app.db.setting("model_exams", {}) if hasattr(app.db, "setting") else {}) or {}).items():
+        for r in e.get("results") or []:
+            if not r.get("slow"):
+                latest[(model, "exam:" + r["id"])] = r
+        if model not in when:
+            when[model] = (e.get("at"), e.get("version"))
     out = {}
     for (model, task), r in latest.items():
         p = out.setdefault(model, {"skills": {}, "passed": 0, "ran": 0, "tested": when[model][0],
@@ -71,6 +80,35 @@ def profiles(app, runs=80):
             s["score"] = round(s["passed"] / s["ran"], 2) if s["ran"] else 0.0
             s["seconds"] = round(s["seconds"] / s["ran"], 1) if s["ran"] else 0.0
     return out
+
+
+KINDS = [("coding", r"\b(?:code|coding|script|program(?:me|ming)?|function|bug|debug|python|javascript|typescript|sql|html|css|refactor|unit tests?|compile|api endpoint)\b"),
+         ("data", r"\b(?:csv|spreadsheet|excel|xlsx|dataset|statistics?|average|median|regression|chart|plot|totals?|calculate|compute|percent(?:age)?)\b"),
+         ("extraction", r"\b(?:extract|pull out|fields|invoices?|receipts?|into (?:json|csv|a table)|contacts from)\b"),
+         ("research", r"\b(?:research|sources?|literature|evidence|find out|investigate|compare (?:the )?(?:prices|options|products)|latest|state of the art)\b"),
+         ("browsing", r"\b(?:website|web ?site|web page|browse|log in to|click|portal)\b"),
+         ("long", r"\b(?:long (?:document|report)|whole (?:book|report|document)|transcript|minutes of|hundred pages)\b"),
+         ("writing", r"\b(?:write|draft|rewrite|summar\w+|email|letter|article|essay|blog|post|report|proposal|translate|edit)\b"),
+         ("planning", r"\b(?:plan|roadmap|strategy|schedule for|steps to|organi[sz]e)\b"),
+         ("reasoning", r"\b(?:why|prove|logic|puzzle|reason|solve|decide|trade-?offs?|explain how)\b"),
+         ("tools", r"\b(?:rename|move|copy|folders?|files?|convert|organi[sz]e files)\b")]
+
+
+def kind_of(text):
+    """The kind of work a request is, by its words, or None: the kind most of them name."""
+    found = [(len(re.findall(p, str(text or ""), re.I)), -i, k) for i, (k, p) in enumerate(KINDS)]
+    n, _, k = max(found)
+    return k if n else None
+
+
+def suited(app, text, current=None, local_only=True, chat=None, project=None):
+    """2.64.0: (model id, why) of the model to use for this request, by what the models showed here; (None, "") when
+    nothing is known that beats the current one."""
+    skill = kind_of(text)
+    if not skill:
+        return None, ""
+    cands = [c for c in candidates(app, chat, project) if c.get("role") != "off" and (c["kind"] != "cloud" or not local_only)]
+    return best_for(skill, cands, profiles(app), current)
 
 
 def candidates(app, chat=None, project=None):
@@ -142,7 +180,7 @@ def best_for(skill, cands, profs, current, margin=0.25):
     elif s["score"] < mine["score"] + margin:
         return None, ""
     names = {x["id"]: x["name"] for x in cands}
-    why = f"{c['name']} passed {_cell(s)} {LABEL[skill]} tasks in Check this setup"
+    why = f"{c['name']} passed {_cell(s)} {LABEL[skill]} tasks in its tests"
     if mine is not None:
         why += f"; {names.get(current, current)} passed {_cell(mine)}"
     return c["id"], why

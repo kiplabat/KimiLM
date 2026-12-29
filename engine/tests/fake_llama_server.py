@@ -168,6 +168,17 @@ def text_of(content):
 
 
 def decide(body):
+    names = {t["function"]["name"] for t in body.get("tools") or []}
+    if names == {"act"}:                                       # 2.63.0: a spoken turn: one tool, the others named with the request
+        said = next((text_of(m.get("content")) for m in reversed(body["messages"]) if m["role"] == "user"), "")
+        kit = re.findall(r"^- (\w+)\(", said, re.M)
+        if "find another way" in said and body["messages"][-1]["role"] != "tool":
+            return {"tool": ("act", {"tool": "find_tool", "arguments": {"what": "notes of a project"}})}
+        d = decide({**body, "tools": [{"function": {"name": n}} for n in kit], "messages": body["messages"]}) if "wrong tool please" not in said or body["messages"][-1]["role"] == "tool" \
+            else {"tool": ("weathr", {"places": ["Nairobi"]})}
+        if d.get("tool"):
+            d = {**d, "tool": ("act", {"tool": d["tool"][0], "arguments": d["tool"][1]})}
+        return d
     msgs = body["messages"]
     tools = {t["function"]["name"] for t in body.get("tools") or []}
     last_user = next((m for m in reversed(msgs) if m["role"] == "user"), {"content": ""})
@@ -274,6 +285,8 @@ def decide(body):
     users = " ".join(text_of(m.get("content")) for m in msgs if m["role"] == "user")
     if "images]" in text and "[0 images]" not in text:
         return {"text": "I can see " + text.split("[")[-1].rstrip("]")}
+    if "babble on without end" in text:                           # 2.64.0: a model that says one thing for ever
+        return {"text": "Here is what I found. " + "round and round it goes, and nothing comes of it, " * 400, "delay": 0.001}
     if tools and "keep looping" in users and "list_files" in tools:   # a model stuck in a loop
         return {"tool": ("list_files", {"path": "."})}
     if "slow" in users and not tools:
@@ -958,8 +971,8 @@ async def answer(body):
                 pieces = 400
                 if "keeps to its budget" in said and body.get("reasoning_budget_tokens") is not None:
                     pieces = min(pieces, int(body["reasoning_budget_tokens"]))
-            for _ in range(pieces):
-                yield chunk({"reasoning_content": "thinking…"})
+            for k in range(pieces):                  # other words each time: saying one thing for ever is cut (2.64.0, loops.py)
+                yield chunk({"reasoning_content": f"thinking {VOCAB[(k * k * 7 + k * 3) % len(VOCAB)]}{k % 11} "})
         if "tools" in d:                             # several tool calls in one reply
             for i, (name, a) in enumerate(d["tools"]):
                 yield chunk({"tool_calls": [{"index": i, "id": f"call_{i + 1}", "function": {"name": name, "arguments": ""}}]})

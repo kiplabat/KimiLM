@@ -29,6 +29,7 @@ from .runtime import Runtime
 from .scheduler import Scheduler
 from .triggers import Triggers
 from .energy import Energy
+from .phone import Phone
 from .live import DEFAULTS as VOICE_SETTINGS, Live
 from .energy_report import Report
 from .secrets import Secrets
@@ -80,6 +81,9 @@ DEFAULT_SETTINGS = {
     # 2.48.0: confine_code: code that agents run (run_python, run_command) can read and change only the chat's
     # folders, where the kernel can enforce it (Linux with Landlock; confine.py). Elsewhere it has no effect.
     "confine_code": True,
+    # 2.62.0: confine_elsewhere: the same on Windows (code cannot change files outside the chat's folders; reading is
+    # not held back there) and macOS (as on Linux). Off until it has proved itself on more computers.
+    "confine_elsewhere": False,
     # 2.49.0: thinking_seconds: a reply may think for as long as this model writes in so many seconds on this
     # computer (0: no limit by time, up to thinking_tokens as before); parallel_tool_calls: a reply may hold several
     # tool calls, and look-ups among them run at the same time; weather_api_url / weather_places_url: another
@@ -183,6 +187,13 @@ class App:
         self.jobs = Jobs(self)
         self.models.jobs = self.jobs          # downloads are tasks too
         self.scheduler = Scheduler(self)
+        self.phone = Phone(self)                                # 2.62.0: a page for paired phones on the home network
+        from .diary import Diary
+        self.diary = Diary(self)                                # 2.63.0: the calendar on this computer
+        from .music import Music
+        self.music = Music(self)                                # 2.65.0: naming, taking apart and remixing songs
+        from .exam import Exam
+        self.exam = Exam(self)                                  # 2.64.0: what each model is good at, in a few minutes
         self.live = Live(self)                                  # 2.61.0: "Hey Kimi", talking with it
         self.energy = self.telemetry.energy = Energy(self)      # 2.60.0: joules, heat and environment of each piece of work
         self.energy_report = Report(self)
@@ -299,7 +310,8 @@ class App:
         self.procs.job = contain(self.memory_limit())
         await asyncio.to_thread(self.procs.end_leftovers)
         self._bg = [asyncio.create_task(self.scheduler.loop()), asyncio.create_task(self.triggers.loop()),
-                    asyncio.create_task(self.live.loop()),
+                    asyncio.create_task(self.live.loop()), asyncio.create_task(self.diary.loop()), asyncio.create_task(self.music.loop()),
+                    asyncio.create_task(self.phone.start()),
                     asyncio.create_task(self.energy.loop()),
                     asyncio.create_task(self.runtime.idle_watch()),
                     asyncio.create_task(self.knowledge.loop()), asyncio.create_task(self.explorer.loop())]
@@ -542,6 +554,7 @@ class App:
     async def stop(self):
         self.triggers.closing = True                 # 2.58.0: runs that end now were cut off, and start again
         await self.live.stop()
+        await self.phone.stop()
         await self.devapi.stop()
         await self.gamemode.stop()
         for t in self._bg:

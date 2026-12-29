@@ -73,6 +73,18 @@
   window.requestAnimationFrame = (cb) => { if (visible) return raf(counted(cb)); held.push(cb); return 0; };
   listeners.visible = [(v) => { visible = v !== false; if (visible) held.splice(0).forEach((cb) => raf(counted(cb))); }];
 
+  // 2.63.0: "Kimi, go left": the user's words as keys, one after another (KimiLM's window sends them, nobody else can)
+  const NAMES = { Space: " ", Enter: "Enter", Escape: "Escape" };
+  listeners.keys = [(codes) => {
+    const to = () => document.activeElement && document.activeElement !== document.documentElement ? document.activeElement : document.body;
+    const send = (code, type) => to().dispatchEvent(new KeyboardEvent(type, { code, bubbles: true, cancelable: true,
+      key: NAMES[code] || (code.startsWith("Key") ? code[3].toLowerCase() : code.startsWith("Digit") ? code[5] : code) }));
+    (Array.isArray(codes) ? codes : []).slice(0, 12).forEach((code, i) => {
+      setTimeout(() => send(code, "keydown"), i * 260);
+      setTimeout(() => send(code, "keyup"), i * 260 + 200);
+    });
+  }];
+
   // 2.35.0: tried before the person sees it (a preview): press a few keys, click the middle of the biggest canvas
   // (or the first button), and say what happened. Only the preview page sends this; it answers every call itself.
   listeners.preview = [() => {

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { EnergySettings } from "../components/Energy";
-import { ClipboardCheck, Cpu, FolderOpen, Gauge, Globe, Info, Monitor, Plug, Search, ShieldCheck, Sparkles, Users, X, Zap } from "lucide-react";
+import { PhoneCard, UpdateCard } from "../components/Reach";
+import { ClipboardCheck, Cpu, FolderOpen, Gauge, Globe, Info, Monitor, Plug, Search, ShieldCheck, Smartphone, Sparkles, Users, X, Zap } from "lucide-react";
 import { api, desktop } from "../api";
 import { go, useApp, useEvent, useShown } from "../store";
 import { Badge, Button, ConfirmButton, Field, FolderInput, PageHeader, Toggle } from "../components/ui";
@@ -91,7 +92,7 @@ function EvaluationCard() {
     <div className="stack">
     <div className="card stack-s">
       <h3>Check this setup</h3>
-      <p className="muted small">Runs {data?.tasks?.length || 20} small tasks, each testing a kind of work agents do (planning, research, browsing a website, coding, data, file work, extraction, writing, reasoning, long documents), with the model you choose, and checks each answer in code. No internet (the website is a few saved pages), nothing personal, approvals off inside the test folder only. Test every model you have: the planner uses the results to give each step the model that does it best. On a slow laptop the whole set can take an hour or more; pick only some skills to be quicker.</p>
+      <p className="muted small">Runs {data?.tasks?.length || 20} small tasks, each testing a kind of work agents do (planning, research, browsing a website, coding, data, file work, extraction, writing, reasoning, long documents), with the model you choose, and checks each answer in code. No internet (the website is a few saved pages), nothing personal, approvals off inside the test folder only. Test every model you have: the planner uses the results to give each step the model that does it best. On a slow laptop the whole set can take an hour or more; pick only some skills to be quicker. The quick test asks each model thirteen short questions instead (a few minutes each); KimiLM also does it by itself while the computer is idle. Kimi, Auto, the planner and the agents choose models by all of these results.</p>
       <div className="row gap-m wrap">
         {data?.current
           ? <><span className="small"><b>{data.current.paused ? "Paused" : "Running"}:</b> task {data.current.done + 1} of {data.current.total} · {data.current.task}</span>
@@ -107,6 +108,8 @@ function EvaluationCard() {
                   {ab.candidates.filter((c: any) => c.kind === "cloud").map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</optgroup>}
               </select>
               <Button small onClick={run}>Run {count} task{count === 1 ? "" : "s"}</Button>
+              <Button small onClick={async () => { try { const r = await api.post("/exam", model ? { models: [model] } : {}); toast(`Testing ${r.models.length} model${r.models.length === 1 ? "" : "s"}; see Activity`, "ok"); } catch (e: any) { toast(e.message, "error"); } }}
+                title="Thirteen short questions with answers code can check: a few minutes per model. Without a model chosen: every model not tested yet (or all of them)">Quick test{model ? "" : " of every model"}</Button>
               {data?.runs?.length > 0 && <Button small kind="ghost" onClick={exportRuns}>Export all results (CSV)</Button>}
             </>}
       </div>
@@ -238,7 +241,8 @@ const KW = {
  "teams": "how agents work think before answering thinking scheduled long-running tasks approve their own actions auto-approve install programs agents install teams of agents a planner (your strongest model) turns a multi-step request into a short sequence of steps and creates an agent for each. a step starts only when the results it needs are accepted. every result is checked; a step that does not pass goes round again with what is missing. before a step starts, its tokens, context and time are forecast, and each model is loaded with only the context the run needs and unloaded when no remaining step uses it. use a team automatically, when a request looks multi-step for every agent or planner request only when i ask (team harness or team builder) order of steps one after another (recommended) side by side when steps are independent load models for a run with the context its steps need (forecast), not each model's full context setting check every step's result against its 'done when' before the next step starts ask me before a plan starts (sche",
  "web": "web and downloads when search engines return nothing useful, search again in a real browser window (edge) cookie banners on websites an agent opens answered without asking, as a person would in passing. agreeing to terms, signing in, sending a file and paying are never done this way. choose what allows least (“reject all”, “only necessary”), else accept accept them leave them to the agent (a click then asks you) hugging face token (optional) only for models that require you to accept a licence on huggingface.co. stored in windows credential manager. save",
  "safety": "programs agents installed remove toolbox flatpak winget safety let the agent run code: python and commands such as tests and git (always asks first unless auto-approve is on) longest a program an agent runs may take (seconds) an agent may ask for less or more time for its code; never more than this. a program that runs longer is ended with every program it started. programs agents may run at once more wait their turn. code runs at low priority, so the model and this window stay responsive. a failure should reach the planner's decision within (seconds) agents of a plan or a long-running task stop as soon as they cannot finish, and the planner decides by rule where the answer is clear. a run's card shows how fast that was against this target (time spent by a model deciding is not counted). if nobody answers an approval, decline after (minutes) most tools offered directly to the model above this, connector tools are offered through a search tool",
- "about": "about open data folder open logs version data folder logs",
+ "phone": "phone pair mobile iphone android qr code remote network remove",
+ "about": "update newer version windows installer about open data folder open logs version data folder logs",
  "explore": "idle measure fastest setup suggestions evaluate better ways",
  "check": "evaluation check setup tasks compare models export csv pause continue delete",
  "telemetry": "performance telemetry readings usage statistics tokens clear graphics cpu gpu kimios",
@@ -258,6 +262,7 @@ const SECTIONS: { id: string; label: string; icon: any; words: string }[] = [
   { id: "check", label: "Check this setup", icon: ClipboardCheck, words: KW.check },
   { id: "telemetry", label: "Performance and usage", icon: Gauge, words: KW.telemetry },
   { id: "developer", label: "Developer endpoints", icon: Plug, words: KW.developer },
+  { id: "phone", label: "Phone", icon: Smartphone, words: KW.phone },
   { id: "about", label: "About", icon: Info, words: KW.about },
 ];
 
@@ -501,7 +506,11 @@ export default function Settings({ section }: { section?: string }) {
           <Toggle checked={s.confine_code ?? true} onChange={(v: boolean) => set({ confine_code: v })} label="Confine code to the chat's folders: what an agent runs can read and change only the folders its chat may use (and read the system), nothing else on this computer" />
           <div className="small muted">{s.code_confinement
             ? "This computer can confine code (the Linux kernel enforces it, for the code and everything it starts). Confined code has its own home folder inside the chat's workspace, so programs that need your own settings or keys, such as git push, do not find them."
+            : s.code_confinement_kind ? (s.code_confinement_kind === "integrity"
+              ? "On Windows this can stop code from changing files outside the chat's folders; it can still read them. New in 2.62.0, so it is off until you switch it on here. The folders a chat uses are marked so that such programs may write there."
+              : "On a Mac this can hold code to the chat's folders. New in 2.62.0, so it is off until you switch it on here.")
             : "This computer cannot confine code (this needs Linux with Landlock, kernel 5.13 or later). Here code runs with everything you may do, as before; the question before each run, and the folders the file tools are held to, are what stand in front of it."}</div>
+          {!s.code_confinement && s.code_confinement_kind && <Toggle checked={!!s.confine_elsewhere} disabled={!(s.confine_code ?? true)} onChange={(v: boolean) => set({ confine_elsewhere: v })} label="Confine code on this computer too (new, being tried out)" />}
           <Field label="Longest a program an agent runs may take (seconds)" help="An agent may ask for less or more time for its code; never more than this. A program that runs longer is ended with every program it started.">
             <input className="input narrow" type="number" min={10} max={7200} value={s.code_timeout_max_seconds ?? 900} onChange={(e) => set({ code_timeout_max_seconds: Number(e.target.value) })} />
           </Field>
@@ -524,7 +533,9 @@ export default function Settings({ section }: { section?: string }) {
     check: () => <EvaluationCard />,
     telemetry: () => <><TelemetryCard s={s} set={set} /><EnergySettings /></>,
     developer: () => <DevApiCard />,
+    phone: () => <PhoneCard />,
     about: () => <>
+        <UpdateCard />
         <div className="card stack-s">
           <h3>About</h3>
           <div className="small">KimiLM {boot.version} · llama.cpp {boot.runtime.tag}</div>

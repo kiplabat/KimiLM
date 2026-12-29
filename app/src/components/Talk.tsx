@@ -3,7 +3,7 @@
 // cancellation; what is left of it is recognised by its words in the engine.
 import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { AudioLines, Check, Download, MessageSquare, Mic, MicOff, Square, X } from "lucide-react";
-import { api, TOKEN } from "../api";
+import { api, fileUrl, TOKEN } from "../api";
 import { go, useApp, useEvent } from "../store";
 import { RecordButton } from "./Audio";
 import { Badge, Button, Field, Progress, Toggle } from "./ui";
@@ -60,6 +60,7 @@ export function TalkProvider({ children }: { children: React.ReactNode }) {
   const [says, setSays] = useState("");
   const [chat, setChat] = useState("");
   const [muted, setMuted] = useState(false);
+  const [aside, setAside] = useState<any>(null);      // 2.63.0: heard, and not taken as said to Kimi
   const [status, setStatus] = useState<any>(null);
   const conn = useRef<any>(null);
   const want = useRef(false), tries = useRef(0), again = useRef<any>(null), wakeRef = useRef(wake), routeRef = useRef(route);
@@ -101,11 +102,12 @@ export function TalkProvider({ children }: { children: React.ReactNode }) {
         switch (m.type) {
           case "phase":
             setPhase(m.phase);
-            if (m.phase === "hearing") setHeard("");
+            if (m.phase === "hearing") { setHeard(""); setAside(null); }
             if (m.phase === "asleep") { setHeard(""); setSays(""); if (!wakeRef.current) end(); }
             break;
           case "woke": player.tone(true); setHeard(""); setSays(""); break;
           case "heard": setHeard(m.text); break;
+          case "ignored": setHeard(""); setAside(m); break;
           case "say": player.asked = Math.max(player.asked, m.n); c.texts[m.n] = m.text; break;
           case "said": player.said = Math.max(player.said, m.n); player.over(); break;
           case "silence": player.silence(m.n); break;
@@ -134,7 +136,18 @@ export function TalkProvider({ children }: { children: React.ReactNode }) {
   }, [wake, status?.ready]);
   useEffect(() => { conn.current?.tell?.({ type: "page", page: route.page, id: route.id }); }, [route.page, route.id]);
   useEvent((e) => {
-    if (e.kind === "open_page") go(e.page);
+    if (e.kind === "open_page") go(e.page, e.id);
+    if (e.kind === "play_audio") {                     // 2.65.0: a remix is heard at once; "pause" and "play" reach it as well
+      document.querySelector("audio[data-kimi]")?.remove();
+      const a = document.createElement("audio");
+      a.src = fileUrl(e.path); a.dataset.kimi = "1"; a.hidden = true; a.onended = () => a.remove();
+      document.body.append(a); a.play().catch(() => {});
+    }
+    if (e.kind === "media_control") {                  // 2.63.0: "pause the music": what plays in this window too
+      const all = [...document.querySelectorAll<HTMLMediaElement>("audio, video")];
+      if (e.action === "pause") all.filter((m) => !m.paused).forEach((m) => { m.dataset.kimiPaused = "1"; m.pause(); });
+      if (e.action === "play") all.filter((m) => m.dataset.kimiPaused).forEach((m) => { delete m.dataset.kimiPaused; m.play().catch(() => {}); });
+    }
     if (e.kind === "sound_changed" || e.kind === "settings_changed" || e.kind === "models_changed") load();
   });
   const talk = () => {
@@ -144,7 +157,7 @@ export function TalkProvider({ children }: { children: React.ReactNode }) {
   const quit = () => { if (wake) conn.current?.tell?.({ type: "stop" }), conn.current?.tell?.({ type: "sleep" }); else end(); };
   const mute = () => { const c = conn.current; if (c) { c.muted = !c.muted; setMuted(c.muted); } };
   const stop = () => conn.current?.tell?.({ type: "stop" });
-  return <Ctx.Provider value={{ phase, heard, says, chat, muted, status, wake, talk, quit, mute, stop, load }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ phase, aside, heard, says, chat, muted, status, wake, talk, quit, mute, stop, load }}>{children}</Ctx.Provider>;
 }
 
 export function TalkButton() {
@@ -159,10 +172,10 @@ export function TalkButton() {
 export function TalkBar() {
   const t = useTalk(), { route } = useApp();
   if (["off", "asleep"].includes(t.phase)) return null;
-  const line = t.phase === "speaking" ? t.says : t.heard || t.says;
+  const line = t.phase === "speaking" ? t.says : t.heard || (t.aside ? "" : t.says);
   return <div className="talk-bar" role="status" aria-live="polite">
     <span className={`orb orb-big orb-${t.muted ? "off" : t.phase}`} />
-    <div className="grow"><div className="small muted">{t.muted ? "Your microphone is muted" : WORDS[t.phase as Phase]}</div><div className="talk-line">{line || "Go ahead."}</div></div>
+    <div className="grow"><div className="small muted">{t.muted ? "Your microphone is muted" : WORDS[t.phase as Phase]}</div><div className="talk-line">{line || (t.aside ? <span className="muted">“{t.aside.text}” ({t.aside.why}; say “Kimi” first if it was)</span> : "Go ahead.")}</div></div>
     {t.chat && !(route.page === "chat" && route.id === t.chat) && <button className="icon-btn" title="Open this conversation" onClick={() => go("chat", t.chat)}><MessageSquare size={16} /></button>}
     {["speaking", "thinking"].includes(t.phase) && <button className="icon-btn" title="Stop" onClick={t.stop}><Square size={15} /></button>}
     <button className={`icon-btn${t.muted ? " recording" : ""}`} title={t.muted ? "Unmute" : "Mute"} onClick={t.mute}>{t.muted ? <MicOff size={16} /> : <Mic size={16} />}</button>
@@ -170,8 +183,18 @@ export function TalkBar() {
   </div>;
 }
 
-const SAY = ["What's running right now?", "Every weekday at eight, tell me the weather.", "Start a long-running task to compare these three laptops.", "Make a one-minute piece of calm piano music.",
-  "Open Schedules.", "Keep listening for thirty seconds after you answer.", "Stop. No, the other one.", "Goodbye."];
+const SAY = ["Turn it down a little.", "Brightness to forty percent on both screens.", "Connect my headphones.", "Let's play a game.", "Open Firefox.", "Find my thesis PDF.", "How busy is the computer, and what did I use this week?",
+  "What's the weather in Nairobi?", "Search the web for solar prices in Kenya.", "Schedule a meeting with Sence tomorrow at three.", "What's on my calendar?", "Use the four billion model.", "Have an agent research solar pumps.",
+  "Every weekday at eight, tell me the weather.", "Make a one-minute piece of calm piano music.", "What was that sound?", "What song is this?", "Remove the singing from Suzanna.", "Remix it into afrobeat.", "Remember my voice, my name is Labatt.", "Who is talking?", "Can you just stop?", "Goodbye."];
+
+/** 2.63.0: on the first screen, before the box to type in */
+export function TalkHero() {
+  const t = useTalk();
+  if (!t) return null;
+  const active = !["off", "asleep"].includes(t.phase);
+  return <div className="talk-home"><button className={`orb orb-hero orb-${t.phase}`} onClick={active ? t.quit : t.talk} aria-label={active ? "End the conversation" : "Talk with Kimi"}><AudioLines size={26} /></button>
+    <div className="small muted">{active ? WORDS[t.phase as Phase] : t.status && !t.status.ready ? "Set up talking with Kimi" : t.wake ? "Say “Hey Kimi”, or press" : "Press and talk"}</div></div>;
+}
 
 /** Audio → Talk */
 export function TalkSetup() {
@@ -215,12 +238,39 @@ export function TalkSetup() {
         <Field label="Keep listening after an answer (seconds)"><input className="input narrow" type="number" min={3} max={120} value={v.voice_follow_seconds} onChange={(e) => set({ voice_follow_seconds: Math.max(3, Number(e.target.value) || 12) })} /></Field>
         <Field label="Speaking speed"><input className="input narrow" type="number" min={0.6} max={1.8} step={0.05} value={v.voice_speed} onChange={(e) => set({ voice_speed: Number(e.target.value) || 1 })} /></Field>
         <Field label="Model for conversations" help="A small, quick model makes a better conversation than a large, slow one. A chat you have open keeps its own model."><select className="input" value={v.voice_model} onChange={(e) => set({ voice_model: e.target.value })}>
-          <option value="">The usual one</option>{models.map((m: any) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></Field>
+          <option value="">Kimi chooses one that answers quickly here{s.model && !v.voice_model ? ` (${s.model})` : ""}</option>{models.map((m: any) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></Field>
         <Field label="Language I speak" help="English uses the quick ear. Other languages use Whisper (Voices & models), which is slower; Kimi's local voices read English and Chinese."><select className="input" value={v.voice_language} onChange={(e) => set({ voice_language: e.target.value })}>
           {[["en", "English"], ["fr", "French"], ["es", "Spanish"], ["de", "German"], ["pt", "Portuguese"], ["it", "Italian"], ["ar", "Arabic"], ["hi", "Hindi"], ["zh", "Chinese"], ["ja", "Japanese"], ["sw", "Swahili"]].map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></Field>
         <div className="small muted">Voice: {s.voice ? s.voice.name : "none yet"}. Change it under Voices & models.</div></div>
+      <div className="card stack-s"><h3>Is it for Kimi?</h3>
+        <Toggle checked={v.voice_strict} onChange={(x: boolean) => set({ voice_strict: x })} label="Answer only what is said to Kimi, and ask when unsure" />
+        <p className="small muted">After you called it, Kimi takes questions, requests and corrections. Other talk, far voices and noise are shown in the bar and are not sent. Starting with “Kimi” always works.</p>
+        {s.room_ready ? <div className="small row gap-s"><Check size={13} className="ok" />It recognises room sounds: music, a television, a fan, a cough, an alarm.</div>
+          : s.room && <div className="stack-s"><div className="small muted">With “{s.room.name}” ({s.room.mb} MB) it tells speech from music, a television, a fan or a cough, and can say what a sound was.</div>
+            {(() => { const d = down[s.room.key] || s.room.download; return d && ["starting", "downloading", "unpacking"].includes(d.state) ? <Progress value={d.done} total={d.total || 1} />
+              : <div><Button small icon={<Download size={13} />} onClick={() => api.post(`/sound/catalog/${s.room.key}/download`).then(t.load).catch((e) => toast(e.message, "error"))}>Get it</Button></div>; })()}</div>}</div>
+      <div className="card stack-s"><h3>What Kimi may do</h3>
+        <Toggle checked={v.voice_reads_computer} onChange={(x: boolean) => set({ voice_reads_computer: x })} label="Look at every folder of this computer when I ask by voice" />
+        <p className="small muted">Looking only: changes still ask. Keys, passwords, browser data and mail stores are never read, and after reading your files it asks before it opens an address.</p>
+        <Toggle checked={v.voice_confirm_physical} onChange={(x: boolean) => set({ voice_confirm_physical: x })} label="A spoken yes is enough to move a real device" />
+        <p className="small muted">Off, moving a device is confirmed on the screen: any voice in the room could say yes. The limits KimiOS sets for a device hold either way.</p>
+        <Toggle checked={v.voice_remember_moves} onChange={(x: boolean) => set({ voice_remember_moves: x })} label="Remember how my requests were done, to do them at once the next time" />
+        {s.moves > 0 && <div className="row gap-s small"><span className="muted">{s.moves} remembered</span><Button small kind="ghost" onClick={() => set({ voice_moves: {} })}>Forget them</Button></div>}</div>
+      <div className="card stack-s"><h3>Voices and songs</h3>
+        {(s.more || []).map((m: any) => { const d = down[m.key] || m.download; return <div key={m.key} className="small stack-s">
+          <div className="row gap-s">{m.ready && <Check size={13} className="ok" />}<b>{m.name}</b><span className="muted">{m.about}</span></div>
+          {!m.ready && (d && ["starting", "downloading", "unpacking"].includes(d.state) ? <Progress value={d.done} total={d.total || 1} />
+            : <div><Button small icon={<Download size={13} />} onClick={() => api.post(`/sound/catalog/${m.key}/download`).then(t.load).catch((e) => toast(e.message, "error"))}>Get it ({m.mb} MB)</Button></div>)}</div>; })}
+        {s.people?.length > 0 && <div className="row gap-s wrap small"><span className="muted">Knows the voice of</span>{s.people.map((p: string) => <Badge key={p}>{p}</Badge>)}
+          <Button small kind="ghost" onClick={() => set({ voice_people: {} })}>Forget them</Button></div>}
+        {s.people?.length > 0 && <Toggle checked={v.voice_only_known} onChange={(x: boolean) => set({ voice_only_known: x })} label="Answer only the voices it knows" />}
+        <p className="small muted">A voice is remembered when its owner says “Remember my voice, my name is …”. Ask other people first. Voices stay on this computer.</p>
+        <div className="row gap-s small"><span className="muted grow">{s.music?.songs ? `Knows ${s.music.songs} of your songs by ear` : "Kimi can name your own songs when it hears them"}{s.music?.folders?.length ? ` (${s.music.folders.join(", ")})` : " (no music folder found)"}</span>
+          <Button small disabled={!s.music?.folders?.length || !!s.music?.indexing} onClick={() => api.post("/music/learn").then(t.load).catch((e) => toast(e.message, "error"))}>{s.music?.indexing ? "Learning…" : s.music?.songs ? "Learn new ones" : "Learn my songs"}</Button></div>
+        {s.music?.songrec && <><Toggle checked={!!s.music.online} onChange={(x: boolean) => set({ music_online: x })} label="Ask Shazam about songs I do not have" />
+          <p className="small muted">Uses the SongRec program on this computer: it sends a fingerprint of the sound, not the sound, to Shazam's service.</p></>}</div>
       <div className="card stack-s wide"><h3>Things to say</h3><div className="talk-say">{SAY.map((x) => <span key={x}>“{x}”</span>)}</div>
-        <p className="small muted">Kimi asks before it changes something; answer yes or no. Moving a real device is always confirmed on the screen. Loudspeakers work; with headphones, interrupting works best.</p></div>
+        <p className="small muted">Volume, screens, apps, games, files, the weather, the calendar and your numbers need no model and happen at once. Kimi asks before it changes files or sends something; answer yes or no. Loudspeakers work; with headphones, interrupting works best.</p></div>
     </div>
   </div>;
 }

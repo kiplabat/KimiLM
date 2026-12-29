@@ -421,6 +421,73 @@ ipcMain.handle("kimilm:get-zoom", () => zoomFactor());
 ipcMain.handle("kimilm:set-zoom", (_e, z) => setZoom(z));
 ipcMain.handle("kimilm:step-zoom", (_e, dir) => stepZoom(Number(dir) || 0));
 
+// ------------------------------------------------------------------ newer versions (2.62.0)
+// Looked for only when the user asks, or once a day when they switched that on. On Windows the installer is fetched
+// and started from here (electron-updater checks it against the checksum in the release's latest.yml). Elsewhere the release page is opened: KimiOS updates KimiLM itself, and
+// a Mac app that is not signed cannot replace itself.
+const RELEASES = "https://github.com/kiplabat/KimiLM/releases/latest";
+let updater = null, update = { state: "idle" };
+const tellUpdate = (u) => { update = { ...update, ...u }; if (win && !win.isDestroyed()) win.webContents.send("kimilm:update", update); return update; };
+const canInstall = () => app.isPackaged && process.platform === "win32";
+function newer(a, b) {
+  const [x, y] = [a, b].map((v) => String(v).replace(/^v/, "").split(".").map(Number));
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+function getUpdater() {
+  if (updater) return updater;
+  updater = require("electron-updater").autoUpdater;
+  updater.autoDownload = false;
+  updater.autoInstallOnAppQuit = false;
+  updater.on("download-progress", (p) => tellUpdate({ state: "downloading", percent: Math.round(p.percent) }));
+  updater.on("update-downloaded", () => tellUpdate({ state: "ready" }));
+  updater.on("error", (err) => { log(`update: ${err && err.message}`); if (update.state === "downloading") tellUpdate({ state: "failed", error: String((err && err.message) || err).slice(0, 200) }); });
+  return updater;
+}
+async function checkUpdate() {
+  if (process.env.KIMIOS_SESSION === "1" || fs.existsSync("/usr/libexec/kimios")) return tellUpdate({ state: "kimios" });
+  tellUpdate({ state: "checking", error: "" });
+  try {
+    let version;
+    if (canInstall()) {
+      const r = await getUpdater().checkForUpdates();
+      version = r && r.updateInfo && r.updateInfo.version;
+    } else {
+      const r = await fetch("https://api.github.com/repos/kiplabat/KimiLM/releases/latest", { headers: { Accept: "application/vnd.github+json" } });
+      if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
+      version = (await r.json()).tag_name;
+    }
+    return tellUpdate(newer(version, app.getVersion()) ? { state: "available", version: String(version).replace(/^v/, ""), installs: canInstall() } : { state: "current" });
+  } catch (err) {
+    log(`update: ${err.message}`);
+    return tellUpdate({ state: "failed", error: String(err.message).slice(0, 200) });
+  }
+}
+ipcMain.handle("kimilm:update-state", () => update);
+ipcMain.handle("kimilm:update-check", () => checkUpdate());
+ipcMain.handle("kimilm:update-get", async () => {
+  if (!canInstall()) { shell.openExternal(RELEASES); return update; }
+  tellUpdate({ state: "downloading", percent: 0 });
+  getUpdater().downloadUpdate().catch(() => {});            // (its error event says why)
+  return update;
+});
+ipcMain.handle("kimilm:update-install", async () => {
+  if (update.state !== "ready") return;
+  quitting = true;
+  await stopEngine();                                       // its files are replaced: it must be gone first
+  engine = null;
+  getUpdater().quitAndInstall(false, true);
+});
+function watchUpdates() {
+  const look = () => {
+    if (prefs().checkUpdates !== true || Date.now() - Number(prefs().updateLooked || 0) < 20 * 3600 * 1000) return;
+    savePrefs({ updateLooked: Date.now() });
+    checkUpdate().then((u) => { if (u.state === "available" && Notification.isSupported()) { const n = new Notification({ title: `KimiLM ${u.version} is out`, body: "Settings → About" }); n.on("click", showWindow); n.show(); } });
+  };
+  setTimeout(look, 60000);
+  setInterval(look, 3600 * 1000);
+}
+
 // ------------------------------------------------------------------ an app tried off screen (2.35.0)
 // `kimilm --kimilm-preview=<url> --kimilm-preview-out=<file> --kimilm-preview-shot=<png>`: the engine opens an app's preview page
 // (engine/kimilm/app_preview.py) when the computer has no Chrome-like browser to run headless. This start is separate
@@ -499,6 +566,7 @@ if (previewUrl) {
     });
     if (!kimiosSession) createTray();
     watchWork();
+    watchUpdates();
     const solo = appFromArgs(process.argv);       // 2.34.0: started from an app's entry: that app, the main window hidden
     const hidden = process.argv.includes("--hidden") || prefs().startHidden || (!!solo && !kimiosSession);
     createWindow(!hidden);

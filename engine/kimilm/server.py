@@ -7,6 +7,7 @@ import mimetypes
 import os
 import re
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, File, Request, UploadFile, WebSocket
@@ -125,7 +126,7 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         from . import confine
         # code_confinement (2.48.0, read only): the kernel's Landlock version, 0 where code cannot be confined
         return {**{r["key"]: r["value"] for r in a.db.all("SELECT * FROM settings")},
-                "code_confinement": confine.available()}
+                "code_confinement": confine.available(), "code_confinement_kind": confine.kind()}
 
     @api.put("/api/settings")
     async def put_settings(request: Request):
@@ -135,7 +136,7 @@ def create_app(data_dir=None, resources_dir=None, token=None):
             if key == "hf_token":
                 a.secrets.set("hf_token", value)
                 continue
-            if key == "code_confinement":          # read only: what this computer can do, not a setting
+            if key in ("code_confinement", "code_confinement_kind", "phones"):          # read only: what this computer can do, not a setting
                 continue
             if key == "models_dir" and value:
                 if drive_absent(value):
@@ -979,6 +980,24 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         return {"ok": True}
 
     # ------------------------------------------------------------------ sound (2.12.0)
+    # ------------------------------------------------------------------ phones (2.62.0; the page they use: phone.py)
+    @api.get("/api/phone")
+    async def phone_status():
+        return await asyncio.to_thread(A().phone.status)
+
+    @api.put("/api/phone")
+    async def phone_configure(request: Request):
+        return await A().phone.configure(await body(request))
+
+    @api.post("/api/phone/code")
+    async def phone_code():
+        return A().phone.new_code()
+
+    @api.delete("/api/phone/{phone_id}")
+    async def phone_remove(phone_id: str):
+        A().phone.remove(phone_id)
+        return A().phone.status()
+
     # ------------------------------------------------------------------ talking with Kimi (2.61.0)
     @api.websocket("/api/voice/live")
     async def voice_live(socket: WebSocket):
@@ -1004,7 +1023,41 @@ def create_app(data_dir=None, resources_dir=None, token=None):
     @api.post("/api/voice/learn")
     async def voice_learn(request: Request):
         """{"audio": a recording of the user saying "Hey Kimi"}: how it is heard, kept when it was not known yet."""
-        return await A().live.learn((await body(request))["audio"])
+        audio = Path((await body(request))["audio"])
+        try:
+            return await A().live.learn(audio)
+        finally:                                          # 2.62.0: a recording made for this is not kept
+            if audio.resolve().is_relative_to((A().paths.data / "sound" / "uploads").resolve()):
+                audio.unlink(missing_ok=True)
+
+    @api.post("/api/music/learn")
+    async def music_learn():
+        """2.65.0: learn the songs of the music folders (setting music_folders), so that they are known when heard."""
+        A().music.index()
+        return A().music.status()
+
+    # ------------------------------------------------------------------ the calendar on this computer (2.63.0)
+    @api.get("/api/diary")
+    async def diary_list():
+        a = A()
+        return {"events": [{**e, "past": a.diary.end(e) < datetime.now().isoformat()} for e in a.diary.all()], "file": str(a.paths.data / "calendar.ics")}
+
+    @api.post("/api/diary")
+    async def diary_add(request: Request):
+        """{title, when: "tomorrow at 3 pm" or 2027-01-05 15:00, minutes, people, place, remind}"""
+        from .diary import moment
+        data = await body(request)
+        got = moment(str(data.get("when") or ""))
+        if not got:
+            raise ValueError("Say a day and a time, such as tomorrow at 3 pm")
+        row, clash = A().diary.add(data.get("title"), got[0], data.get("minutes") if data.get("minutes") is not None else got[1],
+                                   data.get("people") or "", data.get("place") or "", data.get("remind") if data.get("remind") is not None else 10)
+        return {"event": row, "clash": clash}
+
+    @api.delete("/api/diary/{event_id}")
+    async def diary_remove(event_id: str):
+        A().diary.remove(event_id)
+        return {"ok": True}
 
     @api.get("/api/sound")
     async def sound_overview():
@@ -1366,6 +1419,18 @@ def create_app(data_dir=None, resources_dir=None, token=None):
     async def evals_run(request: Request):
         data = await body(request)
         return A().evals.start(model=data.get("model"), only=data.get("only") or data.get("skills"))
+
+    @api.get("/api/exam")
+    async def exam_view():
+        """2.64.0: the quick test of every model: what it is good and weak at, and the one running now."""
+        a = A()
+        return {"models": a.exam.view(), "current": a.exam.current, "untested": a.exam.untested()}
+
+    @api.post("/api/exam")
+    async def exam_start(request: Request):
+        """{"models": [ids]}; without it, every model that was never tested (or all of them, when all were)."""
+        data = await body(request) if request.headers.get("content-length") not in (None, "0") else {}
+        return A().exam.start((data or {}).get("models"))
 
     @api.get("/api/abilities")
     async def abilities_view():

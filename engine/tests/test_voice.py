@@ -101,6 +101,13 @@ def engine(tmp_path_factory):
     env = {**env, "KIMILM_TOKEN": "t", "KIMILM_LLAMA_SERVER": str(llama), "KIMILM_SECRETS": "file",
            "KIMILM_VOICE_WORKER": str(HERE / "fake_voice_worker.py"), "KIMILM_SOUND_LIBRARY": "2.0.1", "KIMILM_DEV_API_PORT": str(free_port()),
            "KIMILM_NO_APP_PREVIEW_ON_START": "1"}
+    stand = data / "bin"                                      # 2.63.0: programs of the computer that spoken requests use
+    stand.mkdir()
+    for name, body in (("pactl", 'case "$*" in *list*) echo \'[{"name": "speakers", "description": "Speakers", "volume": {"l": {"value_percent": "40%"}}, "mute": false}]\';; '
+                                 '*get-default*) echo speakers;; esac'), ("gtk-launch", ""), ("busctl", "")):
+        (stand / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{stand}/asked.txt"\n{body}\n')
+        (stand / name).chmod(0o755)
+    env["PATH"] = str(stand) + os.pathsep + env.get("PATH", "")
     proc = subprocess.Popen([sys.executable, "-m", "kimilm", "serve", "--port", "0", "--data-dir", str(data)], cwd=HERE.parent, env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     for line in proc.stdout:
@@ -115,7 +122,7 @@ def engine(tmp_path_factory):
     db = DB(next(data.glob("*.sqlite*")) if list(data.glob("*.sqlite*")) else next(data.glob("*.db")))
     for key, role, family in (("moonshine-base-en", "ear", "moonshine"), ("wake-zipformer", "wake", "kws"), ("kokoro-v1", "tts", "kokoro")):
         db.insert("sound_models", {"id": key, "kind": "local", "role": role, "family": family, "name": key, "path": str(data), "added": key})
-    yield {"client": client, "port": port, "data": data}
+    yield {"client": client, "port": port, "data": data, "bin": stand}
     try:
         client.post("/api/shutdown")
     except httpx.HTTPError:
@@ -165,7 +172,7 @@ class Talk:
 
     def speak(self, text, **data):
         self.ear("speech", over=False)
-        self.ear("utterance", text=text, seconds=1, woken=data.get("woken", False), more=False)
+        self.ear("utterance", text=text, seconds=1, more=False, **{"woken": False, **data})
 
     def quiet(self):
         self.read(lambda m: m["type"] == "phase" and m["phase"] == "listening") if self.phase != "listening" else None
@@ -265,35 +272,47 @@ def test_work_is_started_after_a_spoken_yes_and_not_after_a_no(engine):
     t.ws.close()
 
 
-def test_what_is_said_goes_into_the_open_chat_and_a_spoken_turn_has_a_short_list_of_tools(engine):
+def replies(c, chat, n, seconds=12):
+    for _ in range(seconds * 10):
+        msgs = c.get(f"/api/chats/{chat}").json()["messages"]
+        if len(msgs) >= n and msgs[n - 1]["role"] == "assistant":
+            return msgs
+        time.sleep(0.1)
+    raise AssertionError(msgs)
+
+
+def test_what_is_said_goes_into_the_open_chat_and_a_spoken_turn_has_one_tool_for_all(engine):
     c = engine["client"]
     chat = c.post("/api/chats", json={"harness": "agent"}).json()["id"]
     t = Talk(engine)
     t.ws.send(json.dumps({"type": "page", "page": "chat", "id": chat}))
     t.quiet()
-    t.speak("name your tools")
+    t.speak("name your tools and look at the files of the project")
     t.read(lambda m: m["type"] == "sent" and m["chat_id"] == chat)
     t.said("TOOLS")
-    for _ in range(50):
-        msgs = c.get(f"/api/chats/{chat}").json()["messages"]
-        if len(msgs) > 1:
-            break
-        time.sleep(0.1)
-    names = msgs[1]["content"].split("||")[0]
-    assert "open_page" in names and "run_python" not in names and "web_search" not in names      # what the words do not call for
+    names = replies(c, chat, 2)[1]["content"]
+    assert "read_file" in names and "Tools not loaded" not in names
+    # a name written wrongly is answered with the close ones, not with a failure; and others are found on asking
+    t.quiet()
+    t.speak("Kimi, wrong tool please")
+    t.said("There is no tool")
+    t.quiet()
+    t.speak("Kimi, find another way for me")
+    t.said("Tools:")
     t.ws.close()
+    n = len(replies(c, chat, 6))                          # the last answer is saved a moment after it is heard
     c.post(f"/api/chats/{chat}/messages", json={"text": "name your tools again"})
-    for _ in range(80):
-        msgs = c.get(f"/api/chats/{chat}").json()["messages"]
-        if len(msgs) > 3:
-            break
-        time.sleep(0.1)
-    assert "open_page" not in msgs[3]["content"].split("||")[0] and "run_python" in msgs[3]["content"]      # typed: as before
+    typed = replies(c, chat, n + 2)[-1]["content"]
+    assert "run_python" in typed.split("||")[0] and "sound_volume" not in typed.split("||")[0]          # typed: as before
 
 
 def test_teaching_the_wake_phrase(engine, tmp_path):
     c = engine["client"]
     said = lambda text: (tmp_path / "a.txt").write_text(text) and c.post("/api/voice/learn", json={"audio": str(tmp_path / "a.txt")}).json()   # noqa: E731
+    mine = engine["data"] / "sound" / "uploads" / "take.webm"
+    mine.parent.mkdir(parents=True, exist_ok=True)
+    mine.write_text("Hey Kimi.")
+    assert c.post("/api/voice/learn", json={"audio": str(mine)}).json()["known"] and not mine.exists()      # not kept
     assert said("Hey Kimi.")["known"] and not said("Hey Kimi.")["added"]
     r = said("Hey, can me")
     assert r["added"] and r["spellings"] == ["hey can me"] and said("Hey can me!")["known"]

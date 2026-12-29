@@ -537,6 +537,7 @@ async def answer_dialog(ctx, accept, text=None):
 
 # ---------------------------------------------------------------------- the tools every browsing agent has
 async def browser_open(ctx, url):
+    await ctx.outside(url)
     if not re.match(r"https?://", url or ""):
         raise ToolError("Give a full http(s) URL")
     state(ctx)["dialog"] = None

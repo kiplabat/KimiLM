@@ -10,7 +10,7 @@ import json
 from ..devices import DeviceError
 from . import Tool, ToolError
 
-PHYSICAL = Tool("device_physical", "", {}, None, "devices", changes=True,
+PHYSICAL = Tool("device_physical", "", {}, None, "devices", changes=True, physical=True,
                 label="Control a device that may move or switch something")
 CHANGE = Tool("device_change", "", {}, None, "devices", changes=True, label="Change something on a device")
 

@@ -404,7 +404,7 @@ def test_loop_guard_stops_a_looping_agent(engine):
     assert wait_job(c, job["job_id"])["status"] == "done"
     msg = last_assistant(c, chat["id"])
     tools = [s for s in msg["meta"]["steps"] if s["type"] == "tool"]
-    assert tools[0]["ok"] and all(s.get("blocked") for s in tools[1:]) and len(tools) <= 8
+    assert tools[0]["ok"] and all(s.get("blocked") for s in tools[1:]) and len(tools) <= 14          # stopped, sent another way once (2.64.0), stopped
     assert "repeating" in msg["meta"]["guard"] or "nothing new" in msg["meta"]["guard"]
     assert any(s["type"] == "note" and "Stopped using tools" in s["text"] for s in msg["meta"]["steps"])
 
@@ -3053,7 +3053,7 @@ def test_sound_helpers_numbers_scripts_files_and_the_catalogue(tmp_path):
         if m["role"] == "music":                       # four files from one Hugging Face repository
             assert [p["slot"] for p in m["hf"]] == ["lm", "dit", "encoder", "vae"] and m["family"] == "ace"
         else:
-            assert m["url"].startswith(RELEASES) and m["url"].endswith(".tar.bz2") and m["role"] in ("tts", "stt", "clone", "ear", "wake")
+            assert m["url"].startswith(RELEASES) and m["url"].endswith((".tar.bz2", ".onnx")) and m["role"] in ("tts", "stt", "clone", "ear", "wake", "room", "who", "parts")
     kokoro = next(m for m in CATALOG if m["key"] == "kokoro-v1")["voices"]
     assert (kokoro[3]["speaker"], kokoro[26]["speaker"], kokoro[53]["speaker"]) == ("af_heart", "bm_george", "em_santa")
     assert sum(not v.get("needs_espeak") for v in kokoro) == 36 and kokoro[28]["language"] == "Spanish"
@@ -4226,7 +4226,8 @@ def test_your_own_voice_is_recorded_sentence_by_sentence_checked_kept_and_change
     assert "Labatt, calm" not in {v["name"] for v in c.get("/api/sound").json()["voices"]}
     # agents use voices; none of their tools makes, changes or deletes one
     from kimilm.tools import builtin_tools
-    assert [t.name for t in builtin_tools() if "voice" in t.name] == ["list_voices"]
+    # (2.65.0: remember_voice and forget_voice are about knowing who talks; nothing there can speak with that voice)
+    assert [t.name for t in builtin_tools() if "voice" in t.name and t.name not in ("remember_voice", "forget_voice")] == ["list_voices"]
 
 
 def test_a_take_is_measured_and_judged_and_its_best_second_found():

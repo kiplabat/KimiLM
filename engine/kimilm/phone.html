@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>KimiLM</title>
+<style>
+:root{--coral:#E8492A;--paper:#F7F5F2;--card:#fff;--line:#E6DFD7;--text:#2B211B;--soft:#6E5A4C;--mine:#FDEBE4;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--coral:#FF7452;--paper:#171310;--card:#211B17;--line:#3A312A;--text:#F3ECE6;--soft:#B9A796;--mine:#3A241C}}
+*{box-sizing:border-box}html,body{height:100%;margin:0}body{font:16px/1.45 system-ui,sans-serif;background:var(--paper);color:var(--text);display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:8px;padding:calc(10px + env(safe-area-inset-top)) 12px 10px;border-bottom:1px solid var(--line);background:var(--card)}
+header h1{font-size:17px;margin:0;flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:12px;padding:10px 14px;min-height:44px}
+button.main{background:var(--coral);border-color:var(--coral);color:#fff;font-weight:600}button:disabled{opacity:.5}
+main{flex:1;overflow:auto;padding:12px;overscroll-behavior:contain}
+.row{display:block;width:100%;text-align:left;background:var(--card);margin-bottom:8px;border-radius:14px;padding:12px 14px;overflow:hidden;text-overflow:ellipsis}
+.row small,.soft{color:var(--soft);font-size:14px}.dot{display:inline-block;width:9px;height:9px;border-radius:9px;background:var(--coral);margin-right:7px;animation:p 1.2s infinite}@keyframes p{50%{opacity:.3}}
+.msg{max-width:92%;margin:0 0 10px;padding:10px 13px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--card);border:1px solid var(--line)}
+.msg.user{margin-left:auto;background:var(--mine);border-color:transparent}.ask{border:2px solid var(--coral);border-radius:16px;padding:12px;margin-bottom:10px;background:var(--card)}
+.ask div{overflow-wrap:anywhere}.ask p{display:flex;gap:8px;margin:10px 0 0}.ask button{flex:1}
+form{display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--card)}
+textarea,input{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:11px 13px;flex:1;min-width:0;resize:none;max-height:35vh}
+h2{font-size:15px;color:var(--soft);margin:14px 2px 8px;font-weight:600}#pair{max-width:420px;margin:8vh auto 0;display:grid;gap:12px;padding:0 16px}[hidden]{display:none!important}
+</style></head><body>
+<section id="pair" hidden><h1>Pair this phone</h1><p class="soft">On the computer: KimiLM, Settings, Phone, Pair a phone. Then scan the picture or type the code.</p>
+<input id="code" placeholder="Code" autocapitalize="characters" autocomplete="off" aria-label="Code"><input id="name" placeholder="A name for this phone" maxlength="40" aria-label="A name for this phone"><button class="main" id="dopair">Pair</button><p id="perr" role="alert"></p></section>
+<header id="head" hidden><button id="back" aria-label="Back" hidden>‹</button><h1 id="title">KimiLM</h1><button id="stop" hidden>Stop</button><button id="new">New</button></header>
+<main id="main" hidden></main><form id="form" hidden><textarea id="text" rows="1" placeholder="Message Kimi" aria-label="Message"></textarea><button class="main">Send</button></form>
+<script>
+const $=i=>document.getElementById(i),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+let open=null,live="",es=null,timer=null,doing="";
+async function call(p,b){const r=await fetch(p,b===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});if(r.status===401){pairing();throw Error("Not paired")}const d=r.status===204?{}:await r.json();if(!r.ok)throw Error(d.error||"Failed");return d}
+function pairing(){es&&es.close();es=null;for(const i of["head","main","form"])$(i).hidden=true;$("pair").hidden=false;const c=location.hash.slice(1);if(c)$("code").value=c;history.replaceState(null,"","/");$("name").value=/iPhone/.test(navigator.userAgent)?"iPhone":/iPad/.test(navigator.userAgent)?"iPad":/Android/.test(navigator.userAgent)?"Android phone":"Phone"}
+$("dopair").onclick=async()=>{$("dopair").disabled=true;try{const r=await fetch("/pair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value,name:$("name").value})});const d=await r.json();if(!r.ok)throw Error(d.error);start()}catch(e){$("perr").textContent=e.message}$("dopair").disabled=false};
+function asks(list,box){for(const a of list){const d=el("div","ask");d.append(el("strong",0,"Kimi asks"),el("div",0,a.what));const p=el("p");if(a.here){const y=el("button","main","Allow");y.onclick=()=>answer(a.id,true);p.append(y)}else d.append(el("div","soft","Approve this one on the computer."));const n=el("button",0,"Decline");n.onclick=()=>answer(a.id,false);p.append(n);d.append(p);box.append(d)}}
+async function answer(id,allow){try{await call("/approve",{id,allow})}catch(e){alert(e.message)}draw()}
+async function draw(){const m=$("main");let d;try{d=await call(open?"/chat/"+encodeURIComponent(open):"/state")}catch(e){if(open&&/not found/.test(e.message)){open=null;draw()}return}
+ const low=m.scrollHeight-m.scrollTop-m.clientHeight<90,box=document.createDocumentFragment();$("back").hidden=!open;$("title").textContent=open?d.title:"KimiLM";$("stop").hidden=!(open&&d.running);
+ if(open==null){asks(d.asks,box);const work=d.jobs.filter(j=>j.kind!=="chat");if(work.length){box.append(el("h2",0,"Working"));for(const j of work){const r=el("button","row");r.append(el("span","dot"),j.title);if(j.chat_id)r.onclick=()=>go(j.chat_id);box.append(r)}}
+  box.append(el("h2",0,"Chats"));for(const c of d.chats){const r=el("button","row");if(c.running)r.append(el("span","dot"));r.append(c.title||"New chat");r.onclick=()=>go(c.id);box.append(r)}if(!d.chats.length)box.append(el("p","soft","No chats yet. Write to Kimi below."));
+  const out=el("button",0,"Unpair this phone");out.style.marginTop="18px";out.onclick=async()=>{if(confirm("Unpair this phone?")){await call("/leave",{});pairing()}};box.append(out)}
+ else{for(const x of d.messages){const e=el("div","msg "+x.role,x.text||(x.error?"Something went wrong: "+x.error:x.stopped?"(stopped)":""));if(x.steps)e.append(el("div","soft",x.steps+(x.steps===1?" step":" steps")));box.append(e)}asks(d.asks,box);
+  if(d.running){const e=el("div","msg assistant");e.id="live";e.append(el("span","dot"),el("span",0,live||doing||"Thinking…"));box.append(e)}}
+ m.replaceChildren(box);if(open&&(low||live===""))m.scrollTop=m.scrollHeight}
+const soon=()=>{clearTimeout(timer);timer=setTimeout(draw,150)};
+function go(id){open=id;live="";doing="";draw()}
+function listen(){es=new EventSource("/events");es.onmessage=m=>{const e=JSON.parse(m.data);if(e.t==="token"||e.t==="text_replace"){if(e.chat_id!==open)return;live=e.t==="token"?live+e.text:e.text||"";const l=$("live"),M=$("main");if(l){l.lastChild.textContent=live;if(M.scrollHeight-M.scrollTop-M.clientHeight<140)M.scrollTop=M.scrollHeight}else soon()}
+ else{if(e.chat_id===open&&e.what==="tool_call")doing=e.label;if(e.what==="assistant_end"||e.what==="assistant_start"){if(e.chat_id===open){live="";doing=""}}soon()}};es.onerror=()=>{if(es&&es.readyState===2){es=null;setTimeout(()=>{if($("pair").hidden)listen();soon()},3000)}}}
+$("back").onclick=()=>go(null);$("new").onclick=()=>{go(null);$("text").focus()};$("stop").onclick=()=>call("/stop",{chat_id:open}).then(soon);
+$("form").onsubmit=async e=>{e.preventDefault();const t=$("text").value.trim();if(!t)return;$("text").value="";try{const r=await call("/send",{chat_id:open,text:t});live="";open=r.chat_id;draw()}catch(x){$("text").value=t;alert(x.message)}};
+$("text").oninput=e=>{e.target.style.height="auto";e.target.style.height=e.target.scrollHeight+"px"};
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&$("pair").hidden)draw()});
+async function start(){try{await call("/state")}catch(e){return}history.replaceState(null,"","/");$("pair").hidden=true;for(const i of["head","main","form"])$(i).hidden=false;draw();if(!es)listen()}
+start();
+</script></body></html>
