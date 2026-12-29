@@ -421,6 +421,7 @@ def resolve_tool(tools, name):
 
 
 class Turn:
+    voice = None                                  # 2.61.0: set when the message was spoken (live.py)
     def __init__(self, app, chat_id, job):
         self.app, self.db = app, app.db
         self.job = job
@@ -467,6 +468,7 @@ class Turn:
         self.flagged = None                       # the register entry this agent wrote, once it could not finish
         self.guard = LoopGuard(self)
         self.ctx_need = 0                         # context this turn found it needs (it ran out once): 2.26.0
+        self.voice = (job.get("payload") or {}).get("voice")      # 2.61.0: spoken (live.py): {"heard": what of an interrupted answer}
         self._room = None                         # tokens of the model's shared context this turn booked (2.55.0)
 
     # ------------------------------------------------------------------ approving on its own (2.29.0)
@@ -781,6 +783,8 @@ class Turn:
         # the video tools are always there: a video from pictures, narration and music needs no video model
         if self.chat.get("parent_chat_id"):   # agents in a team do not start their own teams
             groups.discard("agents")
+        if self.voice is not None and self.harness.get("mode", "agent") in ("agent", "planner"):      # 2.61.0: spoken: what the windows do, by tools
+            groups.add("control")
         groups = self.fit_groups(groups)
         if self.db.setting("install_programs", True):     # 2.29.0: every agent can install what it lacks
             groups |= set(ALWAYS)
@@ -831,7 +835,9 @@ class Turn:
         keep = set()
         for g in groups:
             words = "|".join(w for w in (KIT_WORDS.get(g), CHAT_WORDS.get(g), re.escape(g)) if w)
-            if g in CORE_GROUPS or re.search(words, text, re.I) or (g == "vision" and seen) \
+            # 2.61.0: a spoken turn has the core only when its words call for it too: a person who talks waits for
+            # every token of the tool list to be read
+            if g == "control" or (g in CORE_GROUPS and self.voice is None) or re.search(words, text, re.I) or (g == "vision" and seen) \
                     or (g == "memory" and self.chat.get("project_id")):      # a project's notes and files
                 keep.add(g)
         self.left_out = sorted(g for g in groups if g not in keep and g not in ALWAYS)
@@ -841,14 +847,18 @@ class Turn:
         if self.harness.get("mode") == "chat":
             return []
         groups = self.tool_groups()
+        if self.voice is not None and not groups & {"python", "files"}:
+            groups = groups - set(ALWAYS)
         tools = [t for t in builtin_tools() if t.group in groups]
-        if getattr(self, "left_out", None):       # a fitted list: the core first, so that fitted lists start the same
+        if self.voice is not None:                # spoken: KimiLM's own controls first, they are in every such list
+            tools.sort(key=lambda t: t.group != "control")
+        elif getattr(self, "left_out", None):       # a fitted list: the core first, so that fitted lists start the same
             tools.sort(key=lambda t: t.group not in CORE_GROUPS)
         # 2.47.0: an agent can call a skill at any time. Reading a skill changes nothing, so the two tools that
         # load one come with every agent that has tools at all, whatever its harness's groups or the kit its step
         # was given (saving skills stays with the "skills" group). The prompt then lists the skills by name.
         self.skills_added = False
-        if tools and "skills" not in groups and self.db.setting("skills_any_time", True) and self.app.skills.enabled():
+        if tools and "skills" not in groups and self.voice is None and self.db.setting("skills_any_time", True) and self.app.skills.enabled():
             tools += [t for t in builtin_tools() if t.name in SKILL_READERS]
             self.skills_added = True
         if "sound" in groups:                      # only the sound tools that have a model to work with
@@ -1510,6 +1520,12 @@ class Turn:
                 parts.append(ROUTINE_HINT.format(when=when))
             if (self.db.get("schedules", sid) or {}).get("trigger"):
                 parts.append(TRIGGER_HINT)
+        if self.voice is not None:
+            from .live import MANNER
+            parts.append(MANNER)
+            if self.voice.get("heard") is not None:
+                parts.append("The user interrupted your last answer." + (f" They heard it up to: “{self.voice['heard']}”"
+                             if self.voice["heard"] else " They heard nothing of it."))
         if self.tool_map and getattr(self, "left_out", None):
             parts.append("Tools not loaded for this request: " + ", ".join(
                 f"{g} ({GROUPS[g].split(':')[0].split('(')[0].strip().lower()})" for g in self.left_out if g in GROUPS)
@@ -1678,7 +1694,7 @@ class Turn:
         stopped (_lead: what was written so far, _part: how many times it was continued), up to the setting
         'continue_replies'; a tool call cut off in the middle of its arguments is written again once with three
         times the room (_room); and a model that thought and then wrote nothing is asked again without thinking."""
-        thinking = (bool(self.chat.get("thinking")) or bool(self.harness.get("thinking"))) and not _no_think
+        thinking = (bool(self.chat.get("thinking")) or bool(self.harness.get("thinking"))) and not _no_think and self.voice is None
         buffer = []
         await self.before_model_call(messages)
         self.stats["model_calls"] += 1

@@ -738,3 +738,20 @@ a.btn { text-decoration: none; color: var(--text); }
 .trigger-row { flex-wrap: wrap; }
 .trigger-row > .grow { flex: 1 1 280px; min-width: 0; }
 .trigger-event { padding: 3px 0; border-top: 1px solid var(--line); }
+
+/* 2.61.0: talking with Kimi */
+.talk-button { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); cursor: pointer; font-weight: 500; text-align: left; }
+.talk-button:hover, .talk-button.on { border-color: var(--coral); }
+.orb { width: 14px; height: 14px; border-radius: 50%; flex: none; border: 0; background: radial-gradient(circle at 35% 30%, #FFC9A3, var(--coral) 60%, var(--ember)); transition: transform .2s, opacity .2s; }
+.orb-big { width: 34px; height: 34px; } .orb-hero { width: 92px; height: 92px; color: white; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.orb-off, .orb-asleep { opacity: .75; } .orb-starting { opacity: .5; }
+.orb-listening { animation: orb-breathe 2.4s ease-in-out infinite; } .orb-hearing { animation: orb-breathe .9s ease-in-out infinite; }
+.orb-thinking { animation: orb-think 1.3s ease-in-out infinite; } .orb-speaking { animation: orb-speak .55s ease-in-out infinite alternate; }
+@keyframes orb-breathe { 50% { transform: scale(1.1); box-shadow: 0 0 0 6px rgba(255, 92, 58, .15); } }
+@keyframes orb-think { 50% { opacity: .45; } }
+@keyframes orb-speak { from { transform: scale(.94); } to { transform: scale(1.08); box-shadow: 0 0 0 8px rgba(255, 171, 64, .2); } }
+@media (prefers-reduced-motion: reduce) { .orb { animation: none; } }
+.talk-bar { position: fixed; left: calc(var(--side-w, 268px) + (100vw - var(--side-w, 268px)) / 2); transform: translateX(-50%); bottom: 18px; z-index: 55; width: min(620px, calc(100vw - var(--side-w, 268px) - 40px)); display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 18px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 8px 30px rgba(43, 33, 27, .18); }
+.talk-line { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.talk-hero { display: flex; align-items: center; gap: 22px; }
+.talk-say { display: flex; flex-wrap: wrap; gap: 8px; } .talk-say span { background: var(--surface-2); border-radius: 99px; padding: 5px 12px; }

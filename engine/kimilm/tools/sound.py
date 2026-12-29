@@ -37,7 +37,7 @@ def _show(ctx, record):
 async def list_voices(ctx):
     voices = [v for v in ctx.app.sound.voices() if v["ready"]]
     if not voices:
-        raise ToolError("No voice is set up. Tell the user to open Sound → Models.")
+        raise ToolError("No voice is set up. Tell the user to open Audio → Models.")
     lines = [f"- {v['name']} ({', '.join(x for x in (v['language'], v['gender'], 'the user’s recording' if v['kind'] == 'recording' else '', 'online' if v['kind'] == 'online' else '') if x)})"
              + (" [default]" if v["default"] else "") for v in voices[:80]]
     return "Voices (use the name):\n" + "\n".join(lines)

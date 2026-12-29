@@ -165,8 +165,8 @@ async def make(app, *, sources=(), text="", minutes=5, style="conversation", hos
     status, track = app.jobs.reporter(on_status, job_id)
     sound = app.sound
     if not sound.can()["tts"]:
-        raise SoundError("No voice is set up yet. Open Sound → Voices & models and download Kokoro (or press "
-                         "“Get ready” in Sound → Podcast).")
+        raise SoundError("No voice is set up yet. Open Audio → Voices & models and download Kokoro (or press "
+                         "“Get ready” in Audio → Podcast).")
     style = style if style in STYLES else "conversation"
     minutes = max(1, min(30, float(minutes or 5)))
     a, b = (list(hosts or []) + ["Alex", "Sam"])[:2] if len(hosts or []) < 2 else list(hosts)[:2]

@@ -263,7 +263,7 @@ export function VoiceDetail({ id, onClose, fresh }: { id: string; onClose: () =>
   );
 }
 
-// The voices from recordings, in Sound → Voices & models.
+// The voices from recordings, in Audio → Voices & models.
 export function MyVoices({ state, reload, onFile }: { state: any; reload: () => void; onFile: () => void }) {
   const [voices, setVoices] = useState<any[] | null>(null);
   const [guided, setGuided] = useState(false);

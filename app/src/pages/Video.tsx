@@ -199,7 +199,7 @@ function Change({ state, jobs, library, forget }: any) {
             <span className="small muted">volume</span><input type="range" min={0.05} max={1} step={0.05} value={volume} onChange={(e) => setVolume(Number(e.target.value))} /><span className="small">{Math.round(volume * 100)}%</span>
             <button className="icon-btn" onClick={() => setSound(null)}><X size={14} /></button></>}
         </div>
-        <Toggle checked={subtitles} onChange={setSubtitles} disabled={!state.can.subtitles} label={state.can.subtitles ? "Subtitles, written from what is said in the video" : "Subtitles need a transcription model (Sound → Voices & models)"} />
+        <Toggle checked={subtitles} onChange={setSubtitles} disabled={!state.can.subtitles} label={state.can.subtitles ? "Subtitles, written from what is said in the video" : "Subtitles need a transcription model (Audio → Voices & models)"} />
         <Field label="Shape"><select className="input narrow-auto" value={shape} onChange={(e) => setShape(e.target.value)}><option value="">As the video is</option>{Object.keys(state.shapes).map((k) => <option key={k} value={k}>{SHAPE_NAME[k] || k}</option>)}</select></Field>
         <div><Button kind="primary" icon={<Scissors size={14} />} disabled={!clips.length} onClick={run}>{clips.length > 1 ? `Join ${clips.length} videos` : "Make the new video"}{total ? ` (${mmss(total)})` : ""}</Button></div>
       </div>
@@ -327,7 +327,7 @@ function Models({ state, reload }: any) {
     <div className="stack">
       <div className="card stack-s">
         <b>Videos from scenes need no video model</b>
-        <div className="small muted">Make uses the image model (Images), the voices and the music model (Sound), and puts the video together itself with the media library that ships with KimiLM (H.264 video, AAC sound).</div>
+        <div className="small muted">Make uses the image model (Images), the voices and the music model (Audio), and puts the video together itself with the media library that ships with KimiLM (H.264 video, AAC sound).</div>
       </div>
       <div className="card stack-s">
         <div className="row gap-s"><Cpu size={16} /><b>A video model on this computer</b></div>

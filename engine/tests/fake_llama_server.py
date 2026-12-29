@@ -298,6 +298,13 @@ def decide(body):
             "for a in answers:\n    print(str(a).strip()[-12:])\n")})}
     if "You stopped without writing your result" in text:        # 2.47.0: the app asks for the missing result
         return {"text": "" if "stays silent" in users else "The result: the note says hello."}
+    if "tell me a long story" in text.lower():                  # 2.61.0: time to interrupt it
+        return {"text": "Once upon a time, a small fox lived by the river. " + " ".join(
+            f"On day {w} the fox walked to the {p} and met a friend." for w, p in zip(
+                "one two three four five six seven eight nine ten".split(), "hill lake forest bridge farm mill tower garden market harbour".split())),
+                "delay": 0.05}
+    if "what did i miss" in text.lower():
+        return {"text": "Interrupted." if "interrupted your last answer" in text else "Nothing was interrupted."}
     if "recite the long list" in users:                          # a reply longer than its room (2.47.0)
         said = sum(text_of(m.get("content")).count("item-") for m in msgs if m["role"] == "assistant")
         room = int(body.get("max_tokens") or 2048)
@@ -345,6 +352,13 @@ def decide(body):
             if m.group(1):
                 args["timeout"] = int(m.group(1))
             return {"tool": ("run_python", args)}
+        said = text.lower()                                              # talking (2.61.0)
+        if "start a long running task" in said.replace("-", " ") and "start_long_task" in tools:
+            return {"tool": ("start_long_task", {"task": "Long task: collect the prices"})}
+        if "keep listening longer" in said and "change_setting" in tools:
+            return {"tool": ("change_setting", {"name": "voice_follow_seconds", "value": "20"})}
+        if "every morning" in said and "create_schedule" in tools:
+            return {"tool": ("create_schedule", {"name": "Morning news", "prompt": "Tell me the news", "when": "every day at 08:00"})}
         if "list files" in text and "list_files" in tools:
             return {"tool": ("list_files", {"path": "."})}
         if "write" in text and "write_file" in tools:
