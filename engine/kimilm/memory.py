@@ -158,6 +158,8 @@ class Memory:
                 if not self.app.jobs.busy_with_model():
                     break
                 await asyncio.sleep(5)
+            if not self.db.setting("learn_enabled", True):       # 2.65.1: switched off while it waited
+                return
             await self.learn(chat_id)
         except asyncio.CancelledError:
             pass

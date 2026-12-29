@@ -5749,6 +5749,7 @@ def test_the_weather_tracker_of_the_report_runs_by_its_routine(engine):
         assert tool["ok"] and tool["result"].startswith("exit code 0"), tool["result"]
         assert any(s["type"] == "note" and "Kept as the task's routine" in s["text"] for s in first["meta"]["steps"]), \
             [s for s in first["meta"]["steps"] if s["type"] != "tool"]
+        c.put("/api/settings", json={"learn_enabled": False})     # learning from an earlier test's chat may not load the model now
         unload_all(c)
         began = time.time()
         second, _ = run_task(c, sid)
@@ -5767,7 +5768,7 @@ def test_the_weather_tracker_of_the_report_runs_by_its_routine(engine):
         assert row["routine"]["runs"] == 2 and row["routine"]["seconds"] < 30 and took < 30, (row["routine"], took)
     finally:
         c.delete(f"/api/schedules/{sid}")
-        c.put("/api/settings", json={"weather_places_url": "", "weather_api_url": ""})
+        c.put("/api/settings", json={"weather_places_url": "", "weather_api_url": "", "learn_enabled": True})
         server.shutdown()
 
 
