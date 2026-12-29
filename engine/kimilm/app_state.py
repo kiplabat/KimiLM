@@ -7,7 +7,7 @@ from datetime import datetime
 
 from .bridge import Bridge
 from .cloud import USAGE, Cloud
-from .db import DB, new_id, now
+from .db import DB, new_id, now, after
 from .embed import Embedder, Reranker
 from .events import EventBus
 from .forecast import Forecaster
@@ -649,7 +649,10 @@ class App:
         values = {"meta": meta}
         if changes.get("pending") is None and "created_now" in changes:
             meta.pop("created_now", None)
-            values["created"] = now()
+            # 2.65.1: after everything the chat holds. The reply before it may have been saved in this very millisecond, and
+            # then the older row came first: the follow-up stood above the reply it follows
+            last = self.db.one("SELECT MAX(created) AS t FROM messages WHERE chat_id=? AND id != ?", (row["chat_id"], row["id"]))
+            values["created"] = after((last or {}).get("t"))
         self.db.update("messages", row["id"], values)
         self.bus.publish("chat", chat_id=row["chat_id"], type="message_meta", message_id=row["id"], meta=meta)
 

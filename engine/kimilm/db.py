@@ -3,7 +3,7 @@ import json
 import sqlite3
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value_json TEXT);
@@ -181,6 +181,14 @@ MIGRATIONS = [
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")  # ms: keeps message order exact
+
+
+def after(stamp):
+    """The time now, and at least a millisecond after `stamp` (a stored time, or None): for what must come after it."""
+    t = datetime.now(timezone.utc)
+    if stamp:
+        t = max(t, datetime.fromisoformat(stamp) + timedelta(milliseconds=1))
+    return t.isoformat(timespec="milliseconds")
 
 
 def new_id(prefix=""):

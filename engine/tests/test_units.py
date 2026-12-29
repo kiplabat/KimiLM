@@ -2926,3 +2926,19 @@ def test_the_local_checks_can_be_switched_off(tmp_path):
     asyncio.run(scene())
     assert len(asked) == 1
     assert just_talk("Hello there!") and just_talk("thanks") and not just_talk("Hi, compare the two reports in my folder and write a summary")
+
+
+def test_a_queued_message_comes_after_the_reply_saved_in_the_same_millisecond(tmp_path):
+    """2.65.1: the follow-up was written before the reply, so with equal times it stood above it."""
+    import types
+    from datetime import datetime, timedelta, timezone
+    from kimilm.app_state import App
+    from kimilm.db import DB
+    db = DB(tmp_path / "x.sqlite3")
+    app = types.SimpleNamespace(db=db, bus=types.SimpleNamespace(publish=lambda *a, **k: None))
+    later = (datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat(timespec="milliseconds")
+    for i, role, at in (("a", "user", "2026-01-01T00:00:00.000+00:00"), ("q1", "user", "2026-01-01T00:00:01.000+00:00"), ("q2", "user", "2026-01-01T00:00:01.500+00:00"), ("r", "assistant", later)):
+        db.insert("messages", {"id": i, "chat_id": "c", "role": role, "content": i, "meta": {"pending": "queue"} if i[0] == "q" else {}, "created": at})
+    for i in ("q1", "q2"):
+        App.mark_message(app, db.get("messages", i), pending=None, created_now=True)
+    assert [m["id"] for m in db.all("SELECT * FROM messages WHERE chat_id='c' ORDER BY created, rowid")] == ["a", "r", "q1", "q2"]
