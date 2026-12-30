@@ -150,6 +150,20 @@ def test_examples_come_installed_and_run_in_a_locked_frame(engine):
     assert plain.get("/api/apps").status_code == 401
 
 
+def test_kimi_lab_comes_as_a_tool(engine):
+    """2.67.0: a tool is there from the first start, runs sealed like any app, and is not rebuilt or shared."""
+    c = engine["client"]
+    app = c.get("/api/apps/kimi-lab").json()
+    assert app["kind"] == "tool" and app["current"] == 1 and set(app["files"]) == {"index.html", "lab.js"}
+    assert [a["id"] for a in c.get("/api/apps?kind=tool").json()["apps"]] == ["kimi-lab"]
+    plain = httpx.Client(base_url=f"http://127.0.0.1:{engine['port']}", trust_env=False)
+    page = plain.get(app["frame"])
+    assert page.status_code == 200 and "lab.js" in page.text and "file.save" in plain.get(app["frame"].rsplit("/", 1)[0] + "/_kimi.js").text
+    assert c.post("/api/apps/kimi-lab/build", json={"prompt": "make it pink"}).status_code == 400
+    assert c.post("/api/apps/kimi-lab/share", json={}).status_code == 400
+    assert c.put("/api/apps/kimi-lab", json={"permissions": {"files": True}}).json()["permissions"]["files"] is True
+
+
 def test_a_game_is_built_by_the_builder_and_saved_when_its_turn_ends(engine):
     c = engine["client"]
     r = c.post("/api/apps", json={"prompt": "a snake that races the computer's snake for apples", "kind": "game",

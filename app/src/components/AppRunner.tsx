@@ -28,6 +28,7 @@ export function iconSvg(app: any) {
 }
 
 export function kindLabel(app: any) {
+  if (app?.kind === "tool") return "tool";
   return app?.kind === "game" ? `${app.dims ? app.dims + " " : ""}game` : "control panel";
 }
 
@@ -78,7 +79,7 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
     const id = ++seq.current;
     setAsks((list) => [...list, { id, text, choices, resolve: (c: string) => { setAsks((l) => l.filter((x) => x.id !== id)); resolve(c); } }]);
   });
-  const allow = async (perm: "control" | "ai" | "media", text: string) => {
+  const allow = async (perm: "control" | "ai" | "media" | "files", text: string) => {
     const a = appRef.current;
     if (a?.permissions?.[perm] || once.current[perm]) return;
     const c = await ask(text, [["always", "Allow for this app"], ["once", "Only now"], ["no", "No"]]);
@@ -120,6 +121,17 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
         await allow("media", `${a.name} wants your ${what === "pictures" ? "image" : "music"} model to make ${what} for it. They are made on this computer (or by the online model you chose) and kept with the app.`);
         return api.post(`/apps/${enc(a.id)}/media`, { kind: method === "media.image" ? "image" : "music", prompt: args?.prompt,
           opts: { width: args?.width, height: args?.height, seed: args?.seed, seconds: args?.seconds }, once: !!once.current.media });
+      }
+      case "file.save": {   // 2.67.0: the sealed frame cannot download, so the window does it, for harmless kinds of file only
+        const name = String(args?.name || "").replace(/[^\p{L}\p{N} ._()-]+/gu, "").replace(/^[. ]+/, "").slice(-100);
+        if (!/^.+\.(stl|3mf|obj|csv|json|txt|md|svg|png|jpe?g|pdf|wav)$/i.test(name)) throw new Error("Apps can save models, tables, text, pictures, PDFs and sounds");
+        const data = args?.data;
+        if (typeof data !== "string" && !(data instanceof ArrayBuffer)) throw new Error("There is nothing to save");
+        if ((typeof data === "string" ? data.length : data.byteLength) > 64 * 1024 * 1024) throw new Error("The file is over 64 MB");
+        await allow("files", `${a.name} wants to save files to your downloads (now: ${name}).`);
+        const url = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" })), link = document.createElement("a");
+        link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+        return { name };
       }
       case "ads.get": return api.get("/app-ads"); // 2.43.0: the adverts manifest, read by KimiLM for the sealed frame
       case "device.info":
@@ -268,7 +280,7 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
         </select>}
         <button className="icon-btn" title="Start it again" onClick={() => { setErrors([]); setFrameKey((k) => k + 1); }}><RotateCcw size={15} /></button>
         <button className="icon-btn" title="Full screen" onClick={() => frame.current?.requestFullscreen?.()}><Maximize2 size={15} /></button>
-        <Button small icon={<Hammer size={13} />} onClick={() => setRebuild(!rebuild)} title="Ask a model for a new version (keeps this one)">Rebuild</Button>
+        {app.kind !== "tool" && <Button small icon={<Hammer size={13} />} onClick={() => setRebuild(!rebuild)} title="Ask a model for a new version (keeps this one)">Rebuild</Button>}
         {app.chat_id && !solo && <button className="icon-btn" title="The builder's chat" onClick={() => go("chat", app.chat_id)}><MessageSquare size={15} /></button>}
         {!solo && desktop && !embedded && <button className="icon-btn" title="Open in its own window" onClick={() => desktop.openApp ? desktop.openApp(app.id) : null}><ExternalLink size={15} /></button>}
       </div>
@@ -287,7 +299,7 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
         {q.choices.map(([v, label]) => <Button key={v} small kind={v === "no" ? "ghost" : v === "once" ? "default" : "primary"} onClick={() => q.resolve(v)}>{label}</Button>)}</div>)}
       {cur?.preview?.problems?.length > 0 && !errors.length && <div className="app-errors"><Bug size={14} />
         <span className="grow ellipsis" title={cur.preview.problems.join("\n")}>When it was tried: {cur.preview.problems[0]}</span>
-        <Button small onClick={() => doRebuild(`When the app was tried it showed these problems; fix them and keep everything else as it is:\n${cur.preview.problems.join("\n")}`)} busy={busy === "build"}>Ask the builder to fix it</Button></div>}
+        {app.kind !== "tool" && <Button small onClick={() => doRebuild(`When the app was tried it showed these problems; fix them and keep everything else as it is:\n${cur.preview.problems.join("\n")}`)} busy={busy === "build"}>Ask the builder to fix it</Button>}</div>}
       {shared && <div className="app-ask share"><Share2 size={14} />
         <span className="grow">Written for the registry: <code>{shared.path}</code>. {shared.upload
           ? <>It is too long for a filled-in link: open the upload page and drop the file <code>{shared.file}</code> there, then press <b>Propose changes</b>.</>
@@ -296,7 +308,7 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
         {desktop?.showItem && <Button small onClick={() => desktop.showItem(shared.file)}>Show the file</Button>}
         <button className="icon-btn" onClick={() => setShared(null)}><X size={13} /></button></div>}
       {errors.length > 0 && <div className="app-errors"><Bug size={14} /><span className="grow ellipsis" title={errors.join("\n")}>{errors[errors.length - 1]}</span>
-        <Button small onClick={fixErrors} busy={busy === "build"}>Ask the builder to fix it</Button>
+        {app.kind !== "tool" && <Button small onClick={fixErrors} busy={busy === "build"}>Ask the builder to fix it</Button>}
         <button className="icon-btn" onClick={() => setErrors([])}><X size={13} /></button></div>}
       {app.current ? <iframe key={`${app.current}-${frameKey}`} ref={frame} className="app-frame" src={app.frame} title={app.name}
           sandbox="allow-scripts allow-pointer-lock" allow="fullscreen; gamepad; autoplay"
@@ -312,7 +324,7 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
         {app.current && <Button small kind="ghost" icon={<FlaskConical size={13} />} busy={busy === "try"} onClick={tryIt}
           title="Run this version for a few seconds in a hidden browser (nothing reaches the device or a model) and see what it shows">Try it</Button>}
         <Button small kind="ghost" icon={<Upload size={13} />} onClick={exportApp} title="A .kimiapp file to install on another computer">Export</Button>
-        {app.current && <Button small kind="ghost" icon={<Share2 size={13} />} busy={busy === "share"} onClick={share}
+        {app.current && app.kind !== "tool" && <Button small kind="ghost" icon={<Share2 size={13} />} busy={busy === "share"} onClick={share}
           title="Propose it to kimios-registry, where others can install it (you read it on GitHub first)">Share</Button>}
         {desktop?.appShortcut && !solo && (app.shortcut
           ? <Button small kind="ghost" icon={<Monitor size={13} />} onClick={() => shortcut(false)}>Remove from the computer's apps</Button>
