@@ -118,11 +118,11 @@ export default function Apps({ openId }: { openId?: string }) {
       <AppRunner appId={openId} onBack={() => go("apps")} /></div>;
   }
   const have = new Set((apps || []).map((a: any) => a.example || a.id));
-  const missing = examples.filter((e: any) => e.kind === "game" && !have.has(e.example));
+  const missing = examples.filter((e: any) => (e.kind === "game" || e.kind === "tool") && !have.has(e.example));
   const list = (apps || []).filter((a: any) => tab === "all" || a.kind === tab);
   return (
     <div className="page">
-      <PageHeader title="Apps" subtitle="Control panels for your devices and games, built by a model and kept here. Open one, rebuild it when you have a better model, or take it to another computer."
+      <PageHeader title="Apps" subtitle="Tools like Kimi Lab, control panels for your devices, and games. Open one, rebuild it when you have a better model, or take it to another computer."
         actions={<>
           <Button icon={<Gamepad2 size={14} />} onClick={() => go("games")}>Make a game</Button>
           <Button icon={<SlidersHorizontal size={14} />} onClick={() => go("devices")} title="A control panel is made from the device's page">Make a control panel</Button>
@@ -130,6 +130,7 @@ export default function Apps({ openId }: { openId?: string }) {
       <Tabs value={tab} onChange={setTab} tabs={[
         { id: "all", label: "All", count: apps?.length || 0 },
         { id: "game", label: "Games", count: (apps || []).filter((a: any) => a.kind === "game").length },
+        { id: "tool", label: "Tools", count: (apps || []).filter((a: any) => a.kind === "tool").length },
         { id: "device", label: "Control panels", count: (apps || []).filter((a: any) => a.kind === "device").length }]} />
       {apps === null ? <Spinner /> : list.length === 0 ? <Empty icon={<LayoutGrid />} title={tab === "device" ? "No control panels yet" : "No apps yet"}>
           {tab === "device" ? "Open a device in Devices and press Build a control panel." : "Make a game, or install one from a file."}</Empty> :

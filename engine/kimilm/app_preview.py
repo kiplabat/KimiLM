@@ -158,6 +158,9 @@ def summary(result, kind):
             problems.append("nothing moves: no requestAnimationFrame loop ran (a game needs a game loop)")
         elif rep.get("frames_after") and moving <= 0:
             notes.append("the loop stopped after the keys and the click")
+    elif kind == "tool":
+        if not canv and not rep.get("text_length"):
+            problems.append("the page shows nothing (no canvas, no text)")
     else:
         if not (result.get("calls") or {}).get("device.info") and not (result.get("calls") or {}).get("device.state"):
             problems.append("the panel never asked for the device (kimi.device.info or kimi.device.state)")

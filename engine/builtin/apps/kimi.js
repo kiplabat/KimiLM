@@ -24,6 +24,9 @@
                                               KimiLM reads it from the kimi-game repository for the app, which has
                                               no network of its own, and keeps the last one for when offline).
                                               Games made with kimi/game use it by themselves (ads.start())
+     kimi.file.save(name, data, type)      -> {name}: puts a file in the person's downloads (2.67.0; asks once per app;
+                                              data is text or an ArrayBuffer, up to 64 MB; stl, 3mf, obj, csv, json,
+                                              txt, md, svg, png, jpg, pdf, wav)
      kimi.notify(text)                     -> a short message in the window
      kimi.on(event, fn)                    -> "visible" (true/false: the app was shown or hidden; a hidden app
                                               gets no animation frames)
@@ -165,6 +168,7 @@
       music: (prompt, opts) => call("media.music", { prompt: String(prompt), seconds: (opts && opts.seconds) || 60 }),
     },
     ads: { get: () => call("ads.get") },
+    file: { save: (name, data, type) => call("file.save", { name: String(name), data, type: String(type || "") }) },
     ai: { ask: (prompt, opts) => call("ai.ask", { prompt: String(prompt), schema: (opts && opts.schema) || null, max_tokens: (opts && opts.max_tokens) || 400 }) },
     notify: (text) => call("notify", { text: String(text) }),
     on(event, fn) { (listeners[event] = listeners[event] || []).push(fn); },

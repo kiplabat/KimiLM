@@ -39,7 +39,7 @@ from pathlib import Path
 from .db import now
 from .paths import BUILTIN
 
-KINDS = ("device", "game")
+KINDS = ("device", "game", "tool")          # 2.67.0: a tool is a program of its own (Kimi Lab)
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
 ADS_URL = "https://raw.githubusercontent.com/kiplabat/kimi-game/main/ads"   # 2.43.0: where the games' adverts are
 ADS_TTL = 30 * 60                         # seconds an answer is reused
@@ -326,7 +326,7 @@ class Apps:
 
     def create(self, name, kind, about="", device=None, icon=None, source="built", dims=None):
         if kind not in KINDS:
-            raise AppError("An app is a device panel ('device') or a game ('game')")
+            raise AppError("An app is a device panel ('device'), a game ('game') or a tool ('tool')")
         name = " ".join(str(name or "").split())[:60]
         if not name:
             raise AppError("Give the app a name")
@@ -334,10 +334,10 @@ class Apps:
             raise AppError("A device panel is made for one device: choose it in Devices")
         app_id = self._unique_id(name)
         m = {"schema": 1, "id": app_id, "name": name, "kind": kind, "about": str(about or "")[:400],
-             "icon": icon or {"emoji": "🎮" if kind == "game" else "🎛️",
+             "icon": icon or {"emoji": {"game": "🎮", "tool": "🧪"}.get(kind, "🎛️"),
                               "color": COLORS[int(hashlib.sha1(app_id.encode()).hexdigest(), 16) % len(COLORS)]},
              "device": device, "dims": dims, "versions": [], "current": None, "source": source,
-             "permissions": {"control": False, "ai": False, "media": False}, "shortcut": False, "chat_id": None, "building": None,
+             "permissions": {"control": False, "ai": False, "media": False, "files": False}, "shortcut": False, "chat_id": None, "building": None,
              "installed": None, "created": now()}
         (self._dir(app_id) / "draft").mkdir(parents=True, exist_ok=True)
         return self._save(m)
@@ -353,7 +353,7 @@ class Apps:
                          "color": str(changes["icon"].get("color") or m["icon"].get("color"))[:9]}
         if isinstance(changes.get("permissions"), dict):
             m["permissions"] = {**(m.get("permissions") or {}),
-                                **{k: bool(v) for k, v in changes["permissions"].items() if k in ("control", "ai", "media")}}
+                                **{k: bool(v) for k, v in changes["permissions"].items() if k in ("control", "ai", "media", "files")}}
         if "shortcut" in changes:
             m["shortcut"] = bool(changes["shortcut"])
         return self._save(m)
@@ -792,6 +792,8 @@ class Apps:
         """Write the version in use as a registry entry on this computer and give the link that proposes it."""
         from . import app_share
         m = self.manifest(app_id)
+        if m["kind"] == "tool":
+            raise AppError("The registry takes games and control panels. Use Export to pass a tool on")
         vdir = self.version_dir(app_id)
         try:
             entry = app_share.make_entry(m, vdir, note, self.app_version())
@@ -864,7 +866,17 @@ class Apps:
         return self.get(m["id"])
 
     def seed(self):
-        """Once: the example games, so the Games window is not empty the first time."""
+        """Once: the example games, so the Games window is not empty the first time; and once each tool that comes with
+        KimiLM (2.67.0), also where KimiLM was already in use. One that was uninstalled stays uninstalled."""
+        tools = self.app.db.setting("apps_seeded_tools") or []
+        for ex in self.examples():
+            if ex["kind"] == "tool" and ex["example"] not in tools:
+                try:
+                    self.add_example(ex["example"])
+                    tools = [*tools, ex["example"]]
+                except (AppError, KeyError, OSError) as exc:
+                    self.app.log(f"apps: example {ex['example']}: {exc}")
+        self.app.db.set_setting("apps_seeded_tools", tools)
         if self.app.db.setting("apps_seeded"):
             return
         for ex in self.examples():
@@ -883,6 +895,8 @@ class Apps:
         prompt = str(prompt or "").strip()
         if not prompt:
             raise AppError("Say what the app should do")
+        if (self.manifest(app_id)["kind"] if app_id else kind) == "tool":
+            raise AppError("A tool is a finished program: the App builder makes games and control panels, and does not change it")
         if app_id:
             m = self.manifest(app_id)
         else:

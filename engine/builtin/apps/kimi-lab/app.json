@@ -1,0 +1,11 @@
+{
+  "name": "Kimi Lab",
+  "kind": "tool",
+  "dims": null,
+  "about": "A virtual test bench that runs on an ordinary laptop: a wind tunnel for cars, wings and any shape, and benches for wind turbines, engines, battery and motor cooling, and silencers. See the air, the heat and the stress, hear the sound, let it improve a design, and print the parts in 3D.",
+  "icon": {
+    "emoji": "🧪",
+    "color": "#10313C"
+  },
+  "notes": "Comes with KimiLM. Kimi Lab 0.1.0 (github.com/kiplabat/kimi-game, apps/kimi-lab). Archivo typeface: SIL OFL 1.1."
+}
