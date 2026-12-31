@@ -303,6 +303,10 @@ def decide(body):
         if not body.get("parallel_tool_calls") and len(asked) < 3:
             return {"tool": ("read_file", {"path": names[len(asked)]})}
         return {"text": "All three files are read."}
+    if "make the ball smaller" in users and "look" in tools:      # 2.68.0: an agent that works in an open app
+        done = sum(1 for m in msgs if m["role"] == "tool")
+        return ({"tool": ("look", {})} if not done else {"tool": ("scale", {"k": 0.5})} if done == 1 else
+                {"text": "It is half as big now: " + text_of(msgs[-1].get("content"))[:200]})
     if "look up by code" in text and "run_python" in tools and not after_tool:
         return {"tool": ("run_python", {"description": "Read the three files at once", "code": (
             "from kimilm import call_many, tools\n"

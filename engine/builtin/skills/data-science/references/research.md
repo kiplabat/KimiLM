@@ -1,0 +1,21 @@
+# Research protocol
+
+## From question to defensible claim
+
+For a proposal write a testable question, evidence gap, measurable objective, sampling frame, data dictionary, analysis plan and criterion for success. Map every objective to a measurement, method, diagnostic and output. For a thesis review distinguish evidence from assumptions and identify the smallest experiment that could overturn the conclusion. Verify cited sources and page or section references against accessible material. Flag unavailable evidence. Do not claim novelty from a limited search.
+
+## Worked design for XRF concentration prediction
+
+Suppose 80 specimens each yield five scans. The 400 spectra represent 80 specimens. For predictions on new specimens, assign all scans and derivatives of each specimen to one partition. If the claim concerns transfer to a new instrument, hold out instruments and check whether shared specimens would give away identity. If concentration and instrument are confounded, collect a crossed calibration set or narrow the claim.
+
+1. Define analyte, concentration basis, reference assay uncertainty, matrix, detection limit and prediction range. Record energy calibration, channel grid, live time, acquisition settings, batch, sample preparation and specimen lineage. Reconcile mass fractions and units before fitting.
+2. Inspect raw counts, blank and standard spectra, peak positions, overlap, background and drift. For counts C over fixed live time t, a simple Poisson model gives rate C/t and estimated standard error √C/t. Check low counts, dead time, background subtraction and overdispersion before using this approximation. For independent background B scaled by fixed a, the approximate variance of C − aB is C + a²B. Include covariance or scale uncertainty where relevant. For a paired blank of equal live time with B expected background counts and 5% error rates, Currie's approximations put the decision threshold at 2.33√B net counts and the detection limit at 2.71 + 4.65√B. Use the first to decide whether a peak is present and the second to state what the method can reliably detect. Convert to concentration through the calibration slope.
+3. Compare a physically motivated peak calibration with partial least squares regression and a small 1D CNN. Tune preprocessing and component count inside the development folds. Test whether normalisation discards concentration information and whether smoothing distorts weak peaks. Constrain augmentation to plausible instrument variation. Document censored reference values and sensitivity to their treatment.
+4. Group Monte Carlo derivatives by parent composition or simulation case. Record sampling laws, correlations, seeds and convergence. Vary one source of mismatch at a time, including resolution, noise, geometry and matrix. Compare simulated and measured distributions. Keep an independent measured test set for claims about laboratory performance.
+5. Define whether deployment uses one scan or an average. For an average of five scans, aggregate predictions per specimen before calculating specimen-level error. For single scans, estimate scan error with specimen-aware uncertainty. Report bias, absolute error, interval coverage and errors near detection limits by analyte and matrix. Compare methods on paired specimens. Avoid claiming resolution below reference uncertainty without supporting evidence.
+
+## Reproduction and reporting
+
+Track data version, inclusion flow, preprocessing order, code version, environment, random seeds, partition membership and tuning history in authorised storage. Keep identifiers out of publishable materials. Execute from a clean session and reconcile numbers across text, figures and tables. Report enough detail to reproduce the primary result, including uncertainty propagation and deviations from the plan. Distinguish repeatability, between-batch reproducibility and external validity.
+
+For a computational experiment with independent draws, monitor Monte Carlo standard error s/√N against a declared tolerance. For correlated draws use effective sample size and convergence checks. Increasing simulation size reduces sampling noise while systematic model discrepancy remains. Show both contributions where measurable.

@@ -1,0 +1,14 @@
+interface:
+  display_name: Mechanical Engineering
+  short_description: Design, simulate and verify mechanical systems with AI
+  default_prompt: Use $mechanical-engineering to compare shaft designs and plan a
+    bench test for the governing failure mode.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

@@ -1,0 +1,16 @@
+{
+  "name": "App helper",
+  "description": "Works for you inside an app that is open in KimiLM, such as Kimi Lab: it uses the tools the app offers, the web and the skills, and changes what you see. It has no way to your files.",
+  "type": "loop",
+  "mode": "agent",
+  "tools": [
+    "web",
+    "skills"
+  ],
+  "connectors": false,
+  "max_steps": 30,
+  "temperature": 0.3,
+  "memory": false,
+  "learn": false,
+  "icon": "agent"
+}

@@ -6,6 +6,7 @@ moved between computers as .kimiapp files. Runs its own engine with the stand-in
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -162,6 +163,86 @@ def test_kimi_lab_comes_as_a_tool(engine):
     assert c.post("/api/apps/kimi-lab/build", json={"prompt": "make it pink"}).status_code == 400
     assert c.post("/api/apps/kimi-lab/share", json={}).status_code == 400
     assert c.put("/api/apps/kimi-lab", json={"permissions": {"files": True}}).json()["permissions"]["files"] is True
+
+
+def test_kimi_works_in_an_open_app_with_the_tools_it_offers(engine):
+    """2.68.0: the app says what Kimi may do in it; an agent's calls go to the open app and its answers come back."""
+    import threading
+    c, seen, stop = engine["client"], [], threading.Event()
+    url = "/api/apps/kimi-lab"
+    c.put(url, json={"permissions": {"ai": False}})
+    tools = [{"name": "look", "about": "What is open", "args": {"type": "object", "properties": {}}},
+             {"name": "scale", "about": "Change the size", "args": {"type": "object", "properties": {"k": {"type": "number"}}}}]
+    assert c.post(f"{url}/agent", json={"prompt": "make the ball smaller"}).status_code == 400                       # not allowed yet
+    c.put(url, json={"permissions": {"ai": True}})
+    assert c.post(f"{url}/agent", json={"prompt": "make the ball smaller"}).status_code == 400                       # it offers nothing
+    assert c.post(f"{url}/open", json={"about": "A lab", "tools": [{"name": "Bad name!"}]}).status_code == 400
+    assert c.post(f"{url}/open", json={"about": "A lab with a ball", "tools": tools}).json() == {"tools": 2}
+
+    def window():                                               # what KimiLM's window does with the events
+        with httpx.stream("GET", f"http://127.0.0.1:{engine['port']}/api/events?token=test-token&since=0", timeout=60, trust_env=False) as r:
+            for line in r.iter_lines():
+                if stop.is_set():
+                    return
+                e = json.loads(line[5:]) if line.startswith("data:") else {}
+                if e.get("kind") == "app_call" and e["id"] == "kimi-lab":
+                    seen.append((e["tool"], e["args"]))
+                    c2.post(f"{url}/answer", json={"call": e["call"], "started": True})
+                    c2.post(f"{url}/answer", json={"call": e["call"], "result": {"ball_m": 1 if e["tool"] == "look" else e["args"]["k"]}})
+                elif e.get("kind") == "app_agent":
+                    seen.append((e["type"], e["text"]))
+                    return
+    c2 = httpx.Client(base_url=f"http://127.0.0.1:{engine['port']}", headers=dict(c.headers), trust_env=False, timeout=30)
+    t = threading.Thread(target=window, daemon=True)
+    t.start()
+    r = c.post(f"{url}/agent", json={"prompt": "make the ball smaller"}).json()
+    wait_job(c, r["job_id"])
+    t.join(20)
+    stop.set()
+    assert seen[0] == ("look", {}) and seen[1] == ("scale", {"k": 0.5}) and seen[2][0] == "done" and '"ball_m":0.5' in seen[2][1], seen
+    chat = c.get(f"/api/chats/{r['chat']}").json()
+    assert chat["harness"] == "app-helper" and chat["title"].startswith("Kimi Lab")
+    more = c.post(f"{url}/agent", json={"prompt": "show system prompt", "chat": r["chat"]}).json()
+    assert more["chat"] == r["chat"]                                                                                # it goes on in the same chat
+    wait_job(c, more["job_id"])
+    said = c.get(f"/api/chats/{r['chat']}").json()["messages"][-1]["content"]
+    assert "A lab with a ball" in said and "Kimi Lab" in said
+    assert c.post(f"{url}/answer", json={"call": "nonsense", "result": 1}).status_code == 404
+    c.post(f"{url}/open", json={"closed": True})
+    assert c.post(f"{url}/agent", json={"prompt": "again"}).status_code == 400
+    c.put(url, json={"permissions": {"ai": False}})
+
+
+def test_a_tool_is_renewed_with_kimilm(tmp_path):
+    """2.68.0: someone who has the older Kimi Lab gets the one that comes with this KimiLM; the older stays as a version."""
+    from types import SimpleNamespace
+    kept = {}
+    a = apps_mod.Apps(SimpleNamespace(paths=SimpleNamespace(data=tmp_path), log=print, bus=SimpleNamespace(publish=lambda *_, **__: None),
+                                      db=SimpleNamespace(setting=lambda k, d=None: kept.get(k, d), set_setting=kept.__setitem__)))
+    kept["apps_seeded"] = True
+    a.seed()
+    old = a.root / "kimi-lab" / "v1"
+    (old / "index.html").write_text("<!doctype html><script>addEventListener('keydown', () => {})</script>older")
+    m = a.manifest("kimi-lab")
+    assert m["current"] == 1
+    m["versions"][0]["fingerprint"] = a.fingerprint(old)
+    a._save(m)
+    a.seed()
+    m = a.manifest("kimi-lab")
+    assert m["current"] == 2 and [v["n"] for v in m["versions"]] == [1, 2]
+    a.seed()
+    assert a.manifest("kimi-lab")["current"] == 2
+
+
+def test_the_engineering_skills_are_built_in(engine):
+    """2.68.0: they are there without installing anything, each with a description an agent can choose by, and no link to a file that is missing."""
+    have = {s["id"]: s for s in engine["client"].get("/api/skills").json()["skills"]}
+    for name in ("acoustics", "thermodynamics", "fluid-dynamics", "chemical-material-engineering", "electrical-engineering",
+                 "mechanical-engineering", "data-science", "life-sciences-bioengineering", "software-development", "ux-laws"):
+        assert have[name]["source"] == "builtin" and len(have[name]["description"]) > 80, name
+        folder = Path(have[name]["dir"])
+        for f in re.findall(r"\]\(((?:references|scripts)/[^)]+)\)", (folder / "SKILL.md").read_text(encoding="utf-8")):
+            assert (folder / f).is_file(), f"{name}: {f}"
 
 
 def test_a_game_is_built_by_the_builder_and_saved_when_its_turn_ends(engine):

@@ -26,7 +26,16 @@
                                               Games made with kimi/game use it by themselves (ads.start())
      kimi.file.save(name, data, type)      -> {name}: puts a file in the person's downloads (2.67.0; asks once per app;
                                               data is text or an ArrayBuffer, up to 64 MB; stl, 3mf, obj, csv, json,
-                                              txt, md, svg, png, jpg, pdf, wav)
+                                              txt, md, svg, png, jpg, pdf, wav, zip)
+     kimi.agent.expose({about, tools}, fn) -> says what Kimi may do in this app (2.68.0): tools = [{name, about, args}]
+                                              with args a JSON schema; fn(name, args) does it and returns the result
+     kimi.agent.ask(text, {chat})          -> {chat}: Kimi (the person's model, with the tools above, the web and the
+                                              skills) works on it in a chat of its own; pass chat to go on. It ends with
+                                              the event "agent": {chat, type: "done" | "error", text}
+     kimi.agent.stop(chat) / open(chat)    -> stops it / shows the chat in KimiLM
+     kimi.camera.start({source, width}, fn, ended) -> pictures (ImageBitmap) from this computer's camera ("computer")
+                                              or a paired phone's ("phone"), one at a time: the next comes when fn is
+                                              done (2.68.0; asks once). stop(); say(text) shows words on the phone
      kimi.notify(text)                     -> a short message in the window
      kimi.on(event, fn)                    -> "visible" (true/false: the app was shown or hidden; a hidden app
                                               gets no animation frames)
@@ -133,6 +142,22 @@
     }, 1800);
   }];
 
+  // 2.68.0: what Kimi may do here, and the camera's pictures
+  let offered = null, look = null, ended = null;
+  listeners.call = [async (m) => {
+    let out;
+    try { if (!offered) throw new Error("This app offers nothing"); out = { result: await offered(String(m.tool), m.args || {}) }; }
+    catch (err) { out = { error: String((err && err.message) || err) }; }
+    try { post(Object.assign({ method: "agent.answer" }, { args: Object.assign({ call: m.call }, out) })); }
+    catch (err) { post({ method: "agent.answer", args: { call: m.call, error: "The result could not be sent" } }); }
+  }];
+  listeners.camera = [async (m) => {
+    if (m && m.ended !== undefined) { const f = ended; look = ended = null; if (f) f(m.ended); return; }
+    if (!look) { if (m && m.close) m.close(); return; }
+    try { await look(m); } catch (err) { console.warn(err); }
+    post({ method: "camera.next" });
+  }];
+
   const kimi = {
     ready: null,
     app: null,
@@ -170,6 +195,17 @@
     ads: { get: () => call("ads.get") },
     file: { save: (name, data, type) => call("file.save", { name: String(name), data, type: String(type || "") }) },
     ai: { ask: (prompt, opts) => call("ai.ask", { prompt: String(prompt), schema: (opts && opts.schema) || null, max_tokens: (opts && opts.max_tokens) || 400 }) },
+    agent: {
+      expose: (offer, fn) => { offered = fn; return call("agent.expose", { about: String((offer && offer.about) || ""), tools: (offer && offer.tools) || [] }); },
+      ask: (text, opts) => call("agent.ask", { prompt: String(text), chat: (opts && opts.chat) || null }),
+      stop: (chat) => call("agent.stop", { chat }),
+      open: (chat) => call("agent.open", { chat }),
+    },
+    camera: {
+      start: (opts, fn, done) => { look = fn; ended = done || null; return call("camera.start", { source: (opts && opts.source) === "phone" ? "phone" : "computer", width: Math.min(1920, Math.max(160, Number(opts && opts.width) || 960)) }).catch((e) => { look = ended = null; throw e; }); },
+      stop: () => { look = ended = null; return call("camera.stop"); },
+      say: (text) => call("camera.say", { text: String(text) }),
+    },
     notify: (text) => call("notify", { text: String(text) }),
     on(event, fn) { (listeners[event] = listeners[event] || []).push(fn); },
   };

@@ -104,7 +104,7 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         settings = {r["key"]: r["value"] for r in a.db.all("SELECT * FROM settings")
                     if not r["key"].startswith(("chat_allow:", "chat_auto_approve:", "connector_approval:",
                                                 "chat_online:", "cloud_price_list", "cloud_budget_warned",
-                                                "chat_policy:", "chat_mission:", "chat_asks:"))}
+                                                "chat_policy:", "chat_mission:", "chat_asks:", "chat_app:"))}
         return {"version": VERSION, "settings": settings, "data_dir": str(a.paths.data),
                 "models_dir": str(a.paths.models_dir({"models_dir": a.db.setting("models_dir")})),
                 "models_dir_missing": a.paths.models_missing,       # 2.56.0: its drive is not there
@@ -430,6 +430,27 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         data = await body(request)
         return await A().apps.ask(app_id, data.get("prompt"), data.get("schema"), data.get("max_tokens") or 400,
                                   once=bool(data.get("once")))
+
+    @api.post("/api/apps/{app_id}/open")
+    async def apps_open(app_id: str, request: Request):
+        """2.68.0: an open app says what Kimi may do in it (kimi.agent.expose); closed: it offers nothing any more."""
+        data = await body(request)
+        return A().apps.closed(app_id) if data.get("closed") else A().apps.expose(app_id, data.get("about"), data.get("tools"))
+
+    @api.post("/api/apps/{app_id}/answer")
+    async def apps_answer(app_id: str, request: Request):
+        return A().apps.answer(app_id, await body(request))
+
+    @api.post("/api/apps/{app_id}/agent")
+    async def apps_agent(app_id: str, request: Request):
+        """2.68.0: Kimi works for the person in this open app, in a chat of its own; {stop: chat id} stops it."""
+        a, data = A(), await body(request)
+        if data.get("stop"):
+            if a.db.setting(f"chat_app:{data['stop']}", None) != app_id:
+                raise KeyError(data["stop"])
+            jid = a.jobs.running_for_chat(data["stop"])
+            return {"stopped": a.jobs.cancel(jid) if jid else False}
+        return a.apps.agent(app_id, data.get("prompt"), data.get("chat"), once=bool(data.get("once")))
 
     @api.post("/api/gamemode")
     async def gamemode(request: Request):
@@ -988,6 +1009,17 @@ def create_app(data_dir=None, resources_dir=None, token=None):
     @api.put("/api/phone")
     async def phone_configure(request: Request):
         return await A().phone.configure(await body(request))
+
+    @api.post("/api/phone/scan")
+    async def phone_scan(request: Request):
+        """2.68.0: an app in the window wants pictures from a paired phone's camera ({on, app}), says something on the
+        phone ({say}), or is done."""
+        return A().phone.scan(await body(request))
+
+    @api.get("/api/phone/frame")
+    async def phone_frame():
+        data = A().phone.picture()
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @api.post("/api/phone/code")
     async def phone_code():

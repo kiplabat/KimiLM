@@ -165,3 +165,22 @@ def test_a_confined_program_changes_only_its_folders(tmp_path):
     finally:
         import shutil
         shutil.rmtree(home, ignore_errors=True)
+
+
+def test_the_phone_lends_its_camera_only_while_an_app_asks(engine):
+    """2.68.0: Kimi Lab scans an object through a paired phone. Pictures are taken only while the window asks for them."""
+    c, jpg = engine["client"], b"\xff\xd8\xff\xe0" + b"0" * 500
+    head = {"Content-Type": "image/jpeg"}
+    p = phone(engine)
+    assert p.post("/frame", content=jpg, headers=head).json() == {"on": False}
+    assert c.get("/api/phone/frame").status_code == 404
+    assert "Scan" in c.post("/api/phone/scan", json={"on": True, "app": "Kimi Lab"}).json()["how"]
+    assert p.get("/state").json()["scan"] == "Kimi Lab" and "getUserMedia" in p.get("/scan.js").text
+    c.post("/api/phone/scan", json={"say": "Higher now"})
+    assert p.post("/frame", content=jpg, headers=head).json() == {"on": True, "say": "Higher now"}
+    assert c.get("/api/phone/frame").content == jpg
+    assert p.post("/frame", content=b"not a picture", headers=head).status_code == 400
+    assert p.post("/frame", content=jpg[:3] + b"0" * (4 * 2**20), headers=head).status_code in (400, 403, 413)
+    assert phone(engine, pair=False).post("/frame", content=jpg, headers=head).status_code == 401
+    c.post("/api/phone/scan", json={"on": False})
+    assert p.post("/frame", content=jpg, headers=head).json() == {"on": False} and c.get("/api/phone/frame").status_code == 404

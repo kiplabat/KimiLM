@@ -17,6 +17,11 @@ How an app runs (follow it exactly, or the app will not work):
     kimi.device.event(name, args)        -> simulated KimiOS devices only
     kimi.storage.get(key) / set(key, value)   -> the app's own store (JSON values; kept across versions)
     kimi.ai.ask(prompt, {schema})        -> {text} or {json}: ask the person's model (slow: seconds to a minute)
+    kimi.agent.expose({about, tools: [{name, about, args}]}, fn)   -> lets Kimi's agent work in the open app: args is a
+                                            JSON schema, fn(name, args) does it and returns the result
+    kimi.agent.ask(text, {chat})         -> {chat}; the answer comes with kimi.on("agent", ({chat, type, text}) => …)
+    kimi.camera.start({source}, fn, ended)   -> pictures (ImageBitmap) from the computer's camera, or "phone": a paired one
+    kimi.camera.stop()
     kimi.notify(text)                    -> a short message in the window
   The person is asked before an app changes a device; a refused call rejects with an Error: catch it and show it.
 

@@ -1,0 +1,14 @@
+interface:
+  display_name: Software Development
+  short_description: Build, test and evolve software and LLM applications
+  default_prompt: Use $software-development to implement this change, verify its behaviour
+    and explain any remaining risks.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

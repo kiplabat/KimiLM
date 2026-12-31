@@ -1,0 +1,14 @@
+interface:
+  display_name: Acoustics
+  short_description: Model sound, analyse measurements and test acoustic hypotheses
+  default_prompt: Use $acoustics to derive a physical model, quantify uncertainty
+    and propose a measurement that could falsify it.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

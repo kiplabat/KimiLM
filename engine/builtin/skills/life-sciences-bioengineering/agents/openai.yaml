@@ -1,0 +1,14 @@
+interface:
+  display_name: Life Sciences and Bioengineering
+  short_description: Analyze molecular biology and bioengineering
+  default_prompt: Use $life-sciences-bioengineering to explain a molecular mechanism
+    and its scientific limitations.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true
