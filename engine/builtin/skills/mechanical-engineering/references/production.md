@@ -1,0 +1,16 @@
+# Manufacturing, quality and field reliability
+
+## From function to production
+
+- Translate critical functions into measurable dimensions, fits, surface finish, hardness and inspection criteria. Compare machining, casting, forming, joining, moulding and additive routes under common volume and material requirements. Check draft, wall transitions, shrinkage, tool access, fixturing, distortion, residual stress and finishing allowance as applicable.
+- For CAD use named parameters and stable datums. Constrain sketches, regenerate minimum and maximum variants, inspect interferences and motion envelope, then check units, volume, mass and export integrity. For additive routes check orientation, supports, anisotropy and postprocessing. For CNC verify coordinates, stock, fixtures, travel and collision in simulation before any physical operation.
+- Prepare a route sheet with operation, machine, setup, process variable, inspection and disposition. Reduce part count only while preserving service access, replaceability and assembly sequence. Tie each bill-of-material item to grade, revision, quantity and procurement basis.
+- Compare fixed tooling plus variable cost per accepted part at the target volume. Include setup allocation, yield, rework, inspection, energy, labour, transport, downtime and disposal without double counting. Solve the cost crossover and test sensitivity to demand. Compare bottleneck cycle time with net available time per required unit. State buffers, utilization and changeover assumptions.
+- For Kenyan applications verify local stock, process capability, spares, power quality, site altitude, climate, water and technician access as relevant. Date KES estimates and distinguish quotations from assumptions. Verify applicable Kenyan standards, regulator requirements and edition before claiming conformity. Treat professional publications as contextual evidence.
+
+## Quality and investigation
+
+1. Confirm the measurement system can resolve the tolerance. Assess bias, repeatability and operator reproducibility. Separate product specifications from process control limits. Investigate special causes before capability analysis. For a stable approximately normal process compare Cp=(USL−LSL)/(6s) and Cpk=min(USL−mean,mean−LSL)/(3s) using justified within-process variation. Report sample limitations.
+2. For a failure preserve as-found evidence and operating history. Address immediate hazards before inspection. Map function → failure mode → local effect → system consequence → cause → detection → action and verification. Escalate severe hazards even when occurrence estimates are small.
+3. Compare overload, cyclic damage, lubrication loss, wear, corrosion, misalignment, thermal effects and manufacturing defects against fracture location, debris, spectra, temperature and maintenance records. Distinguish initiating damage from secondary damage. Specify what would falsify each leading explanation.
+4. For reliability estimates define operating exposure, failure event and censoring. Separate repairable systems from time-to-first-failure data. Compare survival models with confidence bounds and residual checks. Choose maintenance intervals using consequence, detection lead time, intervention cost and availability. Verify corrective action under representative loads and track recurrence.

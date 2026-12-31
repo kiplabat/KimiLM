@@ -1017,6 +1017,7 @@ class Turn:
             tools = [t for t in tools if t.name != "generate_video_clip"]
         if "agents" in groups:
             tools.append(self._delegate_tool())
+        tools += self.app.apps.helper_tools(self.chat["id"])       # 2.68.0: Kimi helps in an open app, with the app's own tools
         team = self.app.team_of_chat.get(self.chat["id"])
         if team:                                   # this chat is an agent in a running team
             tools += team_tools(team[0], team[1], self)
@@ -1210,6 +1211,9 @@ class Turn:
                  "unless a tool sends it (web pages, connectors).")
         parts = [BASE_PROMPT.format(where=where,
                                     os=f"{platform.system()} {platform.release()}")]
+        helping = self.app.apps.helper_about(self.chat["id"])      # 2.68.0
+        if helping:
+            parts.append(helping)
         if self.chat.get("parent_chat_id"):
             # No agent name or task here: agents with the same harness and model then share this whole prompt
             # and the tool list, so the model reads them once per run and takes them from its cache afterwards.

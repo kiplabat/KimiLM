@@ -1,0 +1,14 @@
+interface:
+  display_name: Fluid Dynamics
+  short_description: Derive flow models, solve problems and verify simulations
+  default_prompt: Use $fluid-dynamics to derive the governing equations for my flow,
+    solve them and check the assumptions.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

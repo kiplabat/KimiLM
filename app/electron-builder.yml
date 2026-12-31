@@ -61,6 +61,6 @@ mac:
   hardenedRuntime: false
   extendInfo:
     NSMicrophoneUsageDescription: KimiLM listens when you talk with Kimi, dictate, or record your voice. It is heard on this computer.
-    NSCameraUsageDescription: KimiLM records a video when you ask it to.
+    NSCameraUsageDescription: KimiLM records a video when you ask it to, and scans an object for an app you allowed. The pictures stay on this computer.
   category: public.app-category.productivity
   icon: build/icon.png

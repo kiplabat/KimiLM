@@ -1,0 +1,14 @@
+interface:
+  display_name: Data Science
+  short_description: Design studies, analyse data and validate models
+  default_prompt: Use $data-science to audit my dataset and compare models with a
+    defensible validation design.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

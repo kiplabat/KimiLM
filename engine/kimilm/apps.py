@@ -38,6 +38,7 @@ from pathlib import Path
 
 from .db import now
 from .paths import BUILTIN
+from .tools import Tool, ToolError
 
 KINDS = ("device", "game", "tool")          # 2.67.0: a tool is a program of its own (Kimi Lab)
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
@@ -220,6 +221,8 @@ class Apps:
         self.secret = secrets.token_bytes(24)       # frame addresses change at each start
         self.asking = {}                            # app id -> lock: one question to a model at a time
         self.media_jobs = {}                        # 2.41.0: media key -> the task making it (asked twice, made once)
+        self.open = {}                              # 2.68.0: app id -> {about, tools}: what an app that is open lets Kimi do
+        self.calls = {}                             # 2.68.0: call id -> (app id, future, started)
         self._ads = None                            # 2.43.0: (time, answer) of the last adverts read
         self.preview_data = {}                      # frame key -> what the preview page answers with (2.35.0)
         self.preview_results = {}                   # frame key -> what the preview page sent back (2.36.0)
@@ -337,7 +340,7 @@ class Apps:
              "icon": icon or {"emoji": {"game": "🎮", "tool": "🧪"}.get(kind, "🎛️"),
                               "color": COLORS[int(hashlib.sha1(app_id.encode()).hexdigest(), 16) % len(COLORS)]},
              "device": device, "dims": dims, "versions": [], "current": None, "source": source,
-             "permissions": {"control": False, "ai": False, "media": False, "files": False}, "shortcut": False, "chat_id": None, "building": None,
+             "permissions": {"control": False, "ai": False, "media": False, "files": False, "camera": False}, "shortcut": False, "chat_id": None, "building": None,
              "installed": None, "created": now()}
         (self._dir(app_id) / "draft").mkdir(parents=True, exist_ok=True)
         return self._save(m)
@@ -353,7 +356,7 @@ class Apps:
                          "color": str(changes["icon"].get("color") or m["icon"].get("color"))[:9]}
         if isinstance(changes.get("permissions"), dict):
             m["permissions"] = {**(m.get("permissions") or {}),
-                                **{k: bool(v) for k, v in changes["permissions"].items() if k in ("control", "ai", "media", "files")}}
+                                **{k: bool(v) for k, v in changes["permissions"].items() if k in ("control", "ai", "media", "files", "camera")}}
         if "shortcut" in changes:
             m["shortcut"] = bool(changes["shortcut"])
         return self._save(m)
@@ -877,6 +880,20 @@ class Apps:
                 except (AppError, KeyError, OSError) as exc:
                     self.app.log(f"apps: example {ex['example']}: {exc}")
         self.app.db.set_setting("apps_seeded_tools", tools)
+        for app_id in self._ids():             # 2.68.0: a tool that comes with KimiLM is renewed with it, as a new version
+            try:
+                m = self.manifest(app_id)
+                src = EXAMPLES / str(m.get("example") or "") / "files"
+                if m["kind"] != "tool" or m.get("source") != "example" or not m.get("example") or not src.is_dir():
+                    continue
+                newest = max(m["versions"], key=lambda v: v["n"])
+                if m["current"] != newest["n"] or newest.get("by") != "example" or newest.get("fingerprint") == self.fingerprint(src):
+                    continue
+                meta = json.loads((src.parent / "app.json").read_text(encoding="utf-8"))
+                self.update(app_id, {"about": meta.get("about")})
+                self.save_version(app_id, source=src, notes=meta.get("notes") or "", by="example")
+            except (AppError, KeyError, ValueError, OSError) as exc:
+                self.app.log(f"apps: renewing {app_id}: {exc}")
         if self.app.db.setting("apps_seeded"):
             return
         for ex in self.examples():
@@ -1000,8 +1017,16 @@ class Apps:
                   "actions that read." + (f" Code that runs on the device itself goes in {part}." if part else ""))
 
     def after_turn(self, chat_id, status):
-        """A builder's turn ended: if it changed the draft but did not save, save it for it (with its problems
+        """2.68.0: Kimi's turn for an open app ended: the app is told, with the answer. Or
+        a builder's turn ended: if it changed the draft but did not save, save it for it (with its problems
         told in the chat when it cannot be saved). Called by AppState.after_turn."""
+        helped = self.app.db.setting(f"chat_app:{chat_id}", None)
+        if helped:
+            row = self.app.db.one("SELECT content, meta_json FROM messages WHERE chat_id=? AND role='assistant' ORDER BY created DESC, rowid DESC LIMIT 1", (chat_id,)) or {}
+            error = (row.get("meta") or {}).get("error")
+            self.app.bus.publish("app_agent", id=helped, chat=chat_id, type="error" if error or status in ("error", "failed") else "done",
+                                 text=str(error or (row.get("content") or ""))[:20000], status=status)
+            return
         for app_id in self._ids():
             try:
                 m = self.manifest(app_id)
@@ -1109,6 +1134,110 @@ class Apps:
                 out = await self.app.llm.complete(messages, max_tokens=min(1200, int(max_tokens)), temperature=0.5,
                                                   server=server)
                 return {"text": (out.get("content") or "").strip(), "model": why}
+
+    # ---------------------------------------------------------------- Kimi works in an open app (2.68.0)
+    def expose(self, app_id, about, tools):
+        """An app that is open says what Kimi may do in it: [{name, about, args}]. The tools act only inside the app's
+        sealed frame, so they need no yes of their own; the person allowed Kimi's help in this app once."""
+        self.manifest(app_id)
+        good = []
+        for t in list(tools or [])[:40]:
+            name = str((t or {}).get("name") or "")
+            args = t.get("args") if isinstance(t.get("args"), dict) else {}
+            if not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", name) or len(json.dumps(args)) > 6000:
+                raise AppError(f"“{name[:40]}” is not a tool an app can offer")
+            good.append({"name": name, "about": str(t.get("about") or "")[:900],
+                         "args": args if args.get("type") == "object" else {"type": "object", "properties": {}}})
+        self.open[app_id] = {"about": str(about or "")[:2000], "tools": good}
+        return {"tools": len(good)}
+
+    def closed(self, app_id):
+        self.open.pop(app_id, None)
+        for app, future, _ in list(self.calls.values()):
+            if app == app_id and not future.done():
+                future.set_exception(ToolError("The app was closed"))
+        return {"ok": True}
+
+    async def call(self, app_id, tool, args, patience=240):
+        """Has the open app do something, and waits for what it says."""
+        name = self.manifest(app_id)["name"]
+        shut = f"{name} is not open now. Ask the person to open it in KimiLM, then go on."
+        if app_id not in self.open:
+            raise ToolError(shut)
+        key, loop = secrets.token_hex(8), asyncio.get_running_loop()
+        future, started = loop.create_future(), asyncio.Event()
+        self.calls[key] = (app_id, future, started)
+        try:
+            self.app.bus.publish("app_call", id=app_id, call=key, tool=tool, args=args or {})
+            waiting = asyncio.ensure_future(started.wait())
+            await asyncio.wait({waiting, future}, timeout=8, return_when=asyncio.FIRST_COMPLETED)
+            waiting.cancel()
+            if not started.is_set() and not future.done():
+                self.open.pop(app_id, None)
+                raise ToolError(shut)
+            return await asyncio.wait_for(asyncio.shield(future), patience)
+        except asyncio.TimeoutError:
+            raise ToolError(f"{name} did not finish this in {patience // 60} minutes") from None
+        finally:
+            self.calls.pop(key, None)
+
+    def answer(self, app_id, data):
+        app, future, started = self.calls.get(str(data.get("call")), (None, None, None))
+        if app != app_id:
+            raise KeyError("call")
+        started.set()
+        if data.get("started") or future.done():
+            return {"ok": True}
+        if data.get("error"):
+            future.set_exception(ToolError(str(data["error"])[:2000]))
+        else:
+            r = data.get("result")
+            text = r if isinstance(r, str) else json.dumps(r, ensure_ascii=False, separators=(",", ":"))
+            future.set_result(text if len(text) <= 16000 else text[:16000] + " … (cut: ask for less at a time)")
+        return {"ok": True}
+
+    def helper_tools(self, chat_id):
+        """The tools of the app a chat was started from (its agent works in that app)."""
+        app_id = self.app.db.setting(f"chat_app:{chat_id}", None)
+        offer = self.open.get(app_id) if app_id else None
+        if not offer:
+            return []
+
+        def make(t):
+            async def run(ctx, **args):
+                return await self.call(app_id, t["name"], args)
+            return Tool(t["name"], t["about"], t["args"], run, "open_app", label=t["name"].replace("_", " ").capitalize())
+        return [make(t) for t in offer["tools"]]
+
+    def helper_about(self, chat_id):
+        app_id = self.app.db.setting(f"chat_app:{chat_id}", None)
+        if not app_id:
+            return ""
+        try:
+            name = self.manifest(app_id)["name"]
+        except KeyError:
+            return ""
+        offer = self.open.get(app_id)
+        return (f"The person is working in the app “{name}”, open in front of them, and asked for your help there. Your tools for it act on what they see."
+                + (f" What the app says about itself: {offer['about']}" if offer else " It is closed now: ask them to open it before you change anything."))
+
+    def agent(self, app_id, prompt, chat_id=None, once=False):
+        """The person asks Kimi for help inside an open app: a chat with an agent that has the app's own tools (and the
+        web and the skills, but not the person's files)."""
+        m = self.manifest(app_id)
+        if not (m.get("permissions") or {}).get("ai") and not once:
+            raise AppError("This app may not ask a model yet: allow it in the app's bar")
+        prompt = str(prompt or "").strip()[:20000]
+        if not prompt:
+            raise AppError("Ask something")
+        if app_id not in self.open:
+            raise AppError("This app offers Kimi nothing to work with")
+        chat = self.app.db.get("chats", chat_id) if chat_id else None
+        if not chat or chat.get("archived") or self.app.db.setting(f"chat_app:{chat['id']}", None) != app_id:
+            chat = self.app.create_chat(title=f"{m['name']}: {' '.join(prompt.split())[:50]}", harness="app-helper", origin="app")
+            self.app.db.set_setting(f"chat_app:{chat['id']}", app_id)
+        job = self.app.start_turn(chat["id"], prompt, payload={"app_id": app_id})
+        return {"chat": chat["id"], "job_id": job["id"]}
 
     # ---------------------------------------------------------------- pictures and music for apps (2.41.0)
     # ---------------------------------------------------------------- adverts for the games (2.43.0)

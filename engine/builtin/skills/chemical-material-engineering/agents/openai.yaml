@@ -1,0 +1,14 @@
+interface:
+  display_name: Chemical & Material Engineering
+  short_description: Model processes, materials and AI-guided experiments
+  default_prompt: Use $chemical-material-engineering to connect processing conditions
+    to microstructure and performance and design a validation experiment.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

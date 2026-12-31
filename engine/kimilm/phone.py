@@ -16,7 +16,10 @@ can be removed at any time. Five wrong codes and the code is gone.
 
 A page elsewhere cannot use a paired phone's cookie (SameSite, and the Origin is checked), and a name that was pointed
 at this computer's address is refused (the Host must be an address or end in .local). Moving a real device, and what always asks,
-is approved on the computer, not here."""
+is approved on the computer, not here.
+
+2.68.0: and an eye. While an app in the window asks for it (Kimi Lab scanning an object), a paired phone can send
+pictures from its camera, one after another; only the newest is kept, in memory, and nothing when nobody asks."""
 import asyncio
 import hashlib
 import hmac
@@ -36,7 +39,8 @@ CODE_SECONDS, WRONG_MOST = 300, 5
 LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 COOKIE = "kimi_phone"
 PAGE = Path(__file__).with_name("phone.html")
-SCRIPTS = {"face.js": Path(__file__).with_name("faces") / "face.js", "talk.js": Path(__file__).with_name("phone_talk.js"), "mic.js": Path(__file__).with_name("phone_mic.js")}
+SCRIPTS = {"face.js": Path(__file__).with_name("faces") / "face.js", "talk.js": Path(__file__).with_name("phone_talk.js"), "mic.js": Path(__file__).with_name("phone_mic.js"), "scan.js": Path(__file__).with_name("phone_scan.js")}
+FRAME_MOST = 3 * 2**20                                    # one picture from the camera
 HEAR_MOST = 40 * 2**20                                    # a note from the microphone: over an hour
 
 
@@ -106,6 +110,7 @@ class Phone:
         self.server = self.task = None
         self.error, self.print, self.code, self.wrong = "", "", None, 0
         self.leaving = None
+        self.wants = None                                 # 2.68.0: {app, say, frame, n, until}: an app is looking through a phone
         self.loose = {}                                   # sounds a talk on the phone may hear that are not in the library: id → file
 
     @property
@@ -185,7 +190,7 @@ class Phone:
         for r in rows:
             r["running"] = bool(self.app.jobs.running_for_chat(r["id"]))
         jobs = [{"id": j["id"], "title": j["title"], "kind": j["kind"], "status": j["status"], "chat_id": j.get("chat_id")} for j in self.app.jobs.list(limit=20, status="active")]
-        return {"chats": rows, "jobs": jobs, "asks": self.asks()}
+        return {"chats": rows, "jobs": jobs, "asks": self.asks(), "scan": (self.wanted() or {}).get("app")}
 
     def chat(self, chat_id):
         chat = self.db.get("chats", chat_id)
@@ -217,6 +222,46 @@ class Phone:
             raise PermissionError("This one is approved on the computer.")
         if not ap["future"].done():
             ap["future"].set_result({"allow": bool(allow), "always": False})
+
+    # ---------------------------------------------------------------- the camera (2.68.0)
+    def scan(self, data):
+        if data.get("on"):
+            if not self.enabled or not self.task or self.task.done():
+                raise ValueError("Switch on the phone page first: KimiLM, Settings, Phone. Then pair your phone there.")
+            if not self.phones():
+                raise ValueError("Pair your phone first: KimiLM, Settings, Phone, Pair a phone.")
+            self.wants = {"app": str(data.get("app") or "An app")[:60], "say": "", "frame": None, "n": 0, "until": time.time() + 1800}
+            self.app.bus.publish("phone_scan", on=True)
+            return {"how": f"On {self.phones()[-1]['name']}, open KimiLM's page and press Scan."}
+        if not self.wants:
+            return {"ok": True}
+        if data.get("on") is False:
+            self.wants = None
+            self.app.bus.publish("phone_scan", on=False)
+        elif "say" in data:
+            self.wants["say"] = str(data["say"] or "")[:200]
+        return {"ok": True}
+
+    def wanted(self):
+        if self.wants and time.time() > self.wants["until"]:
+            self.wants = None
+        return self.wants
+
+    def frame(self, data):
+        w = self.wanted()
+        if not w:
+            return {"on": False}
+        if data[:3] != b"\xff\xd8\xff":
+            raise ValueError("That is no picture")
+        w["frame"], w["n"] = data, w["n"] + 1
+        self.app.bus.publish("phone_frame", n=w["n"])
+        return {"on": True, "say": w["say"]}
+
+    def picture(self):
+        w = self.wanted()
+        if not w or not w["frame"]:
+            raise KeyError("frame")
+        return w["frame"]
 
     # ---------------------------------------------------------------- sound (2.66.0)
     def audio(self):
@@ -295,9 +340,10 @@ class Phone:
             if not host_ok(host) or (origin and origin != f"https://{host}"):
                 return JSONResponse({"error": "refused"}, 403, headers=headers)
             hears = request.url.path == "/hear"           # the one place that takes sound and not JSON; a page elsewhere cannot send that type unasked
-            if request.method == "POST" and not hears and not (request.headers.get("content-type") or "").startswith("application/json"):
+            sees = request.url.path == "/frame" and (request.headers.get("content-type") or "") == "image/jpeg"      # 2.68.0: nor this one
+            if request.method == "POST" and not hears and not sees and not (request.headers.get("content-type") or "").startswith("application/json"):
                 return JSONResponse({"error": "refused"}, 415, headers=headers)
-            if int(request.headers.get("content-length") or (0 if request.method == "GET" else HEAR_MOST + 1)) > (HEAR_MOST if hears else 100_000):
+            if int(request.headers.get("content-length") or (0 if request.method == "GET" else HEAR_MOST + 1)) > (HEAR_MOST if hears else FRAME_MOST if sees else 100_000):
                 return JSONResponse({"error": "too long"}, 413, headers=headers)
             if request.url.path not in ("/", "/pair"):
                 phone = self.who(request.cookies.get(COOKIE))
@@ -381,6 +427,11 @@ class Phone:
             data = await request.body()
             return self.hear(data, (request.headers.get("content-type") or "").split(";")[0].strip().lower())
 
+        @api.post("/frame")
+        async def frame(request: Request):
+            """A picture from the phone's camera, for the app in the window that asked."""
+            return self.frame(await request.body())
+
         @api.get("/sound/{media_id}")
         async def sound(media_id: str):
             return FileResponse(self.recording(media_id))
@@ -421,7 +472,7 @@ class Phone:
                         out = {"t": "chat", "chat_id": e["chat_id"], "what": e["type"], "label": ((e.get("call") or {}).get("description") or "")[:120]}
                     elif kind in ("sound_job", "sound_changed"):
                         out = {"t": "sound"}
-                    elif kind in ("chats_changed", "job"):
+                    elif kind in ("chats_changed", "job", "phone_scan"):
                         out = {"t": "list"}
                     yield f"data: {json.dumps(out)}\n\n" if out else ": \n\n"
             return StreamingResponse(gen(), media_type="text/event-stream")

@@ -59,6 +59,12 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
   useEffect(() => { setApp(null); setErrors([]); setAsks([]); load(); }, [appId]);
   useEvent((e) => {
     if (e.kind === "app_keys" && e.id === appId && shown) frame.current?.contentWindow?.postMessage({ kimi: 1, event: "keys", data: e.keys }, "*");   // 2.63.0: "Kimi, go left"
+    if (e.kind === "app_call" && e.id === appId && frame.current && offers.current) {       // 2.68.0: Kimi uses one of the app's tools
+      api.post(`/apps/${enc(appId)}/answer`, { call: e.call, started: true }).catch(() => {});
+      frame.current.contentWindow?.postMessage({ kimi: 1, event: "call", data: { call: e.call, tool: e.tool, args: e.args } }, "*");
+    }
+    if (e.kind === "app_agent" && e.id === appId) frame.current?.contentWindow?.postMessage({ kimi: 1, event: "agent", data: { chat: e.chat, type: e.type, text: e.text, status: e.status } }, "*");
+    if (e.kind === "phone_frame" && camera.current?.phone) camera.current.fresh?.();
     if ((e.kind === "apps_changed" || e.kind === "app_built") && e.app_id === appId) {
       const before = appRef.current?.current;
       load().then((a) => { if (a && a.current !== before) { setFrameKey((k) => k + 1); setErrors([]); if (e.kind === "app_built" && a.current) toast(`${a.name}: version ${a.current} is ready`, "ok"); } });
@@ -79,7 +85,55 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
     const id = ++seq.current;
     setAsks((list) => [...list, { id, text, choices, resolve: (c: string) => { setAsks((l) => l.filter((x) => x.id !== id)); resolve(c); } }]);
   });
-  const allow = async (perm: "control" | "ai" | "media" | "files", text: string) => {
+  // ---------------------------------------------------------------- a camera for the app (2.68.0): pictures one at a time
+  const offers = useRef(false);
+  const camera = useRef<any>(null);
+  const stopCamera = (why?: string) => {
+    const c = camera.current; if (!c) return; camera.current = null; clearTimeout(c.timer);
+    c.stream?.getTracks().forEach((t: MediaStreamTrack) => t.stop());
+    if (c.phone) api.post("/phone/scan", { on: false }).catch(() => {});
+    if (why !== undefined) frame.current?.contentWindow?.postMessage({ kimi: 1, event: "camera", data: { ended: why } }, "*");
+  };
+  const sendPicture = async () => {                    // the app asked for the next one
+    const c = camera.current; if (!c || c.busy) return; c.busy = true;
+    try {
+      let bmp: ImageBitmap | null = null;
+      if (c.phone) {
+        if (!c.has) return;
+        c.has = false;
+        const r = await fetch("/api/phone/frame", { headers: { Authorization: `Bearer ${TOKEN}` } });
+        if (r.ok) bmp = await createImageBitmap(await r.blob());
+      } else if (c.video.videoWidth) {
+        const k = Math.min(1, c.width / Math.max(c.video.videoWidth, c.video.videoHeight));
+        bmp = await createImageBitmap(c.video, { resizeWidth: Math.round(c.video.videoWidth * k), resizeHeight: Math.round(c.video.videoHeight * k) });
+      }
+      if (camera.current !== c) { bmp?.close(); return; }
+      if (bmp) { c.waiting = false; frame.current?.contentWindow?.postMessage({ kimi: 1, event: "camera", data: bmp }, "*", [bmp]); }
+    } catch { /* the next one may do */ } finally {
+      c.busy = false;
+      if (camera.current === c && c.waiting) c.timer = setTimeout(sendPicture, 60);
+    }
+  };
+  const startCamera = async (source: string, width: number) => {
+    stopCamera();
+    if (source === "phone") {
+      const r = await api.post("/phone/scan", { on: true, app: appRef.current?.name });
+      const c: any = { phone: true, width, waiting: true, has: false };
+      c.fresh = () => { c.has = true; if (c.waiting) sendPicture(); };
+      camera.current = c;
+      return { how: r.how };
+    }
+    let stream: MediaStream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { width: { ideal: 1280 }, height: { ideal: 720 } } }); }
+    catch (e: any) { throw new Error(e?.name === "NotAllowedError" ? "The camera was not allowed" : e?.name === "NotReadableError" ? "Another program is using the camera" : "No camera was found on this computer"); }
+    const video = document.createElement("video"); video.muted = true; video.playsInline = true; video.srcObject = stream; await video.play();
+    stream.getVideoTracks()[0].onended = () => stopCamera("The camera stopped");
+    camera.current = { stream, video, width, waiting: true };
+    sendPicture();
+    return { how: "" };
+  };
+  useEffect(() => () => { stopCamera(); if (offers.current) { offers.current = false; api.post(`/apps/${enc(appId)}/open`, { closed: true }).catch(() => {}); } }, [appId, frameKey]);
+  const allow = async (perm: "control" | "ai" | "media" | "files" | "camera", text: string) => {
     const a = appRef.current;
     if (a?.permissions?.[perm] || once.current[perm]) return;
     const c = await ask(text, [["always", "Allow for this app"], ["once", "Only now"], ["no", "No"]]);
@@ -124,7 +178,7 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
       }
       case "file.save": {   // 2.67.0: the sealed frame cannot download, so the window does it, for harmless kinds of file only
         const name = String(args?.name || "").replace(/[^\p{L}\p{N} ._()-]+/gu, "").replace(/^[. ]+/, "").slice(-100);
-        if (!/^.+\.(stl|3mf|obj|csv|json|txt|md|svg|png|jpe?g|pdf|wav)$/i.test(name)) throw new Error("Apps can save models, tables, text, pictures, PDFs and sounds");
+        if (!/^.+\.(stl|3mf|obj|csv|json|txt|md|svg|png|jpe?g|pdf|wav|zip)$/i.test(name)) throw new Error("Apps can save models, tables, text, pictures, PDFs, sounds and zip files");
         const data = args?.data;
         if (typeof data !== "string" && !(data instanceof ArrayBuffer)) throw new Error("There is nothing to save");
         if ((typeof data === "string" ? data.length : data.byteLength) > 64 * 1024 * 1024) throw new Error("The file is over 64 MB");
@@ -133,6 +187,21 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
         link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
         return { name };
       }
+      case "agent.expose": {   // 2.68.0: what Kimi may do in this app; the tools act only inside its sealed frame
+        const r = await api.post(`/apps/${enc(a.id)}/open`, { about: args?.about, tools: args?.tools }); offers.current = true; return r;
+      }
+      case "agent.answer": return api.post(`/apps/${enc(a.id)}/answer`, { call: args?.call, result: args?.result ?? null, error: args?.error });
+      case "agent.ask":
+        await allow("ai", `${a.name} wants Kimi to work for you in it. Kimi sees and changes what is in the app, and may look things up on the web.`);
+        return api.post(`/apps/${enc(a.id)}/agent`, { prompt: args?.prompt, chat: args?.chat, once: !!once.current.ai });
+      case "agent.stop": return api.post(`/apps/${enc(a.id)}/agent`, { stop: args?.chat });
+      case "agent.open": go("chat", String(args?.chat || "")); return true;
+      case "camera.start":
+        await allow("camera", args?.source === "phone" ? `${a.name} wants to see through your paired phone's camera while you scan. The pictures stay on this computer.` : `${a.name} wants to use this computer's camera. The pictures stay on this computer.`);
+        return startCamera(String(args?.source), Number(args?.width) || 960);
+      case "camera.next": if (camera.current) { camera.current.waiting = true; clearTimeout(camera.current.timer); camera.current.timer = setTimeout(sendPicture, camera.current.phone ? 0 : 70); } return true;
+      case "camera.stop": stopCamera(); return true;
+      case "camera.say": if (camera.current?.phone) await api.post("/phone/scan", { say: args?.text }); return true;
       case "ads.get": return api.get("/app-ads"); // 2.43.0: the adverts manifest, read by KimiLM for the sealed frame
       case "device.info":
         needDevice();

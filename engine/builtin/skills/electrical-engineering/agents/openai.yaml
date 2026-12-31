@@ -1,0 +1,14 @@
+interface:
+  display_name: Electrical Engineering
+  short_description: Model, design and verify electrical systems with AI
+  default_prompt: Use $electrical-engineering to develop a battery impedance model
+    and test whether machine learning improves its predictions.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

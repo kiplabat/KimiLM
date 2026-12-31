@@ -1,0 +1,14 @@
+interface:
+  display_name: Thermodynamics
+  short_description: Derive, model and validate thermodynamic systems
+  default_prompt: Use $thermodynamics to derive the governing equations for my research
+    problem, verify assumptions and quantify uncertainty.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true
