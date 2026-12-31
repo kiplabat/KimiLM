@@ -303,6 +303,19 @@ def decide(body):
         if not body.get("parallel_tool_calls") and len(asked) < 3:
             return {"tool": ("read_file", {"path": names[len(asked)]})}
         return {"text": "All three files are read."}
+    if "Build what we worked out above in" in text or "in kimi lab please" in text.lower():        # 2.69.0: writes the call as text, then goes on
+        if "use_app" in tools and not after_tool:
+            return {"tool": ("use_app", {"app": "Kimi Lab"})}
+        used = [c["function"]["name"] for m in msgs for c in m.get("tool_calls") or []]
+        if "circuit" in tools and "circuit" not in used:
+            call = ('circuit(name="Phone charger", parts=[{"id": "BT1", "kind": "dc", "v": 12}, {"id": "R1", "kind": "res", "r": 70}, {"id": "R2", "kind": "res", "r": 50}], '
+                    'nets=[["BT1.+", "R1.1"], ["R1.2", "R2.1"], ["BT1.-", "R2.2", "GND"]], goals=[{"label": "Output", "what": "avg", "at": "R2.1", "lo": 4.5, "hi": 5.5}], time=0.01)')
+            return {"text": f"I will draw the circuit.\n\n```python\n{call}\n```\n" + f"Wait, let me check. This is correct.\n\n```python\n{call}\n```\n" * 6
+                            + "\nI have designed and simulated it. The simulation showed a stable 6 V."}
+        if after_tool:
+            return {"text": "The lab says: " + text_of(msgs[-1].get("content"))[:600]}
+    if "only talk about the lab" in users and "circuit" in tools:                               # … or never uses a tool at all
+        return {"text": "I have simulated the circuit. The simulation results show 6 V."}
     if "make the ball smaller" in users and "look" in tools:      # 2.68.0: an agent that works in an open app
         done = sum(1 for m in msgs if m["role"] == "tool")
         return ({"tool": ("look", {})} if not done else {"tool": ("scale", {"k": 0.5})} if done == 1 else

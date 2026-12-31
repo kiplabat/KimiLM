@@ -46,6 +46,9 @@ ADS_URL = "https://raw.githubusercontent.com/kiplabat/kimi-game/main/ads"   # 2.
 ADS_TTL = 30 * 60                         # seconds an answer is reused
 MAX_APP_BYTES = 8 * 1024 * 1024          # one version's files (three.js is not counted: KimiLM serves it)
 MAX_FILES = 300
+# 2.69.0: words of a request that a virtual test bench can work on (Apps.use_tool)
+USE_WORDS = re.compile(r"\b(?:kimi ?lab|simulat\w*|circuit\w*|schematic|breadboard|pcb|op-?amp|mosfet|buck converter|voltage regulator|charger|wind tunnel|aerodynamic\w*|drag coefficient|downforce|"
+                       r"wind turbine|silencer|muffler|heat ?sink|stress test|strength test|finite element|test bench|virtual lab|3d print\w*)\b", re.I)
 MAX_STORAGE = 4 * 1024 * 1024         # 2.44.0: a game keeps the session it was left in (Apex Grand Prix: up to 0.5 MB each)
 SKIP = re.compile(r"(^|/)(\.|__pycache__|node_modules)")
 EXAMPLES = BUILTIN / "apps"
@@ -221,6 +224,8 @@ class Apps:
         self.secret = secrets.token_bytes(24)       # frame addresses change at each start
         self.asking = {}                            # app id -> lock: one question to a model at a time
         self.media_jobs = {}                        # 2.41.0: media key -> the task making it (asked twice, made once)
+        self.gone = {}                              # app id -> when it was asked for and no window opened it
+        self.known = {}                             # 2.69.0: the same, kept after it was closed: the first use opens it again
         self.open = {}                              # 2.68.0: app id -> {about, tools}: what an app that is open lets Kimi do
         self.calls = {}                             # 2.68.0: call id -> (app id, future, started)
         self._ads = None                            # 2.43.0: (time, answer) of the last adverts read
@@ -1148,7 +1153,8 @@ class Apps:
                 raise AppError(f"“{name[:40]}” is not a tool an app can offer")
             good.append({"name": name, "about": str(t.get("about") or "")[:900],
                          "args": args if args.get("type") == "object" else {"type": "object", "properties": {}}})
-        self.open[app_id] = {"about": str(about or "")[:2000], "tools": good}
+        self.gone.pop(app_id, None)
+        self.open[app_id] = self.known[app_id] = {"about": str(about or "")[:2000], "tools": good}
         return {"tools": len(good)}
 
     def closed(self, app_id):
@@ -1158,22 +1164,88 @@ class Apps:
                 future.set_exception(ToolError("The app was closed"))
         return {"ok": True}
 
-    async def call(self, app_id, tool, args, patience=240):
+    def link(self, chat_id, app_id):
+        """This chat works in this app: its agent has the app's tools, and the app opens beside it (2.69.0)."""
+        self.manifest(app_id)
+        self.app.db.set_setting(f"chat_app:{chat_id}", app_id)
+        self.app.bus.publish("chat_app", chat_id=chat_id, app_id=app_id)
+
+    def linked_name(self, chat_id):
+        app_id = self.app.db.setting(f"chat_app:{chat_id}", None)
+        try:
+            return self.manifest(app_id)["name"] if app_id else ""
+        except KeyError:
+            return ""
+
+    async def bring(self, app_id, chat_id, patience=20):
+        """Has the window open an app beside a chat, and waits until the app says what Kimi may do in it."""
+        name = self.manifest(app_id)["name"]
+        if app_id in self.open:
+            return self.open[app_id]
+        if time.monotonic() - self.gone.get(app_id, -1e9) > 60:             # nobody opened it a moment ago: not waited for again
+            self.app.bus.publish("app_show", id=app_id, chat=chat_id)
+            for _ in range(int(patience * 10)):
+                await asyncio.sleep(0.1)
+                if app_id in self.open:
+                    return self.open[app_id]
+            self.gone[app_id] = time.monotonic()
+        raise ToolError(f"{name} could not be opened: KimiLM's window is not in front of anyone now. Ask the person to open {name} in KimiLM (Apps), then go on.")
+
+    async def ready(self, chat_id, status=None):
+        """Before a reply in a chat that works in an app: the app is open, or opened (when a window is there to do it)."""
+        app_id = self.app.db.setting(f"chat_app:{chat_id}", None)
+        if not app_id or app_id in self.open or not self.app.bus.subscribers:
+            return
+        try:
+            if status:
+                status(f"Opening {self.manifest(app_id)['name']}…")
+            await self.bring(app_id, chat_id, patience=12)
+        except (ToolError, KeyError):
+            pass                                    # it goes on without; helper_about says that it is closed
+
+    def use_tool(self, chat_id, asked):
+        """2.69.0: any chat can go and work in an app of the kind "tool" (Kimi Lab), when its words call for it."""
+        if self.app.db.setting(f"chat_app:{chat_id}", None):
+            return []
+        apps = {a: self.manifest(a) for a in self._ids()}
+        apps = {a: m for a, m in apps.items() if m.get("kind") == "tool" and m.get("current")}
+        if not apps or not (USE_WORDS.search(asked or "") or any(m["name"].lower() in (asked or "").lower() for m in apps.values())):
+            return []
+
+        async def use_app(ctx, app=""):
+            want = str(app or "").strip().lower()
+            app_id = next((a for a, m in apps.items() if want in (a.lower(), m["name"].lower())), next(iter(apps)) if len(apps) == 1 else None)
+            if not app_id:
+                raise ToolError("Apps: " + ", ".join(m["name"] for m in apps.values()))
+            offer = await self.bring(app_id, chat_id)
+            self.link(chat_id, app_id)
+            return (f"{apps[app_id]['name']} is open beside this chat, and its tools are yours from now on: {', '.join(t['name'] for t in offer['tools'])}. {offer['about']}\n"
+                    "Do the work there with these tools: the person sees it happen and can go on with the design themselves. Never write a call as text, and give no number the app did not give you.")
+        return [Tool("use_app", "Open an app beside this chat and work in it with its own tools. " + " ".join(f"{m['name']}: {m.get('about') or ''}" for m in apps.values())[:700]
+                     + " Use it when the person wants something designed, simulated or tested; do not guess what a simulation would show.",
+                     {"type": "object", "properties": {"app": {"type": "string", "enum": [m["name"] for m in apps.values()]}}, "required": ["app"]},
+                     use_app, "open_app", label="Open an app", summary=lambda a: f"Open {a.get('app') or 'the app'} beside this chat")]
+
+    async def call(self, app_id, tool, args, patience=240, chat=None, again=True):
         """Has the open app do something, and waits for what it says."""
         name = self.manifest(app_id)["name"]
         shut = f"{name} is not open now. Ask the person to open it in KimiLM, then go on."
         if app_id not in self.open:
-            raise ToolError(shut)
+            if not chat:
+                raise ToolError(shut)
+            await self.bring(app_id, chat)
         key, loop = secrets.token_hex(8), asyncio.get_running_loop()
         future, started = loop.create_future(), asyncio.Event()
         self.calls[key] = (app_id, future, started)
         try:
-            self.app.bus.publish("app_call", id=app_id, call=key, tool=tool, args=args or {})
+            self.app.bus.publish("app_call", id=app_id, call=key, tool=tool, args=args or {}, chat=chat)
             waiting = asyncio.ensure_future(started.wait())
             await asyncio.wait({waiting, future}, timeout=8, return_when=asyncio.FIRST_COMPLETED)
             waiting.cancel()
             if not started.is_set() and not future.done():
-                self.open.pop(app_id, None)
+                self.open.pop(app_id, None)              # its window went without a word
+                if chat and again:
+                    return await self.call(app_id, tool, args, patience, chat, again=False)
                 raise ToolError(shut)
             return await asyncio.wait_for(asyncio.shield(future), patience)
         except asyncio.TimeoutError:
@@ -1199,13 +1271,13 @@ class Apps:
     def helper_tools(self, chat_id):
         """The tools of the app a chat was started from (its agent works in that app)."""
         app_id = self.app.db.setting(f"chat_app:{chat_id}", None)
-        offer = self.open.get(app_id) if app_id else None
+        offer = (self.open.get(app_id) or self.known.get(app_id)) if app_id else None      # closed: its first use opens it again
         if not offer:
             return []
 
         def make(t):
             async def run(ctx, **args):
-                return await self.call(app_id, t["name"], args)
+                return await self.call(app_id, t["name"], args, chat=chat_id)
             return Tool(t["name"], t["about"], t["args"], run, "open_app", label=t["name"].replace("_", " ").capitalize())
         return [make(t) for t in offer["tools"]]
 
@@ -1217,9 +1289,29 @@ class Apps:
             name = self.manifest(app_id)["name"]
         except KeyError:
             return ""
-        offer = self.open.get(app_id)
+        offer = self.open.get(app_id) or self.known.get(app_id)
         return (f"The person is working in the app “{name}”, open in front of them, and asked for your help there. Your tools for it act on what they see."
+                " Use them by calling them: a call written as text or in a code block does nothing. Until a tool has answered, nothing was made, run or measured."
                 + (f" What the app says about itself: {offer['about']}" if offer else " It is closed now: ask them to open it before you change anything."))
+
+    async def work_here(self, app_id, chat_id, prompt=None):
+        """2.69.0: a chat goes on in an app: what was talked about there is built in it, and stays there to be changed."""
+        chat = self.app.db.get("chats", chat_id)
+        if not chat:
+            raise KeyError(chat_id)
+        if self.app.jobs.running_for_chat(chat_id):
+            raise AppError("This chat is still working. Wait for its reply, or stop it")
+        name = self.manifest(app_id)["name"]
+        self.link(chat_id, app_id)
+        if prompt is None:
+            return {"chat": chat_id}
+        try:
+            await self.bring(app_id, chat_id)
+        except ToolError as exc:
+            raise AppError(str(exc)) from None
+        job = self.app.start_turn(chat_id, str(prompt).strip()[:4000] or f"Build what we worked out above in {name}, run it, and tell me what it really does. Correct what does not work.",
+                                  payload={"app_id": app_id, "harness": "app-helper"})
+        return {"chat": chat_id, "job_id": job["id"]}
 
     def agent(self, app_id, prompt, chat_id=None, once=False):
         """The person asks Kimi for help inside an open app: a chat with an agent that has the app's own tools (and the

@@ -2,12 +2,13 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle, Ban, Brain, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock, Cloud, Copy, CornerDownRight,
   Cpu, Eye, ExternalLink, FileText, FolderOpen, ListChecks, Loader2, MoreHorizontal, Paperclip, Pause, Pin, Play, RotateCcw, Send,
-  ShieldCheck, Sparkles, Trash2, Users, Workflow, X, XCircle,
+  ShieldCheck, Sparkles, Trash2, Users, Workflow, X, XCircle, FlaskConical,
 } from "lucide-react";
 import { api, desktop, fileUrl, fmtBytes, fmtTime } from "../api";
 import { MediaStrip, ReadAloud } from "../components/Audio";
 import { Pulse, span, useTick } from "../components/Work";
 import { go, useApp, useEvent } from "../store";
+import { hideBeside, LAB_WORDS, offerBeside, showBeside, useBesideState } from "../beside";
 import { Badge, Button, Markdown, Spinner, Toggle } from "../components/ui";
 import { Handle, useSize } from "../components/Resizable";
 import { Composer, ConnectorPicker, FolderPicker, HarnessPicker, LimitsPicker, ModelPicker, TeamPicker, ThinkingToggle, uploadAll } from "../components/Pickers";
@@ -371,7 +372,7 @@ function Reasoning({ text, live }: any) {
 
 const fmtJoules = (j: number) => Math.abs(j) < 3600 ? `${Math.round(j)} J` : `${(j / 3600).toFixed(1)} Wh`;
 
-function AssistantMessage({ msg, isLast, onRetry }: any) {
+function AssistantMessage({ msg, isLast, onRetry, extra }: any) {
   const meta = msg.meta || {};
   const steps = meta.steps?.length ? meta.steps : [{ type: "text", text: msg.content }];
   const stats = meta.stats || {};
@@ -398,6 +399,7 @@ function AssistantMessage({ msg, isLast, onRetry }: any) {
         <ReadAloud text={msg.content || ""} />
         {isLast && <button className="icon-btn" title="Retry" onClick={onRetry}><RotateCcw size={13} /></button>}
       </div>
+      {extra}
     </div>
   );
 }
@@ -595,10 +597,16 @@ export default function ChatView({ chatId }: { chatId: string }) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
+  const beside = useBesideState();
+  const [building, setBuilding] = useState(false);
+  const [labHere, setLabHere] = useState(false);
+  useEffect(() => { api.get("/apps?kind=tool").then((r: any) => setLabHere((r.apps || []).some((a: any) => a.id === "kimi-lab"))).catch(() => {}); }, []);
+  useEvent((e) => { if (e.kind === "chat_app" && e.chat_id === chatId) load(); }, [chatId]);
   const load = async () => {
     try {
       const c = await api.get(`/chats/${chatId}`);
       setChat(c);
+      if (c.app) offerBeside(chatId, c.app.id);
       if (c.running_job && !live) setLive((l: any) => l || { message_id: null, steps: [], approvals: c.pending_approvals.map((a: any) => ({ ...a })), log: [], status: "Working…", reasoning: "", orchestra: c.orchestra });
       if (!c.running_job) setLive(null);
     } catch (e: any) { toast(e.message, "error"); go("home"); }
@@ -706,6 +714,16 @@ export default function ChatView({ chatId }: { chatId: string }) {
       await api.post(`/chats/${chatId}/run/resume`); load();
     } catch (e: any) { toast(e.message, "error"); }
   };
+  // 2.69.0: the app this chat works in (Kimi Lab) stands beside it; talk about a circuit or a shape can be built there
+  const besideNow = beside.shown[chatId] || "";
+  const buildIt = async () => {
+    setBuilding(true); showBeside(chatId, "kimi-lab");
+    try { await api.post(`/chats/${chatId}/app`, { app: "kimi-lab", build: true }); load(); }
+    catch (e: any) { toast(e.message, "error"); } finally { setBuilding(false); }
+  };
+  const workThere = async () => {
+    try { await api.post(`/chats/${chatId}/app`, { app: "kimi-lab" }); showBeside(chatId, "kimi-lab"); load(); } catch (e: any) { toast(e.message, "error"); }
+  };
   const lastAssistant = [...chat.messages].reverse().find((m: any) => m.role === "assistant");
   const progress = progressOf(live, lastAssistant);
   const pending = chat.messages.filter((m: any) => m.meta?.pending);
@@ -735,6 +753,8 @@ export default function ChatView({ chatId }: { chatId: string }) {
             <button className={`chip progress-chip${showProgress && !showFiles ? " on" : ""}`} title={showProgress && !showFiles ? "Hide progress" : "Show progress: the plan, what is being done now, and what was used"}
               onClick={() => { if (showFiles) { setShowFiles(false); setShowProgress(true); } else setShowProgress(!showProgress); }}>
               {progress.running ? <Loader2 size={14} className="spin accent" /> : <ListChecks size={14} />} {progressLabel(progress)}</button>
+            {chat.app && <button className={`chip progress-chip${besideNow ? " on" : ""}`} aria-pressed={!!besideNow} onClick={() => besideNow ? hideBeside(chatId) : showBeside(chatId, chat.app.id)}
+              title={besideNow ? `Close ${chat.app.name} beside this chat` : `Open ${chat.app.name} beside this chat, with what was made here`}><FlaskConical size={14} /> {chat.app.name}</button>}
             <button className="icon-btn" title="Chat files" onClick={() => setShowFiles(!showFiles)}><Paperclip size={16} /></button>
             <div className="popover-wrap">
               <button className="icon-btn" onClick={() => setMenu(!menu)}><MoreHorizontal size={18} /></button>
@@ -742,6 +762,7 @@ export default function ChatView({ chatId }: { chatId: string }) {
                 <div className="popover right" onMouseLeave={() => setMenu(false)}>
                   <div className="menu">
                     <div className="menu-item" onClick={() => { patch({ pinned: !chat.pinned }); setMenu(false); }}><Pin size={13} /> {chat.pinned ? "Unpin" : "Pin"}</div>
+                    {labHere && !chat.app && <div className="menu-item" onClick={() => { workThere(); setMenu(false); }}><FlaskConical size={13} /> Work in Kimi Lab</div>}
                     <div className="menu-sub pad">Move to project</div>
                     <div className="menu-item" onClick={() => { patch({ project_id: null }); setMenu(false); }}>— No project —</div>
                     {projects.map((p: any) => <div key={p.id} className="menu-item" onClick={() => { patch({ project_id: p.id }); setMenu(false); }}>{p.name}</div>)}
@@ -757,6 +778,13 @@ export default function ChatView({ chatId }: { chatId: string }) {
           <div className="messages-inner">
             {settled.map((m: any) => m.role === "user" ? <UserMessage key={m.id} m={m} chatId={chatId} />
               : <AssistantMessage key={m.id} msg={m} isLast={m.id === lastAssistant?.id && !running}
+                  extra={m.id !== lastAssistant?.id || running ? null : chat.app
+                    ? <div className="row gap-s wrap next-step">
+                        {!besideNow && <Button small icon={<FlaskConical size={13} />} onClick={() => showBeside(chatId, chat.app.id)} title="What was made for this chat opens beside it. Change it by hand or go on asking here.">Open it in {chat.app.name}</Button>}
+                        {/\*\*Nothing was run in/.test(m.content || "") && <Button small kind="primary" busy={building} icon={<FlaskConical size={13} />} onClick={buildIt}>Build it in {chat.app.name}</Button>}
+                      </div>
+                    : labHere && LAB_WORDS.test((m.content || "") + settled.filter((x: any) => x.role === "user").map((x: any) => x.content).join(" "))
+                      ? <div className="next-step"><Button small busy={building} icon={<FlaskConical size={13} />} onClick={buildIt} title="Kimi builds what this chat worked out in Kimi Lab, runs it and keeps it there for you to change">Build it in Kimi Lab</Button></div> : null}
                   onRetry={async () => { try { await api.post(`/chats/${chatId}/retry`); load(); } catch (e: any) { toast(e.message, "error"); } }} />)}
             {live && <LiveTurn live={live} onDecide={decide} />}
             {!running && chat.open_run?.mission && <MissionBanner run={chat.open_run} onResume={resumeRun} onMore={moreRun} onDismiss={dismissRun} />}

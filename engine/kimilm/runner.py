@@ -50,6 +50,7 @@ from .procs import end_tree
 from .providers import is_cloud
 from .recovery import public as public_entry, signature
 from .runtime import RuntimeError_
+from . import textcalls
 from .tools import ALWAYS, GROUPS, ON_REQUEST, Tool, ToolContext, ToolDenied, ToolError, builtin_tools, whole_computer
 
 TOOL_RESULT_LIMIT = 6000      # characters of a tool result a model is given (online models, and the default)
@@ -449,6 +450,9 @@ class Turn:
         if (job.get("payload") or {}).get("team") and self.harness.get("mode") != "team":
             # the user put a team together in the composer: the team lead runs this turn
             self.harness = app.harnesses.get("team-lead") or {**self.harness, "mode": "team", "name": "Team"}
+        # 2.69.0: a chat that goes on in an app (Apps.work_here): the app helper does it, unless the chat's own agent has tools
+        if app.db.setting(f"chat_app:{chat_id}", None) and ((job.get("payload") or {}).get("harness") == "app-helper" or self.harness.get("mode", "agent") != "agent"):
+            self.harness = app.harnesses.get("app-helper") or self.harness
         self.model_id = self.chat.get("model") or (self.project or {}).get("default_model") or app.models.default_model()
         self.auto = self.model_id in (None, "", "auto")   # the router picks the model per request
         self.route_reason = ""
@@ -993,6 +997,7 @@ class Turn:
     async def build_tools(self):
         if self.spoken:
             return await self.spoken_tools()
+        await self.app.apps.ready(self.chat["id"], self.status)     # 2.69.0: the app this chat works in is opened again
         if self.harness.get("mode") == "chat":
             return []
         groups = self.tool_groups()
@@ -1017,6 +1022,8 @@ class Turn:
             tools = [t for t in tools if t.name != "generate_video_clip"]
         if "agents" in groups:
             tools.append(self._delegate_tool())
+        if self.voice is None and not self.unattended and not self.chat.get("parent_chat_id"):
+            tools += self.app.apps.use_tool(self.chat["id"], self.asked_text()[0] + "\n" + str((self.job.get("payload") or {}).get("text") or ""))      # 2.69.0
         tools += self.app.apps.helper_tools(self.chat["id"])       # 2.68.0: Kimi helps in an open app, with the app's own tools
         team = self.app.team_of_chat.get(self.chat["id"])
         if team:                                   # this chat is an agent in a running team
@@ -1911,6 +1918,7 @@ class Turn:
             allowance += int(self.db.setting("thinking_tokens", 2048) or 0) if budget is None else budget
         again = dict(final=final, max_tokens=max_tokens, _room=_room, _lead=_lead, _part=_part)
         thought, thought_n, over = False, 0, False
+        apps, written = {t.name: t.parameters for t in tools or [] if t.group == "open_app"}, None
         calls_at_once = bool(tools) and not is_cloud(self.model_id) and bool(self.db.setting("parallel_tool_calls", True))
         replies = self.app.llm.stream(messages, on_status=self.status,
                                       tools=[t.schema() for t in tools] if tools else None, max_tokens=allowance,
@@ -1923,6 +1931,10 @@ class Turn:
                         value = " " + value         # a continued reply starts a new word
                     buffer.append(value)
                     self.emit("token", text=value)
+                    if apps and "`" in value and textcalls.closed("".join(buffer)):    # 2.69.0: it wrote the call instead of making it
+                        written = textcalls.find("".join(buffer), apps)[0]
+                        if written:
+                            break
                 elif kind == "reasoning":
                     thought = True
                     thought_n += 1
@@ -1934,6 +1946,10 @@ class Turn:
                 elif kind == "end":
                     end = value
             self.stats["think_tokens"] = int(self.stats.get("think_tokens") or 0) + thought_n
+            if written:                           # nothing it writes after this knows the result: it is stopped, and the call is run
+                await replies.aclose()
+                self.stats["output_tokens"] += len(buffer)
+                end = {"tool_calls": [], "timings": {}, "finish_reason": "stop", "native": None}
             if over:
                 await replies.aclose()            # the model stops writing when nobody listens
                 self.stats["output_tokens"] += thought_n
@@ -1976,10 +1992,21 @@ class Turn:
             if calls:
                 text = TEXT_TOOLCALL.sub("", text).strip()
                 self.emit("text_replace", text=_lead + text)
+        if not calls and tools and ("```" in text or text.lstrip()[:1] in "{[" or re.match(r"\s*\w+\(", text)):
+            # 2.69.0: … or as Python or JSON in a code block. Python only for an open app's tools (their names are no words
+            # of a program), JSON also for tools that only look. A code example is never taken for a call to something else.
+            found, before = textcalls.find(text, {**{t.name: t.parameters for t in tools if not t.changes and "```json" in text}, **apps})
+            for name, args in found:
+                calls.append({"id": new_id("call_"), "name": name, "arguments": args})
+            if calls:
+                text = before
+                self._last_native = None
+                self.stats["written_calls"] = int(self.stats.get("written_calls") or 0) + len(calls)
+                self.emit("text_replace", text=_lead + text)
         if not tools and "<tool_call>" in text:   # asked for a final answer but it still tried to call tools
             text = TEXT_TOOLCALL.sub("", text).strip()
             self.emit("text_replace", text=_lead + text)
-        if end.get("finish_reason") == "repeat":          # 2.64.0: it began to say the same thing again and again (loops.py)
+        if end.get("finish_reason") == "repeat" and not calls:          # 2.64.0: it began to say the same thing again and again (loops.py)
             self.stats["repeats"] = int(self.stats.get("repeats") or 0) + 1
             if not is_cloud(self.model_id) and "<tool_call>" not in text:
                 text = end.get("content") or ""
@@ -2515,6 +2542,23 @@ class Turn:
                     messages.append({"role": "user", "content": ASK_RESULT})
                     self.note("The agent stopped without a result, so the app asked it for one.")
                     continue
+                empty = self.unproven(text)
+                if empty and step < max_steps - 2 and getattr(self, "told_unproven", 0) < 2:
+                    # 2.69.0: it tells of a simulation that never ran. Said once or twice; then the reply says so itself.
+                    self.told_unproven = getattr(self, "told_unproven", 0) + 1
+                    self.text = []
+                    self.emit("text_replace", text="")
+                    messages.append({"role": "assistant", "content": (text or "")[:1500]})
+                    messages.append({"role": "user", "content": (
+                        f"(From the app) You have not used any tool of {empty} yet, so nothing was made or measured there, and what you wrote about results is not true. "
+                        "Make the tool call now, as a real call and not as text. " + ("Start with `find` or `open`: a ready-made example that is close is the best start. " if {"find", "open"} & set(self.tool_map) else "")
+                        + "If my request needs no tool, answer it without saying that you made, ran or measured something.")})
+                    self.note(f"It described results without using {empty}, so the app sent it back to do the work.")
+                    continue
+                if empty:
+                    note = f"\n\n**Nothing was run in {empty} for this answer.** The numbers above are the model's own guess. A stronger model may manage it: choose one below and press Retry."
+                    self.emit("token", text=note)
+                    self.text = [(text or "") + note]
                 missing = self.missing_outputs() if step < max_steps - 2 else []
                 if missing:                       # 2.19.0: said now, not after the round
                     self.reminded = getattr(self, "reminded", 0) + 1
@@ -2551,6 +2595,8 @@ class Turn:
                 result = await self.run_tool(call)
                 self.spent("tools", time.monotonic() - began)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+            if any(s.get("name") == "use_app" for s in self.steps[-8:] if s.get("type") == "tool"):
+                self.new_tools(tools)
             nudge = self.guard.nudge()
             if nudge:
                 self.note("The agent was not making progress, so the app asked it to change approach.")
@@ -2558,6 +2604,21 @@ class Turn:
         if self.flagged:
             return self.fast_end()
         await self.write_up(messages, f"it used all {max_steps} steps this harness allows")
+
+    def unproven(self, text):
+        """2.69.0: the name of the open app when this chat works in one, the reply tells what it did or found there, and
+        none of the app's tools was used since the request."""
+        mine = {t.name for t in self.tool_map.values() if t.group == "open_app" and t.name != "use_app"}
+        if not mine or any(s.get("type") == "tool" and s.get("name") in mine for s in self.steps) or not textcalls.claims(text):
+            return ""
+        return self.app.apps.linked_name(self.chat["id"])
+
+    def new_tools(self, tools):
+        """An app was opened in the middle of a reply (use_app): its tools are there from the next step."""
+        for t in self.app.apps.helper_tools(self.chat["id"]):
+            if t.name not in self.tool_map:
+                self.tool_map[t.name] = t
+                tools.append(t)
 
     def together(self, calls):
         """May these calls of one reply run at the same time? Only look-ups that keep nothing between calls and

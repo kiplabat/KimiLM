@@ -213,6 +213,78 @@ def test_kimi_works_in_an_open_app_with_the_tools_it_offers(engine):
     c.put(url, json={"permissions": {"ai": False}})
 
 
+def test_a_chat_goes_and_works_in_an_app_and_written_calls_are_run(engine):
+    """2.69.0: from any chat the lab is opened beside it; a call the model wrote as text is run, once; results that no
+    tool gave are sent back, and in the end the reply itself says that nothing was run."""
+    import threading
+    c, seen, stop = engine["client"], [], threading.Event()
+    url = "/api/apps/kimi-lab"
+    c.post(f"{url}/open", json={"about": "A lab", "tools": []})                                                     # (forgets that nobody opened it before)
+    c.post(f"{url}/open", json={"closed": True})
+    tools = [{"name": n, "about": n, "args": {"type": "object", "properties": {k: {} for k in keys}}} for n, keys in
+             (("find", ["words"]), ("circuit", ["name", "parts", "nets", "goals", "time"]))]
+    c2 = httpx.Client(base_url=f"http://127.0.0.1:{engine['port']}", headers=dict(c.headers), trust_env=False, timeout=30)
+
+    began = time.time()
+
+    def window():
+        with httpx.stream("GET", f"http://127.0.0.1:{engine['port']}/api/events?token=test-token&since=0", timeout=60, trust_env=False) as r:
+            for line in r.iter_lines():
+                if stop.is_set():
+                    return
+                e = json.loads(line[5:]) if line.startswith("data:") else {}
+                if e.get("time", 0) < began or e.get("id") != "kimi-lab":
+                    continue
+                if e["kind"] == "app_show":
+                    seen.append(("show", e["chat"]))
+                    c2.post(f"{url}/open", json={"about": "A lab", "tools": tools})
+                elif e["kind"] == "app_call":
+                    seen.append((e["tool"], e["args"], e["chat"]))
+                    c2.post(f"{url}/answer", json={"call": e["call"], "result": {"volts": 5.02}})
+    threading.Thread(target=window, daemon=True).start()
+    time.sleep(0.5)
+
+    chat = c.post("/api/chats", json={"harness": "agent"}).json()["id"]
+    assert c.get(f"/api/chats/{chat}").json()["app"] is None
+    wait_job(c, c.post(f"/api/chats/{chat}/messages", json={"text": "Design a charger circuit in Kimi Lab please"}).json()["job_id"])
+    got = c.get(f"/api/chats/{chat}").json()
+    said = got["messages"][-1]["content"]
+    assert [x[0] for x in seen] == ["show", "circuit"], seen                                                       # opened once, run once
+    assert seen[1][1]["parts"][1]["r"] == 70 and seen[1][2] == chat
+    assert "5.02" in said and "stable 6 V" not in json.dumps(got["messages"][-1]["content"]) and got["app"]["name"] == "Kimi Lab"
+
+    other = c.post("/api/chats", json={"harness": "chat"}).json()["id"]                                          # talk without tools …
+    wait_job(c, c.post(f"/api/chats/{other}/messages", json={"text": "How would I charge a phone from 12 V?"}).json()["job_id"])
+    r = c.post(f"/api/chats/{other}/app", json={"app": "kimi-lab", "build": True}).json()                          # … is built in the lab
+    wait_job(c, r["job_id"])
+    assert r["chat"] == other and seen[-1][0] == "circuit" and seen[-1][2] == other
+    assert "5.02" in c.get(f"/api/chats/{other}").json()["messages"][-1]["content"]
+
+    n = len(seen)
+    wait_job(c, c.post(f"/api/chats/{other}/messages", json={"text": "only talk about the lab"}).json()["job_id"])
+    said = c.get(f"/api/chats/{other}").json()["messages"][-1]["content"]
+    assert len(seen) == n and "Nothing was run in Kimi Lab" in said
+    stop.set()
+    c.post(f"{url}/open", json={"closed": True})
+    assert c.post("/api/chats/nochat/app", json={"app": "kimi-lab"}).status_code == 404
+
+
+def test_calls_written_as_text():
+    from kimilm.textcalls import claims, closed, find
+    tools = {"circuit": {"properties": {"name": {}, "parts": {}, "nets": {}, "time": {}}}, "set": {"properties": {"settings": {}}}, "open": {"properties": {"bench": {}, "example": {}}}}
+    text = 'First idea:\n```python\nparts = [{"id": "L1", "l": 100e-6, "c": -2 * 10**-3}]\n```\nthen\n```python\ncircuit(name="A", parts=parts, nets=[["L1.1", "GND"]])\n```\nIt showed 6 V.'
+    calls, before = find(text, tools)
+    assert calls == [("circuit", {"name": "A", "parts": [{"id": "L1", "l": 100e-6, "c": -0.002}], "nets": [["L1.1", "GND"]]})] and "6 V" not in before
+    assert find("```python\ncircuit(parts=[...], nets=x)\n```", tools)[0] == []                                      # a sketch is no call
+    assert find('```python\nimport os\nos.system("x")\nopen_file("a")\n```', tools)[0] == []
+    assert find('```json\n{"name": "open", "arguments": {"bench": "tunnel"}}\n```', tools)[0] == [("open", {"bench": "tunnel"})]
+    assert find('open("tunnel", example="race")', tools)[0] == [("open", {"bench": "tunnel", "example": "race"})]
+    assert [a for _, a in find('```\nset(settings={"speed": 1})\nset(settings={"road": True})\n```', tools)[0]] == [{"settings": {"speed": 1}}, {"settings": {"road": True}}]
+    assert find('Use `open("tunnel")` to start.', tools)[0] == [] and find("(" * 5000, tools)[0] == []
+    assert closed("a\n```python\nx\n```") and not closed("a\n```python\nx") and not closed("a\n```")
+    assert claims("I have designed and simulated a circuit") and not claims("Shall I use 5 V or 9 V?") and not claims("You can run it by pressing Run.")
+
+
 def test_a_tool_is_renewed_with_kimilm(tmp_path):
     """2.68.0: someone who has the older Kimi Lab gets the one that comes with this KimiLM; the older stays as a version."""
     from types import SimpleNamespace

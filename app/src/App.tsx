@@ -4,7 +4,8 @@ import {
   Settings as SettingsIcon, Workflow, Loader2, Pin, Rocket, WifiOff, Film, ChevronDown, ChevronRight, Gauge, ChartColumn, Usb,
   LayoutGrid, Gamepad2, Zap } from "lucide-react";
 import { api } from "./api";
-import { go, Shown, useApp } from "./store";
+import { go, Shown, useApp, useEvent } from "./store";
+import { Beside, showBeside, useBesideState } from "./beside";
 import { Badge, Spinner } from "./components/ui";
 import Home from "./pages/Home";
 import ChatView from "./pages/ChatView";
@@ -178,12 +179,17 @@ function slotKey(page: string, id?: string) {
   return PER_ID.includes(page) ? `${page}:${id || ""}` : page;
 }
 
-function useKept(key: string, page: React.ReactNode) {
+function useKept(key: string, page: React.ReactNode, apps: string[] = []) {
   const kept = useRef(new Map<string, React.ReactNode>());     // in the order first opened
   const recent = useRef<string[]>([]);                          // most recent last
   if (!key) return [];
   kept.current.set(key, page);                                  // the current screen gets the current route
   recent.current = [...recent.current.filter((k) => k !== key), key];
+  for (const a of apps) {                                       // 2.69.0: an app beside a chat has its kept screen too
+    const k = `apps:${a}`;
+    if (!kept.current.has(k)) kept.current.set(k, <Apps openId={a} />);
+    recent.current = [...recent.current.filter((x) => x !== k && x !== key), k, key];
+  }
   const drop = (k: string) => { kept.current.delete(k); recent.current = recent.current.filter((x) => x !== k); };
   for (const k of recent.current.filter((x) => x.startsWith("chat:")).slice(0, -KEEP_CHATS)) drop(k);
   for (const k of recent.current.slice(0, -KEEP)) drop(k);
@@ -220,7 +226,12 @@ export default function App() {
     default: page = <Home projectId={route.page === "home" ? route.id : undefined} />;
   }
   const key = onboarding ? "onboarding" : slotKey(route.page, route.id);
-  const slots = useKept(boot ? key : "", page);
+  const beside = useBesideState();
+  const aside = !onboarding && route.page === "chat" && route.id ? beside.shown[route.id] || "" : "";
+  const slots = useKept(boot ? key : "", page, Object.values(beside.shown).slice(-3));
+  useEvent((e) => { if (e.kind === "app_show" && e.id && e.chat && !SOLO && Date.now() / 1000 - (e.time || 0) < 30) showBeside(e.chat, e.id); });
+  const [asideW, setAsideW, resetAside] = useSize("aside", 0.58, 0.3, 0.75);
+  const mainRef = useRef<HTMLElement>(null);
   const [sideW, setSideW, resetSide] = useSize("sidebar", 268, SIDE_MIN, SIDE_MAX);   // 2.27.0
   if (bootError && !boot) {
     return <div className="center-screen"><h2>Can't reach the engine</h2><p>{bootError}</p><p className="muted">If this persists, restart KimiLM. Logs are in the app's data folder.</p></div>;
@@ -234,12 +245,18 @@ export default function App() {
       <Handle axis="x" className="shell-handle" value={sideW} min={SIDE_MIN} max={SIDE_MAX} onReset={resetSide}
         onDrag={(d, start) => setSideW(start + d)} onStep={(d) => setSideW(sideW + d)}
         label="Drag to make the sidebar wider or narrower" />
-      <main className="main">
-        {slots.map(([k, el]) => (
-          <Shown.Provider key={k} value={k === key}>
-            <div className={`slot${k === key ? "" : " slot-off"}`} aria-hidden={k !== key}>{el}</div>
-          </Shown.Provider>
-        ))}
+      <main className={`main${aside ? " has-aside" : ""}`} ref={mainRef} style={{ ["--aside-w" as any]: `${asideW * 100}%` }}>
+        {slots.map(([k, el]) => {
+          const by = !!aside && k === `apps:${aside}`, on = k === key || by;
+          return (
+            <Shown.Provider key={k} value={on}><Beside.Provider value={by ? { chat: route.id! } : null}>
+              <div className={`slot${on ? "" : " slot-off"}${by ? " slot-aside" : ""}`} aria-hidden={!on}>{el}</div>
+            </Beside.Provider></Shown.Provider>
+          );
+        })}
+        {aside && <Handle axis="x" className="aside-handle" value={asideW} min={0.3} max={0.75} onReset={resetAside}
+          onDrag={(d, start) => setAsideW(start - d / (mainRef.current?.clientWidth || 1200))} onStep={(d) => setAsideW(asideW - d / 1000)}
+          label="Drag to give the app or the chat more room" />}
       </main>
       <TalkBar />
     </div>

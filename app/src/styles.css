@@ -772,3 +772,18 @@ a.btn { text-decoration: none; color: var(--text); }
 /* 2.62.0: pairing a phone */
 .phone-code { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; } .phone-code > .stack-s { flex: 1 1 260px; }
 .phone-qr { background: #fff; border-radius: 12px; padding: 6px; border: 1px solid var(--line); line-height: 0; } .mono { font-family: var(--mono); }
+
+/* 2.69.0: an app beside a chat */
+.has-aside > .slot:not(.slot-off):not(.slot-aside) { right: var(--aside-w); }
+.slot-aside { left: calc(100% - var(--aside-w)); padding: 10px 12px 8px 6px; border-left: 1px solid var(--line); z-index: 1; }
+.slot-aside .app-foot { display: none; }
+.slot-aside .page-apps, .slot-aside > * { min-height: 0; }
+.aside-handle { position: absolute; top: 0; bottom: 0; left: calc(100% - var(--aside-w) - 4px); z-index: 3; }
+.has-aside .chat-layout > .side-panel, .has-aside .chat-layout > .panel-handle { display: none; }
+.next-step { margin-top: 8px; }
+@media (max-width: 1100px) { .slot-aside { left: 0; background: var(--paper); } .aside-handle { display: none; } .has-aside > .slot:not(.slot-off):not(.slot-aside) { right: 0; } }
+.has-aside > .slot:not(.slot-aside) .chat-head { flex-wrap: wrap; row-gap: 4px; }
+.has-aside > .slot:not(.slot-aside) .chat-title { flex: 1 1 100%; }
+.has-aside > .slot:not(.slot-aside) .msg-foot { flex-wrap: wrap; }
+.has-aside > .slot:not(.slot-aside) .msg-foot span { white-space: nowrap; }
+.slot-aside .app-bar { flex-wrap: nowrap; }

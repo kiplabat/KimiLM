@@ -19,7 +19,7 @@ import re
 class Babble:
     """Fed a text as it is written; `add` is True once the end of it only repeats. `strict`: text that may rightly hold
     rows that look alike (code, data, a file's content): only exact repetition counts, and more of it."""
-    EVERY, MOST = 48, 520
+    EVERY, MOST = 48, 1600      # MOST 520 until 2.69.0: a model wrote one 800-letter call twenty-five times over
 
     def __init__(self, strict=False):
         self.text, self.at, self.strict, self.cut = "", 0, strict, None
@@ -35,10 +35,10 @@ class Babble:
         t, n = self.text, len(self.text)
         if n < 240:
             return False
-        tail = t[-6 * self.MOST:]
+        tail = t[-4000:]
         for p in range(1, self.MOST + 1):
             unit = tail[-p:]
-            need = max(600 if p < 8 else 420 if self.strict else 260, (8 if self.strict else 5 if p < 160 else 4) * p)
+            need = max(600 if p < 8 else 420 if self.strict else 260, (8 if self.strict else 5 if p < 160 else 4 if p <= 520 else 3) * p)
             if need > len(tail) or tail[-2 * p:-p] != unit:
                 continue
             if tail[-need:-p] == tail[-need + p:]:
