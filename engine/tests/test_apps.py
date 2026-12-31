@@ -155,7 +155,7 @@ def test_kimi_lab_comes_as_a_tool(engine):
     """2.67.0: a tool is there from the first start, runs sealed like any app, and is not rebuilt or shared."""
     c = engine["client"]
     app = c.get("/api/apps/kimi-lab").json()
-    assert app["kind"] == "tool" and app["current"] == 1 and set(app["files"]) == {"index.html", "lab.js"}
+    assert app["kind"] == "tool" and app["current"] == 1 and set(app["files"]) == {"index.html", "lab.js", "share.js"}
     assert [a["id"] for a in c.get("/api/apps?kind=tool").json()["apps"]] == ["kimi-lab"]
     plain = httpx.Client(base_url=f"http://127.0.0.1:{engine['port']}", trust_env=False)
     page = plain.get(app["frame"])

@@ -2,10 +2,10 @@
  "name": "Kimi Lab",
  "kind": "tool",
  "dims": null,
- "about": "A virtual test bench that runs on an ordinary laptop: wind tunnel, strength tests, circuits and circuit boards, engines, generators, gears, batteries, X-rays, crystals, superconductors and atoms. Scan a real object with a camera or your phone, make it any size, ask Kimi to help, and take the parts to print or build.",
+ "about": "A virtual test bench that runs on an ordinary laptop: wind tunnel, air at up to 15 times the speed of sound, rocket and jet engines, launches, re-entry and heat shields, spacecraft, propellers, cars, strength tests, circuits and circuit boards, generators, gears, batteries, composites, cooling, elements, molecules, gas chemistry, X-rays, crystals and atoms. It can search thousands of combinations for the best setup, and share a simulation as one file. Scan a real object with a camera or your phone, ask Kimi to help, and take the parts to print or build.",
  "icon": {
   "emoji": "🧪",
   "color": "#10313C"
  },
- "notes": "Comes with KimiLM. Kimi Lab 0.3.0 (github.com/kiplabat/kimi-game, apps/kimi-lab). Archivo typeface: SIL OFL 1.1."
+ "notes": "Comes with KimiLM. Kimi Lab 0.4.0 (github.com/kiplabat/kimi-game, apps/kimi-lab). Archivo typeface: SIL OFL 1.1."
 }
