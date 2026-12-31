@@ -186,7 +186,8 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
       }
       case "file.save": {   // 2.67.0: the sealed frame cannot download, so the window does it, for harmless kinds of file only
         const name = String(args?.name || "").replace(/[^\p{L}\p{N} ._()-]+/gu, "").replace(/^[. ]+/, "").slice(-100);
-        if (!/^.+\.(stl|3mf|obj|csv|json|txt|md|svg|png|jpe?g|pdf|wav|zip)$/i.test(name)) throw new Error("Apps can save models, tables, text, pictures, PDFs, sounds and zip files");
+        const page = a.id === "kimi-lab" && /^.+-kimi-lab\.html$/i.test(name);   // 2.70.0: a shared simulation. Pages run scripts, so only the lab that comes with KimiLM may save one
+        if (!page && !/^.+\.(stl|3mf|obj|csv|json|txt|md|svg|png|jpe?g|pdf|wav|zip)$/i.test(name)) throw new Error("Apps can save models, tables, text, pictures, PDFs, sounds and zip files");
         const data = args?.data;
         if (typeof data !== "string" && !(data instanceof ArrayBuffer)) throw new Error("There is nothing to save");
         if ((typeof data === "string" ? data.length : data.byteLength) > 64 * 1024 * 1024) throw new Error("The file is over 64 MB");

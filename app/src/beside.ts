@@ -19,4 +19,4 @@ export const Beside = createContext<{ chat: string } | null>(null);
 export const useBeside = () => useContext(Beside);
 
 /** Talk that a virtual test bench can do something with (the engine's Apps.USE_WORDS). */
-export const LAB_WORDS = /\b(kimi ?lab|simulat\w*|circuits?|schematic|pcb|op-?amp|mosfet|buck converter|charger|wind tunnel|aerodynamic\w*|drag coefficient|downforce|wind turbine|silencer|heat ?sink|stress test|strength test|3d print\w*)\b/i;
+export const LAB_WORDS = /\b(kimi ?lab|simulat\w*|circuits?|schematic|pcb|op-?amp|mosfet|buck converter|charger|wind tunnel|aerodynamic\w*|drag coefficient|downforce|wind turbine|silencer|heat ?sink|stress test|strength test|3d print\w*|supersonic|hypersonic|shock ?waves?|sonic boom|mach \d+|rocket (?:engine|nozzle|motor)s?|heat ?shields?|re-?entry|spacecraft|jet engines?|turbofan|ramjet|scramjet|propellers?|turbine blades?|battery cells?|composite (?:layup|laminate|panel)s?|heat pipes?|cold plate|specific impulse)\b/i;

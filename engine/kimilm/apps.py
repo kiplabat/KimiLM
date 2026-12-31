@@ -48,7 +48,11 @@ MAX_APP_BYTES = 8 * 1024 * 1024          # one version's files (three.js is not 
 MAX_FILES = 300
 # 2.69.0: words of a request that a virtual test bench can work on (Apps.use_tool)
 USE_WORDS = re.compile(r"\b(?:kimi ?lab|simulat\w*|circuit\w*|schematic|breadboard|pcb|op-?amp|mosfet|buck converter|voltage regulator|charger|wind tunnel|aerodynamic\w*|drag coefficient|downforce|"
-                       r"wind turbine|silencer|muffler|heat ?sink|stress test|strength test|finite element|test bench|virtual lab|3d print\w*)\b", re.I)
+                       r"wind turbine|silencer|muffler|heat ?sink|stress test|strength test|finite element|test bench|virtual lab|3d print\w*|"
+                       # 2.70.0: Kimi Lab 0.4: fast air, space, engines, chemistry, composites and its optimizer
+                       r"supersonic|hypersonic|shock ?waves?|sonic boom|mach \d+|rocket (?:engine|nozzle|motor)s?|heat ?shields?|re-?entry|spacecraft|satellite design|jet engines?|turbofan|ramjet|scramjet|"
+                       r"propellers?|turbine blades?|battery cells?|solid-state battery|composite (?:layup|laminate|panel)s?|carbon fib(?:re|er) (?:layup|laminate|part)s?|heat pipes?|cold plate|"
+                       r"specific impulse|monte carlo)\b", re.I)
 MAX_STORAGE = 4 * 1024 * 1024         # 2.44.0: a game keeps the session it was left in (Apex Grand Prix: up to 0.5 MB each)
 SKIP = re.compile(r"(^|/)(\.|__pycache__|node_modules)")
 EXAMPLES = BUILTIN / "apps"
