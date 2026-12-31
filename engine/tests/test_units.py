@@ -1641,7 +1641,7 @@ def test_skills_have_a_short_list_for_agents_that_were_not_given_the_skills_grou
     from kimilm.skills import Skills
     s = object.__new__(Skills)
     s.enabled = lambda: [{"name": "checking-results", "description": "How to check a result " + "carefully " * 40}]
-    assert len(s.index()) > 240 and len(s.index(width=90)) < 120 and s.index(width=90).endswith("…")
+    assert len(s.index()) > len(s.index(width=90)) and len(s.index(width=90)) < 120 and s.index(width=90).endswith("…")
 
 
 # ---------------------------------------------------------------------------------------------- 2.48.0

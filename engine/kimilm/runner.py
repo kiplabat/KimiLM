@@ -39,7 +39,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from . import media, run_script as launcher, toolcheck, with_old_names
+from . import media, reason as reason_, run_script as launcher, toolcheck, with_old_names
 from .cloud import USAGE, CloudError
 from .db import new_id, now
 from .llm import LLMContextFull, LLMError, LLMTimeout, LLMUnreachable, estimate_tokens
@@ -1240,6 +1240,8 @@ class Turn:
             # makes the model read the whole tool list again. Without it, every chat with the same harness,
             # project and model shares one prompt, and one snapshot of it (snapshots.py).
             parts.append("The folders you may use, and where new files go, are given with each request.")
+        if self.db.setting("reasoning_rules", True):       # 2.71.0: thought, reason, logic: the same few lines for every harness
+            parts.append(reason_.RULES)
         if self.harness.get("system_prompt"):
             parts.append(self.harness["system_prompt"].strip())
         kit = self.preloaded_skills()
@@ -1258,7 +1260,10 @@ class Turn:
                                                              if recall.get("has_docs") else ""))
         if "load_skill" in self.tool_map:
             # an agent whose kit has no skills group still can load one (2.47.0): it gets the short list
-            index = self.app.skills.index(width=90 if getattr(self, "skills_added", False) else 240)
+            # 2.71.0: with 36 skills on the shelf the list is kept to the words that choose one; in a small context
+            # only their first words, so that the list does not push out the end of what the agent is asked to do
+            small = self.ctx_tokens() <= 6000
+            index = self.app.skills.index(width=40 if small else 90 if getattr(self, "skills_added", False) else 100)
             if index:
                 parts.append("Skills (reusable instructions). If one fits the task, call load_skill first:\n" + index)
         services = getattr(self, "services", None)
@@ -1389,7 +1394,10 @@ class Turn:
                 last = messages[-1]
                 limit = max(2000, int(budget * 3.2))
                 if isinstance(last["content"], str) and len(last["content"]) > limit:   # only when something is cut
-                    last["content"] = last["content"][:limit] + "\n…(trimmed to fit the model's memory)"
+                    # 2.71.0: out of the middle. The end is what to do and how to finish (an agent's rules and its
+                    # handoff, a person's question under a pasted text): cut off there, an agent did half of its task
+                    end = min(1800, limit // 3)
+                    last["content"] = last["content"][:limit - end] + "\n…(a part was left out here to fit the model's memory)…\n" + last["content"][-end:]
             return messages
         keep = messages[-3:]
         older = messages[:-3]
@@ -2559,6 +2567,14 @@ class Turn:
                     note = f"\n\n**Nothing was run in {empty} for this answer.** The numbers above are the model's own guess. A stronger model may manage it: choose one below and press Retry."
                     self.emit("token", text=note)
                     self.text = [(text or "") + note]
+                doubt = self.second_thought(text) if step < max_steps - 2 and not empty else None
+                if doubt:                         # 2.71.0: its answer does not follow from what happened, or is the last one again
+                    self.text = []
+                    self.emit("text_replace", text="")
+                    messages.append({"role": "assistant", "content": (text or "")[:1500]})
+                    messages.append({"role": "user", "content": "(From the app) " + doubt[1]})
+                    self.note(doubt[0])
+                    continue
                 missing = self.missing_outputs() if step < max_steps - 2 else []
                 if missing:                       # 2.19.0: said now, not after the round
                     self.reminded = getattr(self, "reminded", 0) + 1
@@ -2604,6 +2620,28 @@ class Turn:
         if self.flagged:
             return self.fast_end()
         await self.write_up(messages, f"it used all {max_steps} steps this harness allows")
+
+    def second_thought(self, text):
+        """2.71.0: once per reply, something code can see is wrong with an answer before the user gets it: (what the user
+        reads, what the model is told), or None. It says that all is well after its last program failed; or it is word for
+        word the answer the user already had and wrote back about."""
+        if getattr(self, "thought_twice", False) or self.kit is not None or not self.db.setting("reasoning_rules", True):
+            return None
+        error, out = reason_.contradiction(self.steps, text), None
+        if error:
+            out = ("Its answer did not mention that its last program failed, so the app asked it to look again.",
+                   f"Your last program failed ({error[:240]}), and your answer does not say so. Those two do not fit together. Either "
+                   "fix the cause and run it again, or answer with what really happened: what works, what does not, and why.")
+        else:
+            rows = [m for m in self.history() if m["role"] in ("user", "assistant")]
+            earlier = next((m["content"].split("\n\n(Tools used:")[0] for m in reversed(rows) if m["role"] == "assistant" and isinstance(m["content"], str)), "")
+            if reason_.said_before(text, earlier, self.last_user_text()):
+                out = ("It was about to give the same answer again, so the app asked it to look again.",
+                       "This is word for word the answer I already had, and I wrote back because it did not settle the matter. Read my "
+                       "last message again: what do I say that your answer does not take in? You may be wrong about something: name "
+                       "what you assumed, check it, and answer that.")
+        self.thought_twice = bool(out)
+        return out
 
     def unproven(self, text):
         """2.69.0: the name of the open app when this chat works in one, the reply tells what it did or found there, and
@@ -2655,8 +2693,9 @@ class Turn:
         else:
             self.note(f"It was stuck ({reason}), so the app sent it another way.")
         messages.append({"role": "user", "content": (
-            f"(From the app) Stop: {reason}. Tried so far: {'; '.join(tried) or 'nothing that helped'}. Doing it again gives the same. First say to yourself in one line what must be true for my "
-            "request to be done and what is actually in the way. Then take a way you have not tried: another tool, another source, a smaller part first. If what is missing "
+            f"(From the app) Stop: {reason}. Tried so far: {'; '.join(tried) or 'nothing that helped'}. Doing it again gives the same. Thought: what do you know for certain, from "
+            "a result you have seen, and what did you only assume? Reason: which assumption, if it were wrong, would explain that nothing worked? Check that one first. Logic: take a way that does "
+            "not rest on it and that you have not tried: another tool, another source, a smaller part first. If what is missing "
             "is something only I can give, ask me for that one thing and stop.")})
         return True
 

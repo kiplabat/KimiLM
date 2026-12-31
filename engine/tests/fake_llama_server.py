@@ -227,7 +227,7 @@ def decide(body):
         users_ = " ".join(text_of(m.get("content")) for m in msgs if m["role"] == "user")
         return {"text": "" if "the last step stays silent" in users_ else "The whole answer: both steps are done."}
     if "show system prompt" in text and not after_tool:        # tests read what reached the prompt
-        return {"text": (msgs[0]["content"][:8000] + " || " + text[:6000]).replace("\n", " ")}
+        return {"text": (msgs[0]["content"][:14000] + " || " + text[:6000]).replace("\n", " ")}
     if msgs and msgs[0]["role"] == "system" and text_of(msgs[0].get("content")).startswith("You take part in a roundtable"):
         if "machine talk table" in text and "Your last try was not kept" not in text:      # 2.47.0
             return {"text": "Before anything else we must settle our context window: the loaded model has a token "
@@ -401,6 +401,8 @@ def decide(body):
                 return {"tool": (name, {})}
     if after_tool:
         return {"text": f"Done. The tool said: {msgs[-1]['content'][:60]}" + handoff(text)}
+    if "The planner reviewed your result" in text and "add a second greeting" in text:         # an agent that does what it is told
+        return {"text": "Hello from the fake model. Good day: that is the second greeting." + handoff(text)}
     # memory chosen for the request arrives in a <context> block on the latest message (2.4.2)
     ctx = text.split("</context>")[0] if "<context>" in text else ""
     return {"text": "Hello from the fake model. " + ("I remember: " + ctx[-80:] if "remembered" in ctx else "")
@@ -808,7 +810,7 @@ def structured(schema, body):
                  "depends_on": ["t1"], "writes": "long", "work": "heavy"}]}
         if "team" in allowed and ("direct" not in allowed or "as a team" in users):
             agents = props["tasks"]["items"]["properties"].get("agent", {}).get("enum")
-            marks = "".join(f" ({m})" for m in ("retry-me", "never-pass") if m in users)
+            marks = "".join(f" ({m})" for m in ("retry-me", "never-pass", "blind-check", "bluffing-check", "odd-test") if m in users)
             return {"approach": "team", "reason": "two steps", "final": "both parts", "tasks": [
                 {"id": "t1", "name": "Collect", "goal": "say hello" + marks + (" and ask the planner" if "ask the planner" in users else ""),
                  "done_when": "a greeting", "agent": (agents or ["Collector"])[0], "role": "worker", "harness": "agent"},
@@ -821,9 +823,23 @@ def structured(schema, body):
         if "Question from t1" in last:
             actions.append({"do": "answer", "task": "t1", "text": "use English"})
         return {"actions": actions}
+    if "wrong" in props and "next" in props:        # 2.71.0: the second look at a disagreement (reason.py)
+        look = text_of(body["messages"][-1].get("content"))
+        base = {"thought": "the result is a greeting", "quote": "", "reason": "seen again", "wrong": "result", "next": "correct", "say": "the second greeting is missing still"}
+        if "blind-check" in look:
+            return {**base, "wrong": "check", "next": "accept", "quote": "Hello from the fake model"}
+        if "bluffing-check" in look:
+            return {**base, "wrong": "check", "next": "accept", "quote": "Good evening to all of you"}
+        if "odd-test" in look:
+            return {**base, "wrong": "test", "next": "new_test", "say": "one greeting is in the result"}
+        return base
     if "met" in props and "reason" in props:        # the strict check of one step's result
         task = text_of(body["messages"][-1].get("content")).split("Acceptance test")[0]
         CHECKED[task] = CHECKED.get(task, 0) + 1
+        if "blind-check" in task or "bluffing-check" in task:      # the same objection, never in the same words
+            return {"reason": ["There is no greeting to be found", "It does not have any greeting", "A greeting was not written"][CHECKED[task] % 3], "met": False}
+        if "odd-test" in task:
+            return {"reason": "it is not signed by the king", "met": "one greeting is in the result" in text_of(body["messages"][-1].get("content"))}
         if "never-pass" in task:
             return {"reason": "the second greeting is still missing", "met": False}
         if "thin reply" in task or "stays silent" in task:       # 2.47.0: passes only if the file's content came

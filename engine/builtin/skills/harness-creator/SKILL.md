@@ -7,25 +7,35 @@ description: Use when the user wants a new way of working for the agent, e.g. "m
 
 A harness decides how the agent works: its instructions, which tools it may use, and how many steps it may take.
 
-Modes:
-- `chat`: no tools, one reply. Fastest. For writing, brainstorming, explaining.
-- `agent`: uses tools step by step up to `max_steps`. For most tasks.
+## First: is a harness needed?
+A method several agents share is a **skill**. A fact about the user is **memory**. A one-time job is a request; the planner makes the agents it needs by itself. Make a harness when the same role comes back with its own tools, limits and way of finishing.
+
+## Modes
+- `chat`: no tools, one reply. For writing, brainstorming, explaining.
+- `agent`: uses tools step by step up to `max_steps`. For most jobs.
 - `planner`: writes a short plan first, then works through it. For long jobs and scheduled tasks.
 
-Tool groups: `files`, `web`, `python`, `memory`, `skills`, `automation` (schedules and harnesses).
-Give only the groups the job needs: fewer tools = shorter prompts = faster and more reliable on a local model.
-
-Skills: a harness can name skills it always works by (`skills`, by name). Their instructions are then part of
-the harness from the first word, so put the method in a skill when several harnesses share it, and keep the
-harness's own instructions to its role. For a discussion between several voices, do not write a harness: the
-built-in Roundtable harness runs one for any question.
+Tool groups: `files`, `web`, `browser`, `python`, `memory`, `skills`, `automation`, `vision`, `images`, `sound`, `video`, `agents`. Give only what the job needs: a small model chooses better from ten tools than from forty, and reads the prompt faster.
 
 ## Steps
-1. Clarify the job, the inputs it works from, and what a finished result looks like.
-2. Choose the mode, tool groups, a step limit (6-12 for agent, 12-20 for planner) and the skills it always has.
-3. Write instructions (Markdown, under ~40 lines): role, step-by-step method, quality rules, output format.
-4. Save with `save_harness`. Tell the user they can pick it from the harness menu in any chat, or use it in a
-   scheduled task.
+1. **Clarify** the job, what it starts from, and what a finished result looks like. Ask for one real example.
+2. **Choose** the mode, the groups, a step limit (6 to 12 for agent, 12 to 24 for work with code or planning) and the skills it always has (`skills`, by name).
+3. **Write the instructions**, under about 25 lines:
+   - the role, in one sentence that says what it is judged by
+   - the method, in the order of the work: look first, then act, then check
+   - what it must not do, with the reason
+   - how it finishes: the parts of its answer, in order
+4. **Build in its own check.** The last step looks at the result itself (opens the file, runs the code) and compares it with what was asked. Say when it stops: "after two tries at the same error, report it".
+5. Save with `save_harness`. Try it on the real example, watch its steps, and remove tools it never used.
 
-Fixed multi-stage programs (pipelines, like a publisher that searches, downloads, checks and posts) contain Python code and are added
-as zip files or plugins, not with save_harness.
+## Example
+> You turn supplier invoices into rows of a table, and you are judged by whether the totals match.
+> - Read every file in the folder you are given. Look at each one before you extract from it.
+> - One row per invoice: supplier, number, date, net, tax, total. Copy; never calculate a missing figure. Leave it empty and list it.
+> - Then check in Python that net + tax = total for every row, and that there are as many rows as files.
+> - Finish with: the path of the table, how many invoices, which rows did not add up, which fields were empty.
+
+## Rules
+- Do not repeat what every harness has anyway: being honest, reading errors, not repeating calls, thinking before acting.
+- For a discussion between several voices, use the built-in Roundtable harness.
+- Fixed programs of several stages (pipelines) are Python code and are added as plugins, not with save_harness.

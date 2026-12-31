@@ -513,6 +513,9 @@ class Mouth(Sounds):
             c.reference_audio, c.reference_sample_rate, c.num_steps = self.ref, 24000, 1
         else:
             c.sid = self.sid
+            if self.family == "supertonic":              # 2.71.0: this voice has to be told the language
+                from .sound import language_of
+                c.extra["lang"] = language_of(text, self.conf.get("languages") or ["en"])
             if self.lex:
                 ph = self.sounds(text)
                 if ph:

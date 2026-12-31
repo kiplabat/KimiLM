@@ -158,7 +158,7 @@ def script_markdown(title, summary, sources, lines, names):
 
 
 async def make(app, *, sources=(), text="", minutes=5, style="conversation", hosts=None, voices=None, focus="",
-               model=None, music=False, out_dir, chat_id=None, job_id=None, on_status=None):
+               model=None, music=False, out_dir, chat_id=None, job_id=None, on_status=None, speech_model=None, music_model=None):
     """Returns the recording's record (see Sound._record), with params: title, summary, script (path), lines."""
     from .knowledge import extract_text
     from .ocr import Reader
@@ -313,14 +313,14 @@ async def make(app, *, sources=(), text="", minutes=5, style="conversation", hos
     out_dir = Path(out_dir)
     track.at("Record the voices")
     track.note(f"The script is written: {len(lines)} turns, {sum(len(ln['text'].split()) for ln in lines)} words. Recording it now.")
-    record = await sound.speak(spoken, out_dir=out_dir, voices=cast or None, name=title, chat_id=chat_id, job_id=job_id,
+    record = await sound.speak(spoken, out_dir=out_dir, model=speech_model, voices=cast or None, name=title, chat_id=chat_id, job_id=job_id,
                                on_status=on_status)
     if music and sound.can()["music"]:
         try:
             track.at("Opening music")
             status("Making the opening music…")
             tune = await sound.music(f"Short podcast opening theme for an episode called “{title}”: warm, modern, "
-                                     "light percussion, positive", out_dir=out_dir, seconds=14, instrumental=True,
+                                     "light percussion, positive", out_dir=out_dir, seconds=14, instrumental=True, model=music_model,
                                      chat_id=chat_id, job_id=job_id, on_status=on_status)
             mixed = await sound.mix([{"path": record["path"], "start": 6.0},
                                      {"path": tune["path"], "volume": 0.55, "fade_in": 0.5, "fade_out": 6.0}],

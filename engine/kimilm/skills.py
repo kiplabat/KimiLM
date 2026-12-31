@@ -129,13 +129,51 @@ class Skills:
                               and ".versions" not in p.parts][:100]
         return skill
 
+    # what of a skill can be shown and changed in the window (2.71.0): text, by its ending
+    TEXT = (".md", ".txt", ".py", ".js", ".ts", ".json", ".yaml", ".yml", ".csv", ".tsv", ".html", ".css", ".r", ".sh", ".toml", ".xml", ".sql", ".svg")
+
+    def path_of(self, skill, path):
+        """A file of a skill, by the path its instructions name it with. Never outside the skill's folder."""
+        root = Path(skill["dir"]).resolve()
+        rel = str(path or "").split("#")[0].split("?")[0].strip().replace("\\", "/").removeprefix("./")
+        p = (root / rel).resolve()
+        if not rel or root not in p.parents or ".versions" in p.parts or not p.is_file():
+            raise KeyError(f"The skill {skill['name']} has no file {path!r}")
+        return p
+
+    def file(self, skill_id, path):
+        """2.71.0: one of a skill's own files, as text: what a link in its instructions leads to."""
+        skill = self.get(skill_id, with_body=False)
+        if not skill:
+            raise KeyError(skill_id)
+        p = self.path_of(skill, path)
+        rel = p.relative_to(Path(skill["dir"]).resolve()).as_posix()
+        text = p.read_text(encoding="utf-8", errors="replace") if p.suffix.lower() in self.TEXT and p.stat().st_size < 2_000_000 else None
+        return {"skill": skill["id"], "path": rel, "text": text, "size": p.stat().st_size, "markdown": p.suffix.lower() == ".md"}
+
+    def save_file(self, skill_id, path, text):
+        """Change one of a skill's text files; a built-in skill becomes the user's version first, as with SKILL.md."""
+        skill = self.get(skill_id, with_body=False)
+        if not skill:
+            raise KeyError(skill_id)
+        rel = self.path_of(skill, path).relative_to(Path(skill["dir"]).resolve())
+        if rel.name == "SKILL.md" or rel.suffix.lower() not in self.TEXT:
+            raise ValueError("Only the text files beside SKILL.md are changed here")
+        p = self.paths.data / "skills" / self.own(skill_id) / rel
+        versions = p.parent / ".versions"
+        versions.mkdir(exist_ok=True)
+        shutil.copy2(p, versions / f"{p.stem}.{len(list(versions.glob(p.stem + '.*'))) + 1}{p.suffix}")
+        p.write_text(str(text), encoding="utf-8")
+        return self.file(skill_id, path)
+
     def enabled(self):
         return [s for s in self.all() if s["enabled"]]
 
-    def index(self, limit=40, width=240):
+    def index(self, limit=60, width=100):
         """One line per skill for a prompt. width: characters of each description (the short list, for agents
         that were not given the skills group but can still load one, cuts at a word)."""
-        rows = self.enabled()[:limit]
+        # 2.71.0: the user's own skills first: with more built-in ones than fit, it was always the user's that were cut
+        rows = sorted(self.enabled(), key=lambda s: s.get("source") == "builtin" and not s.get("changed"))[:limit]
 
         def short(text):
             text = " ".join((text or "").split())

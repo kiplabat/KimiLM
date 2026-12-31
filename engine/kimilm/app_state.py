@@ -48,7 +48,7 @@ DEFAULT_SETTINGS = {
     **VOICE_SETTINGS,                  # 2.61.0: talking with Kimi (live.py)
     "default_harness": "planner", "default_compute": "auto", "default_ctx": 8192, "max_reply_tokens": 2048,
     "unload_after_minutes": 20, "engine_memory_percent": 85, "explore_when_idle": True, "explore_idle_minutes": 30, "explore_evaluate": True, "suggestions_enabled": False, "memory_enabled": True, "learn_enabled": True, "learn_delay_seconds": 45,
-    "allow_python": True, "approval_timeout_minutes": 360, "max_native_tools": 50, "python_timeout_seconds": 180,
+    "allow_python": True, "approval_timeout_minutes": 360, "max_native_tools": 52, "python_timeout_seconds": 180,
     "apps_preview": True,              # 2.35.0: a saved app is tried for a few seconds in a headless browser
     # 2.19.0: the most a tool call may ask for a program's time, and how many programs agents may run at once
     "code_timeout_max_seconds": 900, "code_runs_at_once": 2,
@@ -71,6 +71,8 @@ DEFAULT_SETTINGS = {
     # only the tool groups its goal calls for; escalate_models: a step that keeps failing moves to a stronger
     # model; check_model: "" (the planner's) | smallest | a model id; writing_budget_seconds: result length hint
     "resume_runs": "ask", "lean_tools": True, "escalate_models": True, "check_model": "",
+    # 2.71.0: thought, reason, logic (reason.py): the rules in every prompt and the second look at an answer
+    "reasoning_rules": True,
     # 2.46.0: assign_skills: a planner (and a task's set-up) gives agents the skills they work by; grant_tools: it
     # says which tool groups each agent gets (a set-up's are a limit, a step's are the planner's choice inside it)
     "assign_skills": True, "grant_tools": True,
@@ -210,6 +212,7 @@ class App:
         self.gamemode = GameMode(self)               # 2.41.0: the computer favours a game in front (Linux)
         self.images = Images(self)
         self.sound = Sound(self)
+        self.runtime.spare = self.sound.pool.drop_idle
         self.voices = Voices(self)                   # your own voice: takes, checks, the reference (2.18.0)
         # the programs agents run, and code's way to their connectors (2.19.0)
         self.procs = Procs(self)
@@ -270,6 +273,10 @@ class App:
         if self.db.setting("max_native_tools") == 50 and not self.db.setting("native_tools_2_58"):
             self.db.set_setting("max_native_tools", 51)
         self.db.set_setting("native_tools_2_58", True)
+        # 2.71.0 adds list_audio_models (offered once an audio model is set up).
+        if self.db.setting("max_native_tools") in (50, 51) and not self.db.setting("native_tools_2_71"):
+            self.db.set_setting("max_native_tools", 52)
+        self.db.set_setting("native_tools_2_71", True)
 
     def _release_pending_after_restart(self):
         """Follow-ups queued while a reply was running are not sent if the app closed meanwhile: they show as
@@ -563,6 +570,7 @@ class App:
             t.cancel()
         self.telemetry.stop()
         await self.jobs.shutdown()
+        self.sound.pool.close()
         await asyncio.to_thread(self.procs.end_all)
         await self.connectors.shutdown()
         await self.services.shutdown()
@@ -699,4 +707,9 @@ def clean_limits(values):
     for key in ("tools",):
         if isinstance((values or {}).get(key), list):
             out[key] = [str(x) for x in values[key]]
+    picked = (values or {}).get("sound")                 # 2.71.0: the audio models this chat uses, by role
+    if isinstance(picked, dict):
+        picked = {r: str(picked[r])[:80] for r in ("tts", "stt", "music") if picked.get(r)}
+        if picked:
+            out["sound"] = picked
     return out

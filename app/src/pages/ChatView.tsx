@@ -11,7 +11,7 @@ import { go, useApp, useEvent } from "../store";
 import { hideBeside, LAB_WORDS, offerBeside, showBeside, useBesideState } from "../beside";
 import { Badge, Button, Markdown, Spinner, Toggle } from "../components/ui";
 import { Handle, useSize } from "../components/Resizable";
-import { Composer, ConnectorPicker, FolderPicker, HarnessPicker, LimitsPicker, ModelPicker, TeamPicker, ThinkingToggle, uploadAll } from "../components/Pickers";
+import { AudioPicker, Composer, ConnectorPicker, FolderPicker, HarnessPicker, LimitsPicker, ModelPicker, TeamPicker, ThinkingToggle, uploadAll } from "../components/Pickers";
 
 const clock = (iso?: string) => { const d = iso ? new Date(iso) : null; return d && !isNaN(+d) ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : ""; };
 
@@ -808,6 +808,7 @@ export default function ChatView({ chatId }: { chatId: string }) {
               <HarnessPicker value={chat.harness} onChange={(v: string) => patch({ harness: v })} />
               <ModelPicker value={chat.model} chatId={chat.id} effective={chat.effective} onChange={(v: string) => patch({ model: v })} />
               <LimitsPicker value={chat.settings || {}} effective={chat.effective} onChange={(v: any) => patch({ settings: v })} />
+              <AudioPicker value={chat.settings || {}} onChange={(v: any) => patch({ settings: v })} />
               {!chat.parent_chat_id && <TeamPicker team={team} onChange={setTeam} />}
               <ConnectorPicker value={chat.connectors || []} onChange={(v: string[]) => patch({ connectors: v })} />
               <FolderPicker value={chat.folders || []} onChange={(v: string[]) => patch({ folders: v })} inherited={project?.folders || []} />

@@ -46,7 +46,6 @@ import shutil
 from pathlib import Path
 
 from .db import new_id, now
-from .jobs import turn
 from .sound import read_pcm, spell_english, write_audio
 
 RATE = 24000                       # what the voice model reads
@@ -540,8 +539,7 @@ class Voices:
                        else "The voice speaks…")
                 spec = {"kind": "speak", "out": str(tmp / "said.wav"), "segments": segments,
                         "models": {clone["id"]: {"family": clone["family"], "dir": clone["path"]}}}
-                async with turn(self.app.sound.lock, status, "Waiting for another sound job on this computer to finish…"):
-                    done = await self.app.sound._worker(spec, status, track)
+                done = await self.app.sound._worker(spec, status, track)
                 track.at("Save")
                 said = await asyncio.to_thread(read_pcm, done["out"], RATE, 1)
                 tries, stamp, files = dict(detail.get("tries") or {}), new_id("")[-8:], []

@@ -341,6 +341,7 @@ class Live:
             conf["ref_audio"] = (self.db.get("voices", v["id"].split(":", 1)[1]) or {}).get("ref_audio")
         else:
             entry = next((c for c in CATALOG if c["key"] == row["id"]), {"voices": []})
+            conf["languages"] = entry.get("languages")
             conf["sid"] = next((x["sid"] for x in entry["voices"] if v["id"].endswith(":" + x["speaker"])), 0)
         return conf
 

@@ -11,20 +11,60 @@ Jobs
               "speed", "pause"}], "out": "x.wav"}  →  one WAV file, and where each segment starts in it
   transcribe  {"model": {"family": "whisper", "dir", "language"}, "vad": "silero_vad.onnx", "audio": "x.mp3"}
               →  {"text", "segments": [{"start", "end", "text"}], "seconds"}
-Families: kokoro, kitten, vits (Piper voices), pocket (a voice from a recording); whisper."""
+
+2.71.0: one loaded model for several requests at once.
+
+    python -m kimilm.sound_worker --serve
+
+stays, reads one request a line ({"id": …, "job": {…}} or {"stop": id}) and answers with the same messages and the
+request's `id`. A model is loaded once and used by every request that names it, at the same time: the library's
+models hold no state between calls (measured: the transcripts are the same word for word, and three texts read by one
+Kokoro took 3.9 s together and 6.4 s one after the other on two cores). It ends when its input is closed.
+
+Families: kokoro, kitten, vits (Piper voices), supertonic, pocket (a voice from a recording); whisper, parakeet, canary,
+sense, omnilingual, qwen-asr, moonshine."""
 import json
 import os
 import re
 import sys
 import tempfile
+import threading
 import time
 import wave
 from pathlib import Path
 
 
+HERE, OUT = threading.local(), threading.Lock()      # which request this thread works for, when there are several
+
+
+class Stopped(Exception):
+    pass
+
+
 def say(**data):
-    sys.stdout.write(json.dumps(data, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    if getattr(HERE, "id", None):
+        data["id"] = HERE.id
+    with OUT:
+        sys.stdout.write(json.dumps(data, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+
+def stopped():
+    """True when this request was stopped (the others in this process go on)."""
+    return bool(getattr(HERE, "stop", None) and HERE.stop.is_set())
+
+
+MODELS, LOADING = {}, {}
+
+
+def once(key, make):
+    """The model for `key`: loaded by the first request that needs it, shared by the rest."""
+    with OUT:
+        lock = LOADING.setdefault(key, threading.Lock())
+    with lock:
+        if key not in MODELS:
+            MODELS[key] = make()
+        return MODELS[key]
 
 
 def espeak():
@@ -223,6 +263,11 @@ def load_tts(model):
         parts["vits"] = so.OfflineTtsVitsModelConfig(
             model=one(d, "*.onnx"), lexicon=one(d, "lexicon.txt", optional=True), tokens=one(d, "tokens.txt"),
             data_dir=data_dir)
+    elif family == "supertonic":                              # 2.71.0: 31 languages, without a pronunciation library
+        parts["supertonic"] = so.OfflineTtsSupertonicModelConfig(
+            duration_predictor=one(d, "duration_predictor*.onnx"), text_encoder=one(d, "text_encoder*.onnx"),
+            vector_estimator=one(d, "vector_estimator*.onnx"), vocoder=one(d, "vocoder*.onnx"), tts_json=one(d, "tts.json"),
+            unicode_indexer=one(d, "unicode_indexer.bin"), voice_style=one(d, "voice.bin"))
     elif family == "pocket":
         parts["pocket"] = so.OfflineTtsPocketModelConfig(
             lm_flow=one(d, "lm_flow*.onnx"), lm_main=one(d, "lm_main*.onnx"), encoder=one(d, "encoder*.onnx"),
@@ -236,10 +281,25 @@ def load_tts(model):
     return so.OfflineTts(config)
 
 
+def sentences(text, most=300):
+    """The text in pieces a voice reads in one breath: sentences, long ones cut at a comma."""
+    out = []
+    for part in re.findall(r"[^.!?;:\n]+[.!?;:]*\s*|\n+", str(text)):
+        part = part.strip()
+        while len(part) > most:
+            cut = max(part.rfind(", ", 0, most), part.rfind(" ", 0, most) if part.rfind(", ", 0, most) < 60 else 0)
+            cut = cut if cut > 0 else most
+            out.append(part[: cut + 1].strip())
+            part = part[cut + 1:].strip()
+        if part:
+            out.append(part)
+    return out
+
+
 def speak(job):
     import numpy as np
     import sherpa_onnx as so
-    loaded, refs, pieces, marks, extras = {}, {}, [], [], []
+    loaded, refs, pieces, marks, extras, sounds = {}, {}, [], [], [], {}
     rate, at = int(job.get("rate") or 0), 0.0
     segments = [s for s in job["segments"] if str(s.get("text") or "").strip()]
     # 2.65.2: a line of a dash, dots or an emoji has nothing to pronounce. It is a short silence; before, that one line
@@ -261,10 +321,18 @@ def speak(job):
         if key not in loaded:
             say(progress=i / len(segments), text="Loading the voice…")
             model = dict(job["models"][key])
-            if model["family"] == "kokoro" and not espeak():      # words its dictionary lacks would be silent
-                model["extra"] = extra_lexicon(model["dir"], [s["text"] for s in segments if s["model"] == key])
-                extras.append(model["extra"])
-            loaded[key] = load_tts(model)
+            if getattr(HERE, "id", None):                         # shared: nothing of this one request goes into the model
+                loaded[key] = once(("tts", model["dir"]), lambda model=model: load_tts(model))
+                if model["family"] == "kokoro" and not espeak():
+                    from .voice_worker import Sounds
+                    sounds[key] = once(("sounds", model["dir"]), lambda model=model: Sounds(model["dir"]))
+            else:
+                if model["family"] == "kokoro" and not espeak():      # words its dictionary lacks would be silent
+                    model["extra"] = extra_lexicon(model["dir"], [s["text"] for s in segments if s["model"] == key])
+                    extras.append(model["extra"])
+                loaded[key] = load_tts(model)
+        if stopped():
+            raise Stopped()
         say(progress=spoken / words, text=f"Speaking part {i + 1} of {len(segments)}")
         tts = loaded[key]
         family = job["models"][key]["family"]
@@ -274,7 +342,7 @@ def speak(job):
             # the voice works through the text sentence by sentence: a sign of life (2.14.0), not a new step
             say(beat=True, progress=(spoken + here * float(progress)) / words,
                 text=f"Speaking part {i + 1} of {len(segments)}: {round(100 * float(progress))}%")
-            return 1
+            return 0 if stopped() else 1
         speed = float(seg.get("speed") or 1.0)
         if family == "pocket":
             ref = seg.get("ref_audio")
@@ -288,11 +356,25 @@ def speak(job):
             config.reference_text = str(seg.get("ref_text") or "")
             config.speed = speed
             audio = tts.generate(seg["text"], config)
+        elif family == "supertonic" or (key in sounds and seg.get("english", True)):
+            config = so.GenerationConfig()
+            config.sid, config.speed = int(seg.get("sid") or 0), speed
+            if family == "supertonic":
+                config.extra["lang"] = str(seg.get("lang") or "en")
+                config.num_steps = int(seg.get("steps") or 8)
+            else:                                 # the words the dictionary lacks, worked out for this request alone
+                said = [sounds[key].sounds(x) for x in sentences(seg["text"])]
+                said = [x for x in said if re.search(r"\w", x)]
+                if said:
+                    config.phoneme_codepoints = [[ord(c) for c in x] for x in said]
+            audio = tts.generate(seg["text"], config, callback=heard)
         else:
             try:
                 audio = tts.generate(seg["text"], sid=int(seg.get("sid") or 0), speed=speed, callback=heard)
             except TypeError:                     # a library version whose voices do not report as they go
                 audio = tts.generate(seg["text"], sid=int(seg.get("sid") or 0), speed=speed)
+        if stopped():
+            raise Stopped()
         spoken += here
         samples = np.asarray(audio.samples, dtype="float32")
         if len(samples) == 0:
@@ -319,22 +401,46 @@ def speak(job):
     say(done=True, out=job["out"], seconds=round(len(out) / rate, 2), rate=rate, segments=marks)
 
 
+def load_stt(model, task="transcribe"):
+    """A recogniser by its family. The files are found by their endings: publishers name them by model."""
+    import sherpa_onnx as so
+    d, n, make = model["dir"], threads(), so.OfflineRecognizer
+    family, language = model["family"], str(model.get("language") or "")
+    tokens = "" if family == "qwen-asr" else one(d, "*tokens.txt")
+    if family == "whisper":
+        return make.from_whisper(encoder=one(d, "*encoder.int8.onnx", "*encoder.onnx"), decoder=one(d, "*decoder.int8.onnx", "*decoder.onnx"),
+                                 tokens=tokens, language=language, task=task, num_threads=n)
+    if family == "parakeet":
+        return make.from_transducer(encoder=one(d, "encoder*.onnx"), decoder=one(d, "decoder*.onnx"), joiner=one(d, "joiner*.onnx"),
+                                    tokens=tokens, num_threads=n, model_type="nemo_transducer")
+    if family == "canary":
+        lang = language if language in ("en", "es", "de", "fr") else "en"
+        return make.from_nemo_canary(encoder=one(d, "encoder*.onnx"), decoder=one(d, "decoder*.onnx"), tokens=tokens, src_lang=lang, tgt_lang=lang, num_threads=n)
+    if family == "sense":
+        return make.from_sense_voice(model=one(d, "model*.onnx"), tokens=tokens, language=language, use_itn=True, num_threads=n)
+    if family == "omnilingual":
+        return make.from_omnilingual_asr_ctc(model=one(d, "model*.onnx"), tokens=tokens, num_threads=n)
+    if family == "qwen-asr":
+        return make.from_qwen3_asr(conv_frontend=one(d, "conv_frontend*.onnx"), encoder=one(d, "encoder*.onnx"), decoder=one(d, "decoder*.onnx"),
+                                   tokenizer=str(Path(d) / "tokenizer"), num_threads=n, max_new_tokens=256)
+    if family == "moonshine":
+        return make.from_moonshine_v2(encoder=one(d, "encoder_model*"), decoder=one(d, "decoder_model*"), tokens=tokens, num_threads=n)
+    raise ValueError(f"Unknown kind of transcription model: {family}")
+
+
 def transcribe(job):
     import sherpa_onnx as so
     model = job["model"]
-    d = model["dir"]
-    if model["family"] != "whisper":
-        raise ValueError(f"Unknown kind of transcription model: {model['family']}")
     say(progress=0.0, text="Reading the recording…")
     samples = read_audio(job["audio"], 16000)
     total = len(samples) / 16000
     if total < 0.2:
         raise ValueError("The recording is empty")
     say(progress=0.0, text="Loading the transcription model…")
-    recognizer = so.OfflineRecognizer.from_whisper(
-        encoder=one(d, "*encoder.int8.onnx", "*encoder.onnx"), decoder=one(d, "*decoder.int8.onnx", "*decoder.onnx"),
-        tokens=one(d, "*tokens.txt"), language=str(model.get("language") or ""), task=str(job.get("task") or "transcribe"),
-        num_threads=threads())
+    task = str(job.get("task") or "transcribe")
+    # a model that is told the language when it is loaded is another model for another language
+    told = str(model.get("language") or "") if model["family"] in ("whisper", "canary", "sense") else ""
+    recognizer = once(("stt", model["dir"], told, task), lambda: load_stt(model, task))
     # Whisper reads at most 30 seconds at a time: the recording is cut where nobody speaks
     vad_config = so.VadModelConfig(silero_vad=so.SileroVadModelConfig(
         model=job["vad"], min_silence_duration=0.4, min_speech_duration=0.25, max_speech_duration=25), sample_rate=16000)
@@ -343,6 +449,8 @@ def transcribe(job):
 
     def drain():
         while not vad.empty():
+            if stopped():
+                raise Stopped()
             seg = vad.front
             # a little sound before and after what was detected, so the first and last words are whole
             a, b = max(0, seg.start - 4000), min(len(samples), seg.start + len(seg.samples) + 3200)
@@ -363,7 +471,36 @@ def transcribe(job):
     say(done=True, text=" ".join(s["text"] for s in segments), segments=segments, seconds=round(total, 2))
 
 
+def serve():
+    """Requests as lines, each in a thread of its own, until the input is closed."""
+    running = {}
+
+    def work(rid, job, stop):
+        HERE.id, HERE.stop = rid, stop
+        try:
+            {"speak": speak, "transcribe": transcribe}[job["kind"]](job)
+        except Stopped:
+            say(error="Stopped", stopped=True)
+        except Exception as exc:                          # noqa: BLE001 — one request's fault is not the others'
+            say(error=f"{type(exc).__name__}: {exc}"[:600])
+        finally:
+            running.pop(rid, None)
+    for line in sys.stdin:
+        try:
+            told = json.loads(line)
+        except ValueError:
+            continue
+        if told.get("stop") in running:
+            running[told["stop"]].set()
+        elif told.get("job"):
+            running[told["id"]] = stop = threading.Event()
+            threading.Thread(target=work, args=(told["id"], told["job"], stop), daemon=True).start()
+    return 0
+
+
 def main(argv):
+    if argv[:1] == ["--serve"]:
+        return serve()
     job = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
     began = time.monotonic()
     if job.get("action") == "music":                       # 2.65.0: songs: learn, look, take apart, remix

@@ -35,7 +35,7 @@ import asyncio
 import re
 import time
 
-from . import recovery
+from . import reason as reason_, recovery
 from .meter import purpose as usage_purpose
 from .db import now
 from .forecast import pretty_seconds, pretty_tokens
@@ -331,7 +331,7 @@ def parse_handoff(text):
 
 
 def move_schema(harness_ids, roles, most=2, models=None, skills=None, use_skills=None, grant=None, sized=False,
-                make=None):
+                make=None, doubt=False):
     extra = dict(make or {})
     if sized:         # 2.47.0: how much the step writes in one go, and how much doing it is (sizing.py)
         extra["writes"] = {"enum": list(sizing.WRITES)}
@@ -353,7 +353,9 @@ def move_schema(harness_ids, roles, most=2, models=None, skills=None, use_skills
         "minutes": {"type": "integer", "minimum": 5, "maximum": 480},
         "expects": {"type": "array", "maxItems": 4, "items": {"type": "string", "maxLength": 80}}}}
     # the understanding and the reason come first, so a small model thinks before it decides
+    # 2.71.0: when the last moves brought nothing, what may be wrong in the understanding comes before it is written again
     return {"type": "object", "required": ["understanding", "reason", "decision", "steps"], "properties": {
+        **({"doubt": {"type": "string", "maxLength": 240}} if doubt else {}),
         "understanding": {"type": "string", "maxLength": 1400}, "changed": {"type": "boolean"},
         "reason": {"type": "string", "maxLength": 300},
         "decision": {"enum": ["continue", "finish", "ask"]}, "question": {"type": "string", "maxLength": 400},
@@ -814,6 +816,9 @@ class Mission(Orchestra):
             f"Your team: {team}. Give a step to one of them by name with 'agent', or name a new agent (with a "
             "harness) when none of them fits.\n"
             "Answer in JSON:\n"
+            + ("- doubt: the last moves did not bring the task nearer. Before anything else, name the one thing in your understanding "
+               "that you never checked and that would explain this if it were wrong. Then write the understanding without it, or make "
+               "checking it the next step.\n" if self.doubtful() else "") +
             "- understanding: your understanding now — keep what still holds, add what the last step showed, "
             "drop what turned out wrong (about 150 words at most).\n"
             "- changed: true when what the last step found made you change the plan you had; false when the "
@@ -844,6 +849,26 @@ class Mission(Orchestra):
             "Never repeat a step that passed. When a step failed, try another way or a smaller piece, not the "
             "same thing again. JSON only.")
         return "\n\n".join(parts)
+
+    def doubtful(self):
+        """2.71.0: is it time for the planner to question itself? After a failure, a step that brought nothing, or a
+        move that had to be refused."""
+        return bool(self.handoffs) and bool(self.failing() or self.refused or (self.news is not None and self.news.quiet))
+
+    def same_move(self, move):
+        """Why this move is the last one over again: the step before failed or brought nothing, the understanding is
+        word for word what it was, and the next step has the same aim. None when something changed: another kind of
+        agent, another model or more time is a change (recovery.refusal knows those)."""
+        if move.get("decision") != "continue" or not self.doubtful():
+            return None
+        last = self.tasks.get(self.handoffs[-1]["id"]) or {}
+        steps = [r for r in move.get("steps") or [] if str(r.get("goal") or "").strip()]
+        if not steps or not all(reason_.alike(r["goal"], last.get("goal")) for r in steps):
+            return None
+        if self.understanding and not reason_.unchanged(self.understanding, move.get("understanding")):
+            return None
+        return (f"“{steps[0].get('name')}” has the same aim as “{last.get('name')}”, which "
+                + ("failed" if last.get("status") == "failed" else "brought nothing new") + ", and your understanding did not change")
 
     def stop_for(self, kind, text):
         """Pause the task between two steps (a limit, a question, a planner that cannot be reached)."""
@@ -902,6 +927,15 @@ class Mission(Orchestra):
         if move is None:
             return self.fallback_move()
         self.planner_failures = 0
+        again = self.same_move(move)
+        if again:                             # said once, by code; a second time in a row it counts as being stuck
+            self.logline(f"The planner was asked to think again: {again}.")
+            self.refused = [again]
+            self.stuck += 1
+            if self.stuck >= 2:
+                return self.stop_for("stuck", "the planner kept to a way that does not work and saw no other. Tell it what it may "
+                                              "be getting wrong, or give it another way")
+            return await self.advance(messages)
         self.moves += 1
         self.said = ""
         new_understanding = " ".join((move.get("understanding") or "").split())
@@ -961,7 +995,7 @@ class Mission(Orchestra):
             schema = move_schema(self.harness_ids, self.roles(), 2 if self.sequence else self.max_parallel,
                                  models=ids or None, skills=SKILL_IDS if ids else None,
                                  use_skills=self.skill_names() or None, grant=self.grantable() or None,
-                                 sized=self.size_steps, make=make_prop(self.db))
+                                 sized=self.size_steps, make=make_prop(self.db), doubt=self.doubtful())
             with usage_purpose("planner"):           # counted as the planner's work in Usage (2.27.0)
                 return (await turn.complete(messages + [{"role": "user", "content": self.move_prompt()}],
                                             schema=schema, max_tokens=1800, temperature=0.2))["json"]

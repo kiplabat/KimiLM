@@ -73,6 +73,42 @@ function ImportSkills({ onClose, onDone }: any) {
   );
 }
 
+// 2.71.0: the files beside a skill's SKILL.md: what its links lead to. A reference is read here, a program shown as it is, and
+// both can be changed; links between references work too ("../references/x.md", "x.md").
+const joined = (from: string, to: string) => {
+  const parts = to.startsWith("/") ? [] : from.split("/").slice(0, -1);
+  for (const p of to.split("#")[0].split("/")) { if (p === "..") parts.pop(); else if (p && p !== ".") parts.push(p); }
+  return parts.join("/");
+};
+// a link is written from the file it stands in, or from the skill's folder: whichever of the two is there
+const follow = (skill: any, from: string, to: string) => {
+  const have = (skill.files || []).map((f: string) => f.replace(/\\/g, "/")), near = joined(from, to), top = joined("", to);
+  return have.includes(near) || !have.includes(top) ? near : top;
+};
+
+function SkillFile({ skill, path, onOpen, onChanged }: { skill: any; path: string; onOpen: (p: string) => void; onChanged: () => void }) {
+  const { toast } = useApp();
+  const [file, setFile] = useState<any>(null);
+  const [error, setError] = useState("");
+  const [text, setText] = useState<string | null>(null);
+  const url = `/skills/${enc(skill.id)}/file?path=${encodeURIComponent(path)}`;
+  useEffect(() => { setFile(null); setError(""); setText(null); api.get(url).then(setFile).catch((e) => setError(e.message)); }, [url]);
+  if (error) return <div className="note bad mt">{error}</div>;
+  if (!file) return <div className="mt"><Spinner /></div>;
+  if (text !== null) return <>
+    <textarea className="input mono mt" rows={22} value={text} onChange={(e) => setText(e.target.value)} />
+    <div className="row gap-s mt">
+      <Button kind="primary" onClick={async () => { try { setFile(await api.put(url, { text })); setText(null); toast("Saved (previous version kept)", "ok"); onChanged(); } catch (e: any) { toast(e.message, "error"); } }}>Save</Button>
+      <Button kind="ghost" onClick={() => setText(null)}>Cancel</Button>
+    </div></>;
+  return <>
+    <div className="mt">{file.text === null ? <div className="muted">This file is not text and cannot be shown here.</div>
+      : file.markdown ? <Markdown onFile={(p) => onOpen(follow(skill, file.path, p))}>{file.text}</Markdown>
+        : <pre className="skill-code">{file.text}</pre>}</div>
+    {file.text !== null && <div className="row gap-s mt"><Button onClick={() => setText(file.text)}>Edit this file</Button></div>}
+  </>;
+}
+
 export default function Skills({ selected }: { selected?: string }) {
   const { toast } = useApp();
   const [data, setData] = useState<any>(null);
@@ -83,6 +119,8 @@ export default function Skills({ selected }: { selected?: string }) {
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [ask, setAsk] = useState("");
+  const [open, setOpen] = useState("");                 // the file of the skill that is shown; "" is SKILL.md itself
+  useEffect(() => { setOpen(""); }, [selected]);
   const load = () => api.get("/skills").then(setData);
   useEffect(() => { load(); }, []);
   useEvent((e) => { if (["skills_changed", "plugins_changed", "skill_suggestion"].includes(e.kind)) load(); });
@@ -98,8 +136,11 @@ export default function Skills({ selected }: { selected?: string }) {
             <div className="card">
               <div className="row between"><div><h2>{detail.name}</h2><div className="muted small">{detail.description}</div></div>
                 <span className="row gap-s">{detail.changed && <Badge kind="accent">changed by you</Badge>}{detail.imported && <Badge>imported</Badge>}<Badge>{detail.source === "plugin" ? `plugin ${detail.plugin}` : detail.source}</Badge></span></div>
-              {detail.files?.length > 0 && <div className="small muted mt">Files: {detail.files.join(", ")}</div>}
-              {editing ? (
+              {detail.files?.length > 0 && <div className="row gap-s wrap mt skill-files" role="tablist">
+                {["", ...detail.files.map((f: string) => f.replace(/\\/g, "/")).filter((f: string) => !/^(assets|agents)\//.test(f))].map((f: string) => (
+                  <button key={f} role="tab" aria-selected={open === f} className={`chip${open === f ? " chip-on" : ""}`} onClick={() => { setEditing(false); setOpen(f); }}>{f || "Instructions"}</button>))}
+              </div>}
+              {open ? <SkillFile skill={detail} path={open} onOpen={setOpen} onChanged={load} /> : editing ? (
                 <>
                   <textarea className="input mono mt" rows={22} value={raw} onChange={(e) => setRaw(e.target.value)} />
                   <div className="row gap-s mt">
@@ -107,8 +148,8 @@ export default function Skills({ selected }: { selected?: string }) {
                     <Button kind="ghost" onClick={() => { setEditing(false); setRaw(detail.raw); }}>Cancel</Button>
                   </div>
                 </>
-              ) : <div className="mt"><Markdown>{detail.body}</Markdown></div>}
-              {!editing && (
+              ) : <div className="mt"><Markdown onFile={(p) => setOpen(joined("", p))}>{detail.body}</Markdown></div>}
+              {!editing && !open && (
                 <div className="row gap-s mt">
                   <Button onClick={() => setEditing(true)}>Edit</Button>
                   {detail.changed && <ConfirmButton icon={<RotateCcw size={13} />} onConfirm={async () => { try { await api.post(`/skills/${enc(detail.id)}/reset`); toast("The shipped version is back", "ok"); load(); } catch (e: any) { toast(e.message, "error"); } }}>Reset to the shipped version</ConfirmButton>}

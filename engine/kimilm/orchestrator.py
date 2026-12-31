@@ -38,15 +38,21 @@ steps read that, so work that was done is not asked for again because its reply 
 sized before it starts (sizing.py): the planner says how much it writes and how much work it is, or the app reads
 that off its goal; from it come the reply room, the tool steps, the time and whether the agent thinks first.
 
+2.71.0: a result that comes back unchanged, or an objection that comes back in other words, is not sent round again:
+the run looks at the disagreement once more, with its own check as one of the things that may be wrong (reason.py,
+`second_look`). An agent may answer an objection with "Already there: …"; its earlier result then stands and the
+quotation is looked up in it. The planner does not give the same answer to the same question twice.
+
 Agents can read the board and ask the planner a question. Chats, projects and scheduled tasks use this
 automatically when a request looks multi-step; team harnesses, the team builder and `delegate` always use it."""
 import asyncio
+import hashlib
 import json
 import re
 import time
 from pathlib import Path
 
-from . import handover, recovery, sizing
+from . import handover, reason, recovery, sizing
 from .meter import purpose as usage_purpose
 from .db import new_id, now
 from .forecast import pretty_seconds, pretty_tokens
@@ -356,6 +362,7 @@ def lean_kit(goal, harness_groups=None):
 SAVED = ("id", "name", "goal", "done_when", "depends_on", "role", "harness", "agent", "model", "limits", "status",
          "auto_model", "chosen", "kit", "started_at", "skill", "model_why", "model_by", "use_skills", "may",
          "attempts", "output", "files", "loop", "expects", "rounds", "feedback", "partial", "note", "result_file",
+         "looks", "done_when_was", "answered",
          "chat_id", "used", "forecast", "brief_tokens", "kind", "best", "error", "result_state", "full_kit",
          "more_time", "tried_fresh", "size", "size_by", "handed", "thin", "evidence")
 
@@ -1329,6 +1336,8 @@ class Orchestra:
                      f"and {mem['free'] / 2**30:.1f} GB is free. Trying anyway; close other apps if it fails.")
 
     async def start(self, t, text=None, fresh=False):
+        if fresh:
+            t.pop("before", None)              # a fresh agent has no earlier result of its own to compare with
         from .app_state import clean_limits
         parent = self.turn.chat
         model = t.get("model") or self.turn.model_id
@@ -1629,8 +1638,18 @@ class Orchestra:
             return
         if t.get("flag") and not t.get("timed_out"):   # it stopped fast: no check, the planner decides by rule
             return await self.fast_review(t, t["flag"])
+        # 2.71.0: did this round change anything? An agent may say that the objection is wrong ("Already there: …"):
+        # then the result it was about is the one that counts, not the one line that says so
+        before, claim = t.pop("before", None), None
+        if before and not t.get("timed_out"):
+            claim = reason.dispute(t.get("output"))
+            if claim is not None:
+                t["output"], t["evidence"], t["thin"] = before["output"], before["evidence"], before["thin"]
+                t["files"] = list(dict.fromkeys(before["files"] + (t.get("files") or [])))
         problems = self.code_check(t) if not t.get("timed_out") else ["it ran past its time limit and was stopped"]
         hard = bool(problems)
+        same = bool(before) and not hard and before["prints"] == self.prints(t) and (
+            claim is not None or reason.unchanged(before["output"], t.get("output")))
         if not problems and t.get("expects") and recovery.files_only(t.get("done_when"), t["expects"]):
             # 'done when' asks only for files, and code found them all: accepted at once, no model call (2.20.0)
             t["kind"] = None
@@ -1639,19 +1658,45 @@ class Orchestra:
             self.logline(f"Accepted {t['id']}: its files are there" + (f" (round {t['attempts']})" if t["attempts"] > 1
                                                                        else "") + ".")
             return
-        if not problems:
-            met, reason = await self.verify(t)
+        if same:                               # nothing changed: the check would say the same, so it is not asked again
+            problems = [t["feedback"][-1]]
+            self.logline(f"{t['id']} " + ("says that what was asked for is already there." if claim is not None
+                                          else "came back with the same result as before."))
+        elif not problems:
+            met, missing = await self.verify(t)
             if met:
                 t["kind"] = None
                 self.judge(t, True)
                 self.settle(t, "done", None if t["attempts"] == 1 else f"passed in round {t['attempts']}")
                 self.logline(f"Accepted {t['id']}" + (f" in round {t['attempts']}" if t["attempts"] > 1 else "") + ".")
                 return
-            problems = [reason or "it does not meet its 'done when'"]
+            problems = [missing or "it does not meet its 'done when'"]
+        why = "; ".join(problems)
+        repeated = any(same_objection(x, why) or reason.alike(x, why) for x in t["feedback"])
+        look = None
+        if not hard and t["attempts"] > 1 and int(t.get("looks") or 0) < 2 and (
+                same or repeated or t["attempts"] >= t["rounds"]):
+            look = await self.second_look(t, why, same, claim)
+            if look and look["next"] == "accept":
+                t["kind"] = None
+                self.judge(t, True)
+                self.settle(t, "done", f"passed on a second look in round {t['attempts']}")
+                self.logline(f"Accepted {t['id']} on a second look: the check had overlooked “{_clip(look['say'], 160)}”.")
+                return
+            if look and look["next"] == "new_test":
+                t["done_when_was"], t["done_when"] = t.get("done_when_was") or t["done_when"], look["say"]
+                self.logline(f"The test of {t['id']} was corrected ({_clip(look['why'], 200)}): “{t['done_when']}”.")
+                met, missing = await self.verify(t)
+                if met:
+                    t["kind"] = None
+                    self.judge(t, True)
+                    self.settle(t, "done", f"passed the corrected test: {t['done_when']}")
+                    self.logline(f"Accepted {t['id']} on its corrected test.")
+                    return
+                why = missing or "it does not meet the corrected 'done when'"
+                problems, repeated, same = [why], False, False
         self.keep_best(t, problems, hard)
         self.resize(t)
-        why = "; ".join(problems)
-        repeated = bool(t["feedback"]) and same_objection(t["feedback"][-1], why)
         # what kind of failure this was decides what the next round changes (recovery.py)
         kind = recovery.classify(t.get("error"), timed_out=t.get("timed_out"), guard=t.get("guard"),
                                  failures=t.get("failures"), objection=None if hard else why, repeated=repeated)
@@ -1665,7 +1710,12 @@ class Orchestra:
         if kind in ("permission", "missing"):          # another round cannot give what is not there
             rec["change"] = "not tried again: " + recovery.CLASSES[kind]["label"]
             return self.exhausted(t, why)
+        if look and look["next"] == "stop":            # 2.71.0: the second look found that no round can change it
+            rec["change"] = "not tried again: " + _clip(look["say"] or look["why"], 160)
+            return self.exhausted(t, why + (f" ({_clip(look['say'], 200)})" if look["say"] else ""))
         t["feedback"].append(why)
+        if look and look["say"]:
+            t["feedback"].append(look["say"])          # … and what it says now is not said again either
         t["note"] = why
         model = t["model"]
         if kind == "transient" and len(earlier) < recovery.CLASSES["transient"]["repeat"]:
@@ -1701,7 +1751,8 @@ class Orchestra:
             self.logline(f"{t['id']} did not fit its context; {self.model_name(model)} gets a larger one "
                          f"({self.fit.overrides(self.app.runtime, model)['ctx']:,} tokens).")
         twice = bool(earlier)                 # the same failure as an earlier round of this step
-        fresh = repeated or twice or kind in ("timeout", "stall", "context", "memory", "transient")
+        fresh = (repeated or same or twice or kind in ("timeout", "stall", "context", "memory", "transient")
+                 or bool(look and look["next"] == "other_way")) and not (look and look["next"] == "correct")
         t["_fresh"] = fresh
         if fresh:
             t["full_kit"] = True              # a fresh attempt gets every tool of its harness
@@ -1717,22 +1768,72 @@ class Orchestra:
             rec["change"] = (rec["change"] + ", " if rec["change"] else "") + "a fresh agent" + (
                 f" on {self.model_name(t['model'])}" if t["model"] != before else "") + " told to go another way"
             self.logline(f"Round {t['attempts'] + 1} of {t['rounds']} for {t['id']} with a fresh agent"
-                         + (" (the same objection twice)" if repeated else " (the same failure twice)" if twice
-                            else f" ({kind})") + f": {why[:160]}")
+                         + (" (the same result again)" if same else " (the same objection twice)" if repeated else
+                            " (the same failure twice)" if twice else f" ({kind})") + f": {why[:160]}")
             avoid = "; ".join(f"{f['tool']}" + (f" ({f['what']})" if f.get("what") else "") + f": {f['error'][:110]}"
                               for f in (t.get("failures") or [])[:3])
             await self.start(t, self.brief(t, redo=(
                 f"An earlier attempt at this task did not pass: {_clip(why, 500)}\n"
                 + (f"What failed in it (do not do these again the same way): {avoid}\n" if avoid else "")
+                + (f"What to do differently: {_clip(look['say'], 500)}\n" if look and look["say"] else "")
                 + self.left_text(t)
                 + "Take a different approach this time" +
                 (", and keep it short: work in smaller pieces and read less at once." if kind in ("timeout", "context", "memory") else "."))),
                 fresh=True)
         else:
-            rec["change"] = "the same agent was told what to fix"
-            self.logline(f"Round {t['attempts'] + 1} of {t['rounds']} for {t['id']}: {why[:160]}")
+            say = look["say"] if look and look["next"] == "correct" else ""
+            rec["change"] = "the same agent was told what to fix" + (", in a new way" if say else "")
+            self.logline(f"Round {t['attempts'] + 1} of {t['rounds']} for {t['id']}: {(say or why)[:160]}")
+            t["before"] = {"output": t.get("output") or "", "evidence": t.get("evidence") or "", "thin": bool(t.get("thin")),
+                           "files": list(t.get("files") or []), "prints": self.prints(t)}
             await self.start(t, "The planner reviewed your result and asks for this:\n" + _clip(why, 800)
-                             + "\n\nFix it, check it, and reply with the complete corrected result.")
+                             + (f"\nWhat to change: {_clip(say, 600)}" if say else "")
+                             + "\n\nFix it, check it, and reply with the complete corrected result."
+                             + ("" if hard else " " + reason.DISPUTE_RULE))
+
+    # ------------------------------------------------------------------ thought, reason, logic (2.71.0)
+    def prints(self, t):
+        """The files of a step by their content, to tell whether a round changed any of them."""
+        out = {}
+        for name in list(t.get("files") or []) + [str(self.expected_path(n)) for n in t.get("expects") or []]:
+            p = Path(name)
+            try:
+                out[p.name] = hashlib.sha1(p.read_bytes()).hexdigest() if p.stat().st_size < 20_000_000 else str(p.stat().st_mtime_ns)
+            except OSError:
+                continue
+        return out
+
+    async def second_look(self, t, why, same, claim=None):
+        """The disagreement goes in circles, or is about to end in a failure: the planner looks at it once more, and at
+        its own check. What it answers is weighed by code (reason.conclude). None when it could not be asked."""
+        turn = self.turn
+        t["looks"] = int(t.get("looks") or 0) + 1
+        self.checks += 1
+        turn.status(f"Looking again at {t['id']}: is it the result that is wrong, or the check?")
+        room = max(1500, min(9000, (turn.ctx_tokens() - 1800) * 3))
+        result = handover.with_evidence(t["output"], t.get("evidence"), room)
+        said = list(dict.fromkeys([*t["feedback"], why]))
+        note = ("The agent changed nothing after the last objection" + (f" and says it is already there: “{_clip(claim, 300)}”" if claim else "")
+                + ".") if same else ""
+        try:
+            await turn.hold_model()
+            with usage_purpose("check"):
+                out = (await turn.complete([{"role": "system", "content": reason.QUESTION},
+                                            {"role": "user", "content": reason.ask(_clip(t["goal"], 700), t.get("done_when"), result, said[-4:], note)}],
+                                           schema=reason.SCHEMA, max_tokens=520, temperature=0.2))["json"]
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            turn.app.log(f"a second look at {t['id']} failed: {type(exc).__name__}: {exc}")
+            return None
+        finally:
+            if not is_cloud(turn.model_id):
+                await turn.drop_model()
+        look = reason.conclude(out, result, said, retested=bool(t.get("done_when_was")))
+        words = {"accept": "the result was right", "new_test": "the test was wrong", "correct": "a new instruction",
+                 "other_way": "another way", "stop": "no round can change it"}[look["next"]]
+        self.logline(f"Second look at {t['id']}: {words}" + (f" — {_clip(look['why'], 200)}" if look["why"] else "") + ".")
+        return look
 
     # ------------------------------------------------------------------ fail fast (2.20.0)
     def flag(self, tid, entry):
@@ -2042,7 +2143,10 @@ class Orchestra:
     def fresh_text(self, questions, notes):
         out = []
         for tid, q in questions:
-            out.append(f"### Question from {tid} “{self.tasks[tid]['name']}” (answer it with do=answer)\n{q}")
+            before = self.tasks[tid].get("answered") or []
+            out.append(f"### Question from {tid} “{self.tasks[tid]['name']}” (answer it with do=answer)\n{q}"
+                       + ("\nYou already answered it: " + "; ".join(f"“{_clip(a, 200)}” to “{_clip(x, 120)}”" for x, a in before[-3:])
+                          + ". It asks again, so that did not help: say something new, or tell it to go on without." if before else ""))
         out += notes
         return "\n\n".join(out)
 
@@ -2076,10 +2180,10 @@ class Orchestra:
         finally:
             if not is_cloud(turn.model_id):
                 await turn.drop_model()   # workers on the same local model get it back
-        return await self.apply(out, {tid: self.questions[tid] for tid, _ in questions if tid in self.questions})
+        return await self.apply(out, {tid: self.questions[tid] for tid, _ in questions if tid in self.questions}, dict(questions))
 
-    async def apply(self, out, questions):
-        said = []
+    async def apply(self, out, questions, asking=None):
+        said, asking = [], asking or {}
         for a in out.get("actions") or []:
             kind, tid, text = a.get("do"), str(a.get("task") or ""), (a.get("text") or "").strip()
             t = self.tasks.get(tid)
@@ -2114,6 +2218,11 @@ class Orchestra:
             if not t:
                 continue
             if kind == "message" and t["status"] == "running" and text:
+                told = t.setdefault("told", [])
+                if any(reason.alike(text, x) for x in told):         # it has been told; saying it again changes nothing
+                    said.append(f"had already told {tid} that")
+                    continue
+                told.append(text[:600])
                 self.app.post_message(t["chat_id"], f"[From the planner] {text}", mode="steer")
                 said.append(f"told {tid}: {text[:120]}")
             elif kind == "pause":
@@ -2147,10 +2256,17 @@ class Orchestra:
                     self.turn.assign_models([t])
                 said.append(f"updated {tid}")
             elif kind == "answer" and tid in questions and text:
-                fut = questions.pop(tid)
+                fut, asked = questions.pop(tid), asking.get(tid, "")
+                before = t.setdefault("answered", [])
+                if any(reason.alike(text, a) for _, a in before):     # 2.71.0: the same answer would bring the same question
+                    text = ("I said this before and have nothing to add: " + _clip(text, 300) + "\nDo not ask again. Decide with what "
+                            "you have and write down what you assumed, or call report_failure and name exactly what is missing.")
+                    said.append(f"had no new answer for {tid} and told it to decide")
+                else:
+                    said.append(f"answered {tid}")
+                before.append([asked[:300], text[:300]])
                 if not fut.done():
                     fut.set_result(text)
-                said.append(f"answered {tid}")
         for tid, fut in questions.items():
             if not fut.done():
                 fut.set_result("The planner did not answer; use your best judgement and say what you assumed.")
@@ -2304,6 +2420,8 @@ class Orchestra:
                 if t.get("thin") and t.get("evidence"):     # 2.47.0: its reply points at files: what they hold
                     text = handover.with_evidence(t["output"], t["evidence"], budget)
                 out.append(f"### {t['id']} {t['name']}" + (f" — incomplete: {t.get('note')}" if t.get("partial") else "")
+                           + (f" — its test was changed on the way, from “{t['done_when_was']}” to “{t['done_when']}”: say so"
+                              if t.get("done_when_was") else "")
                            + f"\n{text}" +
                            (f"\nFiles: {', '.join(t['files'][:15])}" if t.get("files") else ""))
             else:
