@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { api, desktop, enc, TOKEN } from "../api";
 import { go, useApp, useEvent, useShown } from "../store";
+import { appAlive, hideBeside, showBeside, useBeside, useBesideState } from "../beside";
 import { Badge, Button, ConfirmButton, Spinner } from "./ui";
 import { ModelPicker } from "./Pickers";
 
@@ -35,6 +36,9 @@ export function kindLabel(app: any) {
 export default function AppRunner({ appId, solo, embedded, onBack }: { appId: string; solo?: boolean; embedded?: boolean; onBack?: () => void }) {
   const { toast } = useApp();
   const shown = useShown();
+  const forChat = useBeside()?.chat;                      // 2.69.0: it stands beside this chat
+  const lastChat = useBesideState().last[appId];
+  useEffect(() => { if (embedded) return; appAlive(appId, true); return () => appAlive(appId, false); }, [appId]);
   const [app, setApp] = useState<any>(null);
   const [error, setError] = useState("");
   const [asks, setAsks] = useState<Ask[]>([]);
@@ -61,7 +65,7 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
     if (e.kind === "app_keys" && e.id === appId && shown) frame.current?.contentWindow?.postMessage({ kimi: 1, event: "keys", data: e.keys }, "*");   // 2.63.0: "Kimi, go left"
     if (e.kind === "app_call" && e.id === appId && frame.current && offers.current) {       // 2.68.0: Kimi uses one of the app's tools
       api.post(`/apps/${enc(appId)}/answer`, { call: e.call, started: true }).catch(() => {});
-      frame.current.contentWindow?.postMessage({ kimi: 1, event: "call", data: { call: e.call, tool: e.tool, args: e.args } }, "*");
+      frame.current.contentWindow?.postMessage({ kimi: 1, event: "call", data: { call: e.call, tool: e.tool, args: e.args, chat: e.chat } }, "*");
     }
     if (e.kind === "app_agent" && e.id === appId) frame.current?.contentWindow?.postMessage({ kimi: 1, event: "agent", data: { chat: e.chat, type: e.type, text: e.text, status: e.status } }, "*");
     if (e.kind === "phone_frame" && camera.current?.phone) camera.current.fresh?.();
@@ -73,6 +77,10 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
   useEffect(() => {       // a hidden (kept) screen tells its app, so a game can pause
     frame.current?.contentWindow?.postMessage({ kimi: 1, event: "visible", data: shown }, "*");
   }, [shown]);
+  const [ready, setReady] = useState(0);
+  useEffect(() => {       // 2.69.0: beside a chat it shows what was made for that chat
+    if (forChat && ready) frame.current?.contentWindow?.postMessage({ kimi: 1, event: "show", data: { chat: forChat } }, "*");
+  }, [forChat, ready]);
   // 2.41.0: game mode (Linux): the computer favours a game while it is in front, and goes back after
   useEffect(() => {
     if (app?.kind !== "game") return;
@@ -188,14 +196,14 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
         return { name };
       }
       case "agent.expose": {   // 2.68.0: what Kimi may do in this app; the tools act only inside its sealed frame
-        const r = await api.post(`/apps/${enc(a.id)}/open`, { about: args?.about, tools: args?.tools }); offers.current = true; return r;
+        const r = await api.post(`/apps/${enc(a.id)}/open`, { about: args?.about, tools: args?.tools }); offers.current = true; setTimeout(() => setReady((n) => n + 1), 0); return r;
       }
       case "agent.answer": return api.post(`/apps/${enc(a.id)}/answer`, { call: args?.call, result: args?.result ?? null, error: args?.error });
       case "agent.ask":
         await allow("ai", `${a.name} wants Kimi to work for you in it. Kimi sees and changes what is in the app, and may look things up on the web.`);
         return api.post(`/apps/${enc(a.id)}/agent`, { prompt: args?.prompt, chat: args?.chat, once: !!once.current.ai });
       case "agent.stop": return api.post(`/apps/${enc(a.id)}/agent`, { stop: args?.chat });
-      case "agent.open": go("chat", String(args?.chat || "")); return true;
+      case "agent.open": showBeside(String(args?.chat || ""), a.id); go("chat", String(args?.chat || "")); return true;
       case "camera.start":
         await allow("camera", args?.source === "phone" ? `${a.name} wants to see through your paired phone's camera while you scan. The pictures stay on this computer.` : `${a.name} wants to use this computer's camera. The pictures stay on this computer.`);
         return startCamera(String(args?.source), Number(args?.width) || 960);
@@ -332,7 +340,7 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
   return (
     <div className={`app-runner${solo ? " solo" : ""}${embedded ? " embedded" : ""}`}>
       <div className="app-bar">
-        {onBack && !solo && <button className="icon-btn" onClick={onBack} title="Back to the apps"><ArrowLeft size={16} /></button>}
+        {onBack && !solo && !forChat && <button className="icon-btn" onClick={onBack} title="Back to the apps"><ArrowLeft size={16} /></button>}
         {appIcon(app, 28)}
         <div className="stack-xs" style={{ minWidth: 0 }}>
           <b className="ellipsis">{app.name}</b>
@@ -343,7 +351,7 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
           ? <span className="app-tried ok" title={`Tried for a few seconds (${cur.preview.how}): ${(cur.preview.notes || []).join("; ")}`}><CheckCircle2 size={13} /> tried</span>
           : <span className="app-tried bad" title={(cur.preview.problems || []).join("\n")}><Bug size={13} /> {cur.preview.problems.length} problem{cur.preview.problems.length === 1 ? "" : "s"} when tried</span>)}
         <div className="grow" />
-        {(app.versions || []).length > 0 && <select className="input narrow-auto" value={app.current || ""} title="Every build is a version; choose which one runs"
+        {(app.versions || []).length > 0 && !forChat && <select className="input narrow-auto" value={app.current || ""} title="Every build is a version; choose which one runs"
           onChange={async (e) => { setApp(await api.post(`/apps/${enc(app.id)}/versions/${e.target.value}`)); setFrameKey((k) => k + 1); }}>
           {[...app.versions].reverse().map((v: any) => <option key={v.n} value={v.n}>v{v.n}{v.notes ? ` · ${v.notes.slice(0, 40)}` : ""}</option>)}
         </select>}
@@ -351,7 +359,10 @@ export default function AppRunner({ appId, solo, embedded, onBack }: { appId: st
         <button className="icon-btn" title="Full screen" onClick={() => frame.current?.requestFullscreen?.()}><Maximize2 size={15} /></button>
         {app.kind !== "tool" && <Button small icon={<Hammer size={13} />} onClick={() => setRebuild(!rebuild)} title="Ask a model for a new version (keeps this one)">Rebuild</Button>}
         {app.chat_id && !solo && <button className="icon-btn" title="The builder's chat" onClick={() => go("chat", app.chat_id)}><MessageSquare size={15} /></button>}
-        {!solo && desktop && !embedded && <button className="icon-btn" title="Open in its own window" onClick={() => desktop.openApp ? desktop.openApp(app.id) : null}><ExternalLink size={15} /></button>}
+        {!forChat && !solo && lastChat && <Button small kind="ghost" icon={<MessageSquare size={13} />} onClick={() => go("chat", lastChat)} title="The chat this was made in, beside it">Its chat</Button>}
+        {forChat && <Button small kind="ghost" icon={<Maximize2 size={13} />} onClick={() => go("apps", appId)} title="Give it the whole window; the chat stays where it is">Whole window</Button>}
+        {forChat && <button className="icon-btn" title={`Close ${app.name} beside this chat (the design is kept)`} aria-label={`Close ${app.name} beside this chat`} onClick={() => hideBeside(forChat)}><X size={16} /></button>}
+        {!solo && !forChat && desktop && !embedded && <button className="icon-btn" title="Open in its own window" onClick={() => desktop.openApp ? desktop.openApp(app.id) : null}><ExternalLink size={15} /></button>}
       </div>
       {rebuild && <div className="app-rebuild card stack-s">
         <textarea className="input" rows={3} autoFocus value={prompt} onChange={(e) => setPrompt(e.target.value)}

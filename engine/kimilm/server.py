@@ -452,6 +452,12 @@ def create_app(data_dir=None, resources_dir=None, token=None):
             return {"stopped": a.jobs.cancel(jid) if jid else False}
         return a.apps.agent(app_id, data.get("prompt"), data.get("chat"), once=bool(data.get("once")))
 
+    @api.post("/api/chats/{chat_id}/app")
+    async def chat_app(chat_id: str, request: Request):
+        """2.69.0: the chat goes on in an app: {app: id} links them, {app, build: true} has what was talked about built there."""
+        data = await body(request)
+        return await A().apps.work_here(str(data.get("app") or ""), chat_id, (data.get("prompt") or "") if data.get("build") else None)
+
     @api.post("/api/gamemode")
     async def gamemode(request: Request):
         """2.41.0: a game was shown or hidden in the window (game mode, scope G4)."""
@@ -1907,6 +1913,8 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         except Exception as exc:
             a.log(f"effective settings for {chat_id}: {type(exc).__name__}: {exc}")
             chat["effective"] = None
+        app_id = a.db.setting(f"chat_app:{chat_id}", None)       # 2.69.0: the app this chat works in
+        chat["app"] = {"id": app_id, "name": a.apps.linked_name(chat_id)} if app_id and a.apps.linked_name(chat_id) else None
         chat["workspace"] = str(a.workspace(chat_id))
         chat["agents"] = a.db.all("SELECT id, title, agent_name, model, harness, updated FROM chats "
                                   "WHERE parent_chat_id=? ORDER BY created", (chat_id,))

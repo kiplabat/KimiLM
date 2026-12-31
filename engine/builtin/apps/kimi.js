@@ -32,6 +32,8 @@
      kimi.agent.ask(text, {chat})          -> {chat}: Kimi (the person's model, with the tools above, the web and the
                                               skills) works on it in a chat of its own; pass chat to go on. It ends with
                                               the event "agent": {chat, type: "done" | "error", text}
+     … fn(tool, args, chat) is told which chat asks, and the event "show": {chat} says that the person came from
+       that chat to see what was made for it (2.69.0)
      kimi.agent.stop(chat) / open(chat)    -> stops it / shows the chat in KimiLM
      kimi.camera.start({source, width}, fn, ended) -> pictures (ImageBitmap) from this computer's camera ("computer")
                                               or a paired phone's ("phone"), one at a time: the next comes when fn is
@@ -146,7 +148,7 @@
   let offered = null, look = null, ended = null;
   listeners.call = [async (m) => {
     let out;
-    try { if (!offered) throw new Error("This app offers nothing"); out = { result: await offered(String(m.tool), m.args || {}) }; }
+    try { if (!offered) throw new Error("This app offers nothing"); out = { result: await offered(String(m.tool), m.args || {}, m.chat || null) }; }
     catch (err) { out = { error: String((err && err.message) || err) }; }
     try { post(Object.assign({ method: "agent.answer" }, { args: Object.assign({ call: m.call }, out) })); }
     catch (err) { post({ method: "agent.answer", args: { call: m.call, error: "The result could not be sent" } }); }
