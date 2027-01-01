@@ -2427,7 +2427,7 @@ def test_connectors_are_taken_over_tested_and_used(engine):
     row = next(x for x in c.get("/api/connectors").json()["connectors"] if x["id"] == cid)
     assert row["env"] == {"API_KEY": "", "REGION": ""}
     assert c.delete(f"/api/connectors/{cid}/delete").json()["ok"]
-    c.put("/api/settings", json={"max_native_tools": 51})
+    c.put("/api/settings", json={"max_native_tools": 52})
 
 
 def test_remote_connectors_send_headers_speak_both_transports_and_sign_in(tmp_path, monkeypatch):
@@ -2924,7 +2924,7 @@ def test_speech_voices_and_transcription_on_this_computer(engine):
     assert rec["kind"] == "audio" and rec["name"].endswith(".mp3") and Path(rec["path"]).parent == tmp / "data" / "sound"
     assert rec["params"]["seconds"] > 1 and rec["params"]["voices"] == {"Voice": "Heart"} and rec["source"] == "local"
     asked = sound_jobs(tmp, "speak")[-1]
-    assert asked["segments"] == [{"model": "kokoro-v1", "text": "In twenty twenty-six, three stoves cost forty-five dollars.",
+    assert asked["segments"] == [{"model": "kokoro-v1", "text": "In twenty twenty-six, three stoves cost forty-five dollars.", "lang": "en", "english": True,
                                   "speaker": "", "speed": 1.2, "sid": 3}]
     assert asked["models"] == {"kokoro-v1": {"family": "kokoro", "dir": kokoro["path"]}}
     assert c.get("/api/file", params={"path": rec["path"]}).headers["content-type"].startswith("audio/")

@@ -8,6 +8,7 @@ import json
 import math
 import os
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -30,6 +31,14 @@ def main(argv):
             sys.stderr.write(f"[CLI] ERROR: unknown option {args[i]}\n")
             return 1
         n = OPTIONS[tool][args[i]]
+        if tool == "synth" and args[i] == "--request":           # one or several, rendered in one pass
+            many = []
+            while i + 1 < len(args) and not args[i + 1].startswith("-"):
+                many.append(args[i + 1])
+                i += 1
+            got["--request"], got["more"] = many[0], many[1:]
+            i += 1
+            continue
         got[args[i]] = args[i + 1] if n else True
         i += 1 + n
     for need in ("--models", "--request"):
@@ -63,7 +72,10 @@ def main(argv):
         out = {**req, "bpm": req.get("bpm") or 96, "keyscale": req.get("keyscale") or "A minor", "timesignature": "4",
                "vocal_language": req.get("vocal_language") or "en", "audio_codes": "12,7,33,4",
                "lyrics": req.get("lyrics") or "[Verse]\nA song the stand-in wrote\n[Chorus]\nLa la la"}
-        Path(base + "0.json").write_text(json.dumps(out))
+        if "take your time" in req.get("caption", ""):
+            time.sleep(1.5)
+        for k in range(int(req.get("lm_batch_size") or 1)):
+            Path(base + f"{k}.json").write_text(json.dumps({**out, "bpm": out["bpm"] + k}))
         return 0
     if not req.get("caption"):
         fatal(tag, f"caption is empty in {path}")
@@ -87,7 +99,8 @@ def main(argv):
     tone = (0.3 * np.sin(2 * math.pi * 220 * t)).astype("float32")
     for step in range(1, int(req.get("inference_steps") or 8) + 1):
         sys.stderr.write(f"[DiT] step {step}/{req.get('inference_steps') or 8}\n")
-    write_audio(base + "0" + (".mp3" if fmt == "mp3" else ".wav"), np.stack([tone, tone], axis=1), 48000)
+    for one in [str(path), *got.get("more", [])]:
+        write_audio(one[: -len(".json")] + "0" + (".mp3" if fmt == "mp3" else ".wav"), np.stack([tone, tone], axis=1), 48000)
     sys.stderr.write("[Ace-Synth] All done\n")
     return 0
 

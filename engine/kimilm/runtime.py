@@ -915,6 +915,9 @@ class Runtime:
         """Unload idle models (least recently used first) until the new one fits. True when it fits now."""
         fits, victims = self._room(need)
         await self._end_all([self._drop(v) for v in victims])
+        if not fits and getattr(self, "spare", None) and self.spare():       # 2.71.0: speech models kept for a moment, unused
+            await asyncio.sleep(0.2)
+            fits = self._room(need)[0]
         return fits and (not self.servers or need <= self._free_now() * 0.9)
 
     def _free_now(self):

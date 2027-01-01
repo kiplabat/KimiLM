@@ -12,7 +12,7 @@ import { AudioClip, RecordButton, composerTracks, newTrack, saveComposer, soundJ
 import { WorkLine } from "../components/Work";
 import { MyVoices } from "../components/Voices";
 
-const ROLE: Record<string, string> = { ear: "talking", wake: "talking", tts: "Speech", stt: "Transcription", music: "Music", clone: "Voice from a recording" };
+const ROLE: Record<string, string> = { ear: "talking", wake: "talking", room: "talking", who: "talking", parts: "Songs", tts: "Speech", stt: "Transcription", music: "Music", clone: "Voice from a recording" };
 function external(url: string) { return (e: React.MouseEvent) => { if (desktop) { e.preventDefault(); desktop.openExternal(url); } }; }
 const speakersOf = (text: string) => {
   const names: string[] = [];
@@ -22,6 +22,31 @@ const speakersOf = (text: string) => {
   }
   return names.length > 1 ? names : [];
 };
+
+// 2.71.0: which model does the work. The choice is kept for the next time; "" is the default of that role.
+export function useModel(role: string, models: any[]) {
+  const name = `kimilm-audio-${role}`;
+  const [id, setId] = useState(() => { try { return localStorage.getItem(name) || ""; } catch { return ""; } });
+  const there = id && models.some((m) => m.id === id && m.ready) ? id : "";          // removed since: the default again
+  return [there, (v: string) => { setId(v); try { localStorage.setItem(name, v); } catch { /* not kept */ } }] as const;
+}
+function ModelSelect({ state, role, value, onChange, toModels, label = "Model" }: any) {
+  const rows = state.models.filter((m: any) => m.role === role && m.ready), normal = rows.find((m: any) => m.id === state.defaults[role]);
+  const now = rows.find((m: any) => m.id === (value || normal?.id));
+  return (
+    <Field label={label} help={now ? (now.kind === "online" ? "Online: what you give it is sent to the provider and paid from your budget." : aboutOf(state, now.id)) : undefined}>
+      <div className="row gap-s wrap">
+        <select className="input narrow-auto" aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
+          <option value="">{`Default (${normal?.name || "none"})`}</option>
+          {["local", "online"].map((kind) => { const list = rows.filter((m: any) => m.kind === kind); return list.length > 0 && (
+            <optgroup key={kind} label={kind === "local" ? "On this computer" : "Online"}>{list.map((m: any) => <option key={m.id} value={m.id}>{m.name}</option>)}</optgroup>); })}
+        </select>
+        <a className="small" onClick={toModels}>More models…</a>
+      </div>
+    </Field>
+  );
+}
+const aboutOf = (state: any, id: string) => state.catalog.find((c: any) => c.key === id)?.about;
 
 function VoiceSelect({ voices, value, onChange, auto }: any) {
   const groups: [string, any[]][] = [["My recordings", voices.filter((v: any) => v.kind === "recording")],
@@ -65,6 +90,19 @@ function NeedsModel({ what, toModels }: any) {
   );
 }
 
+// the voices of one model, and always the user's own
+const ofModel = (voices: any[], model: string) => model ? voices.filter((v) => v.model === model || v.kind === "recording") : voices;
+
+function WriterSelect({ value, onChange }: any) {
+  const [rows, setRows] = useState<any[]>([]);
+  useEffect(() => { api.get("/models").then((r) => setRows(r.models || [])).catch(() => {}); }, []);
+  return (
+    <select className="input narrow-auto" aria-label="Script written by" value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">Chosen for you</option>{rows.map((m: any) => <option key={m.id} value={m.id}>{m.name}</option>)}
+    </select>
+  );
+}
+
 // ---------------------------------------------------------------------------------------------- Podcast
 function Podcast({ state, jobs, toModels }: any) {
   const { toast } = useApp();
@@ -78,6 +116,8 @@ function Podcast({ state, jobs, toModels }: any) {
   const [more, setMore] = useState(false);
   const [hosts, setHosts] = useState(["Alex", "Sam"]);
   const [cast, setCast] = useState<Record<string, string>>({});
+  const [speech, setSpeech] = useModel("tts", state.models), [tune, setTune] = useModel("music", state.models);
+  const [writer, setWriter] = useState("");
   const [busy, setBusy] = useState(false);
   const [getting, setGetting] = useState<any>(null);
   const file = useRef<HTMLInputElement>(null);
@@ -93,6 +133,7 @@ function Podcast({ state, jobs, toModels }: any) {
     const names = style === "narration" ? hosts.slice(0, 1) : hosts;
     try {
       await api.post("/sound/jobs", { kind: "podcast", sources: docs.map((d) => d.path), text: paste ? text : "", minutes, style, focus, music,
+        model: writer || undefined, speech_model: speech || undefined, music_model: tune || undefined,
         hosts: names, voices: Object.fromEntries(names.map((n, i) => [n, cast[String(i)]]).filter(([, v]) => v)) });
     } catch (e: any) { toast(e.message, "error"); }
   };
@@ -126,13 +167,16 @@ function Podcast({ state, jobs, toModels }: any) {
             <select className="input narrow-auto" value={style} onChange={(e) => setStyle(e.target.value)}><option value="conversation">Two hosts talking</option><option value="interview">An interview</option><option value="narration">One narrator</option></select>
           </Field>
         </div>
+        {state.can.tts && <ModelSelect state={state} role="tts" label="Voices from" value={speech} onChange={(v: string) => { setSpeech(v); setCast({}); }} toModels={toModels} />}
+        <Field label="Script written by"><WriterSelect value={writer} onChange={setWriter} /></Field>
         <a className="small" onClick={() => setMore(!more)}>{more ? "Fewer settings" : "More settings"}</a>
         {more && <div className="stack-s">
           <Field label="What matters most to the listener (optional)"><input className="input" value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="e.g. what it means for rural households" /></Field>
           {(style === "narration" ? [0] : [0, 1]).map((i) => (
             <div key={i} className="row gap-s"><input className="input cast-name" value={hosts[i]} onChange={(e) => setHosts(hosts.map((h, j) => j === i ? e.target.value : h))} />
-              <VoiceSelect voices={state.voices} value={cast[String(i)] || ""} onChange={(v: string) => setCast({ ...cast, [String(i)]: v })} auto="Voice chosen for you" /></div>))}
+              <VoiceSelect voices={ofModel(state.voices, speech)} value={cast[String(i)] || ""} onChange={(v: string) => setCast({ ...cast, [String(i)]: v })} auto="Voice chosen for you" /></div>))}
           {state.can.music && <label className="row gap-s"><input type="checkbox" checked={music} onChange={(e) => setMusic(e.target.checked)} /> Open with a short piece of music</label>}
+          {state.can.music && music && <ModelSelect state={state} role="music" label="Music by" value={tune} onChange={setTune} toModels={toModels} />}
         </div>}
         <div className="small muted">A 5-minute episode takes a few minutes to write and a few to record on a laptop; longer documents take longer to read.</div>
         <div><Button kind="primary" icon={<PodcastIcon size={14} />} disabled={!ready || (!docs.length && !(paste && text.trim()))} onClick={start}>Make the podcast</Button></div>
@@ -158,10 +202,13 @@ function Speak({ state, jobs, toModels }: any) {
   const [speed, setSpeed] = useState(1);
   const [format, setFormat] = useState("mp3");
   const speakers = useMemo(() => speakersOf(text), [text]);
-  const voices = state.voices;
+  const [model, setModel] = useModel("tts", state.models);
+  const [language, setLanguage] = useState("");
+  const voices = ofModel(state.voices, model);
+  const many = state.catalog.find((c: any) => c.key === (model || state.defaults.tts))?.languages > 0;
   if (!state.can.tts) return <NeedsModel what="speaking" toModels={toModels} />;
   const start = async () => {
-    try { await api.post("/sound/jobs", { kind: "speak", text, voice: voice || undefined, voices: speakers.length ? cast : undefined, speed, format }); }
+    try { await api.post("/sound/jobs", { kind: "speak", text, voice: voice || undefined, voices: speakers.length ? cast : undefined, speed, format, model: model || undefined, language: language || undefined }); }
     catch (e: any) { toast(e.message, "error"); }
   };
   return (
@@ -171,7 +218,10 @@ function Speak({ state, jobs, toModels }: any) {
           <textarea className="input" rows={9} autoFocus value={text} onChange={(e) => setText(e.target.value)}
             placeholder={"A text to read out, or a script:\n\nHost: Welcome to the show.\nGuest: Thank you for having me."} />
         </Field>
-        {speakers.length === 0 ? <Field label="Voice"><VoiceSelect voices={voices} value={voice} onChange={setVoice} auto={`Default (${voices.find((v: any) => v.id === state.default_voice)?.name || "first voice"})`} /></Field>
+        <ModelSelect state={state} role="tts" value={model} onChange={(v: string) => { setModel(v); setVoice(""); setCast({}); }} toModels={toModels} />
+        {many && <Field label="Language"><select className="input narrow-auto" value={language} onChange={(e) => setLanguage(e.target.value)}>
+          <option value="">Read off the text</option>{Object.entries(state.languages).map(([k, v]: any) => <option key={k} value={k}>{v}</option>)}</select></Field>}
+        {speakers.length === 0 ? <Field label="Voice"><VoiceSelect voices={voices} value={voice} onChange={setVoice} auto={`Default (${voices.find((v: any) => v.id === state.default_voice)?.name || voices.find((v: any) => v.ready)?.name || "first voice"})`} /></Field>
           : <div className="stack-s">
             <div className="field-label">Voices of the {speakers.length} speakers</div>
             {speakers.map((s) => (
@@ -185,7 +235,7 @@ function Speak({ state, jobs, toModels }: any) {
             <select className="input narrow" value={format} onChange={(e) => setFormat(e.target.value)}><option value="mp3">MP3</option><option value="wav">WAV</option><option value="m4a">M4A</option></select>
           </Field>
         </div>
-        {state.note && <div className="small muted">{state.note}</div>}
+        {state.note && !many && <div className="small muted">{state.note}</div>}
         <div><Button kind="primary" icon={<AudioLines size={14} />} disabled={!text.trim()} onClick={start}>{speakers.length ? "Record the script" : "Speak"}</Button></div>
       </div>
       <div className="stack-s"><Jobs jobs={jobs} kinds={["speak", "mix"]} render={(r: any) => <AudioClip item={r} />} /></div>
@@ -197,25 +247,28 @@ function Speak({ state, jobs, toModels }: any) {
 function Transcribe({ state, jobs, toModels }: any) {
   const { toast } = useApp();
   const [language, setLanguage] = useState("");
+  const [model, setModel] = useModel("stt", state.models);
   const file = useRef<HTMLInputElement>(null);
   if (!state.can.stt) return <NeedsModel what="transcription" toModels={toModels} />;
   const run = async (up: any) => {
-    try { await api.post("/sound/jobs", { kind: "transcribe", audio: up.path, language: language || undefined }); } catch (e: any) { toast(e.message, "error"); }
+    try { await api.post("/sound/jobs", { kind: "transcribe", audio: up.path, language: language || undefined, model: model || undefined }); } catch (e: any) { toast(e.message, "error"); }
   };
-  const pick = async (f?: File) => { if (f) try { run(await api.upload("/sound/upload", f)); } catch (e: any) { toast(e.message, "error"); } };
+  const pick = async (files: File[]) => { await Promise.all(files.map(async (f) => { try { await run(await api.upload("/sound/upload", f)); } catch (e: any) { toast(e.message, "error"); } })); };
+  const now = state.models.find((m: any) => m.id === (model || state.defaults.stt));
   return (
     <SplitPane id="sound" className="grid-2 image-studio" initial={0.465}>
       <div className="card stack-s">
-        <p>Turn a recording, or the sound of a video, into text with times: a meeting, an interview, a voice note.</p>
+        <p>Turn recordings, or the sound of videos, into text with times: a meeting, an interview, a voice note. Several at once share the loaded model.</p>
+        <ModelSelect state={state} role="stt" value={model} onChange={setModel} toModels={toModels} />
         <div className="row gap-s wrap">
-          <Button icon={<Upload size={14} />} onClick={() => file.current?.click()}>Choose a recording or video…</Button>
+          <Button icon={<Upload size={14} />} onClick={() => file.current?.click()}>Choose recordings or videos…</Button>
           <RecordButton small={false} label="Record now" onFile={run} />
-          <input ref={file} type="file" accept="audio/*,video/*" hidden onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
+          <input ref={file} type="file" multiple accept="audio/*,video/*" hidden onChange={(e) => { pick(Array.from(e.target.files || [])); e.target.value = ""; }} />
         </div>
         <Field label="Language" help="Leave empty to let the model find it. Two letters: en, sw, fr…">
           <input className="input narrow" value={language} maxLength={5} onChange={(e) => setLanguage(e.target.value.trim())} placeholder="auto" />
         </Field>
-        <div className="small muted">With {state.models.find((m: any) => m.id === state.defaults.stt)?.name}. {state.models.find((m: any) => m.id === state.defaults.stt)?.kind === "online" ? "The recording is sent to the provider." : "Nothing leaves this computer."}</div>
+        <div className="small muted">With {now?.name}. {now?.kind === "online" ? "The recording is sent to the provider." : "Nothing leaves this computer."}</div>
       </div>
       <div className="stack-s"><Jobs jobs={jobs} kinds={["transcribe"]} render={(r: any) => (
         <div className="stack-s">
@@ -237,16 +290,19 @@ function MusicTab({ state, jobs, toModels }: any) {
   const [seconds, setSeconds] = useState(30);
   const [instrumental, setInstrumental] = useState(true);
   const [lyrics, setLyrics] = useState("");
+  const [chosen, setChosen] = useModel("music", state.models);
+  const [versions, setVersions] = useState(1);
   if (!state.can.music) return (
     <Empty icon={<Music size={34} />} title="Choose what makes the music first">
       <p>On this computer: install the music engine and download ACE-Step (about 3.3 GB); music is then made without the internet. Or switch on an online music model (Google's Lyria).</p>
       <Button kind="primary" onClick={toModels}>Set up music</Button>
     </Empty>
   );
-  const model = state.models.find((m: any) => m.id === state.defaults.music);
+  const model = state.models.find((m: any) => m.id === (chosen || state.defaults.music));
   return (
     <SplitPane id="sound" className="grid-2 image-studio" initial={0.465}>
       <div className="card stack-s">
+        <ModelSelect state={state} role="music" value={chosen} onChange={setChosen} toModels={toModels} />
         <Field label="Describe the music" help="The style, the instruments, the mood and the tempo.">
           <textarea className="input" rows={4} autoFocus value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="e.g. Warm acoustic guitar and soft percussion, hopeful, 90 beats a minute: a bed for a podcast intro." />
         </Field>
@@ -255,13 +311,14 @@ function MusicTab({ state, jobs, toModels }: any) {
           <Field label="Singing">
             <select className="input narrow-auto" value={instrumental ? "no" : "yes"} onChange={(e) => setInstrumental(e.target.value === "no")}><option value="no">No singing</option><option value="yes">With singing</option></select>
           </Field>
+          {model?.kind !== "online" && <Field label="Versions"><select className="input narrow-auto" title="Several versions of the same piece, planned and rendered together with the model loaded once" value={versions} onChange={(e) => setVersions(Number(e.target.value))}>{[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}</select></Field>}
         </div>
         {!instrumental && <Field label="Words to sing (optional)" help="Mark the parts: [Verse], [Chorus], [Bridge]"><textarea className="input" rows={4} value={lyrics} onChange={(e) => setLyrics(e.target.value)} /></Field>}
         {model?.kind === "online" ? <div className="small muted"><Cloud size={12} /> Online: the description is sent to {model?.name}; about US${model?.settings?.per_item} per piece from this month's online budget (an estimate: check the provider's prices). The provider marks its music with an inaudible watermark.</div>
-          : <div className="small muted"><Cpu size={12} /> On this computer with {model?.name}: nothing leaves it. It plans the piece first and then renders it; on a processor alone expect several minutes for half a minute of music. Between 10 seconds and 10 minutes.</div>}
-        <div><Button kind="primary" icon={<Music size={14} />} disabled={!prompt.trim()} onClick={() => api.post("/sound/jobs", { kind: "music", prompt, seconds, instrumental, lyrics }).catch((e) => toast(e.message, "error"))}>Make the music</Button></div>
+          : <div className="small muted"><Cpu size={12} /> On this computer with {model?.name}: nothing leaves it. It plans the piece first and then renders it; on a processor alone expect several minutes for half a minute of music. Between 10 seconds and 10 minutes. You can start another piece while one is being made: it runs beside it when memory allows, and waits its turn otherwise.</div>}
+        <div><Button kind="primary" icon={<Music size={14} />} disabled={!prompt.trim()} onClick={() => api.post("/sound/jobs", { kind: "music", prompt, seconds, instrumental, lyrics, model: chosen || undefined, versions }).catch((e) => toast(e.message, "error"))}>Make the music</Button></div>
       </div>
-      <div className="stack-s"><Jobs jobs={jobs} kinds={["music"]} render={(r: any) => <><AudioClip item={r} />{r.params?.words && <div className="small muted">{r.params.words}</div>}</>} /></div>
+      <div className="stack-s"><Jobs jobs={jobs} kinds={["music"]} render={(r: any) => <>{(r.versions || [r]).map((v: any) => <React.Fragment key={v.id}><AudioClip item={v} />{v.params?.words && <div className="small muted">{v.params.words}</div>}</React.Fragment>)}</>} /></div>
     </SplitPane>
   );
 }
@@ -486,8 +543,11 @@ function OnlineCard({ provider, reload }: any) {
   );
 }
 
+const inGroup = (c: any, group: string) => !group || c.role === group || (group === "tts" && c.role === "clone") || (group === "talk" && !["tts", "clone", "stt", "music"].includes(c.role));
+
 function ModelsTab({ state, reload }: any) {
   const { toast } = useApp();
+  const [show, setShow] = useState("");
   const [adding, setAdding] = useState(false);
   const [downloads, setDownloads] = useState<any>({});
   useEvent((e) => { if (e.kind === "sound_download") setDownloads((d: any) => ({ ...d, [e.key]: e })); });
@@ -509,7 +569,7 @@ function ModelsTab({ state, reload }: any) {
 
       <div className="card stack-s">
         <div className="row between"><h3><Cpu size={16} /> On this computer</h3><span className="small muted">{state.library ? `speech library ${state.library}` : "the speech library is not installed"}</span></div>
-        <p className="small muted">Speech and transcription run on the processor, in a process of their own that ends when the work is done. No internet is needed once a model is here.</p>
+        <p className="small muted">Speech and transcription run on the processor, in a process of their own that ends shortly after the work is done; jobs that need the same model at the same time share it. No internet is needed once a model is here.</p>
         {!state.library && <div className="note bad">The speech library is missing. In the engine folder run: .venv\Scripts\python.exe -m pip install -r requirements.txt</div>}
         {state.models.filter((m: any) => m.kind === "local").map((m: any) => (
           <div key={m.id} className="list-row" style={{ cursor: "default" }}>
@@ -521,13 +581,23 @@ function ModelsTab({ state, reload }: any) {
             </div>
           </div>
         ))}
-        <div className="field-label" style={{ marginTop: 6 }}>Models to download</div>
-        {state.catalog.filter((c: any) => !c.installed).sort((a: any, b: any) => Number(b.usable) - Number(a.usable)).map((c: any) => {
+        <div className="row gap-m wrap">
+          <Field label="At the same time" help={`How many pieces of audio work may run at once. Each starts only when its memory is free; now ${state.pool.running} running, ${state.pool.waiting} waiting.`}>
+            <select className="input narrow-auto" value={state.pool.chosen} onChange={(e) => api.put("/sound/settings", { parallel: Number(e.target.value) }).then(reload).catch((err) => toast(err.message, "error"))}>
+              <option value={0}>{state.pool.chosen ? "Chosen for you" : `Chosen for you (up to ${state.pool.most})`}</option>{[1, 2, 3, 4, 6, 8].map((n) => <option key={n} value={n}>{n === 1 ? "One at a time" : `Up to ${n}`}</option>)}</select></Field>
+          <Field label="Keep a speech model loaded for" help="After its last job, so that the next one starts at once. Its memory is given back earlier when something else needs it.">
+            <select className="input narrow-auto" value={state.pool.keep_seconds} onChange={(e) => api.put("/sound/settings", { keep_seconds: Number(e.target.value) }).then(reload).catch((err) => toast(err.message, "error"))}>
+              {[...new Set([0, 45, 300, 1800, state.pool.keep_seconds])].sort((a: any, b: any) => a - b).map((n: any) => <option key={n} value={n}>{n === 0 ? "Not at all" : n < 60 ? `${n} seconds` : `${Math.round(n / 60)} minutes`}</option>)}</select></Field>
+        </div>
+        <div className="row between gap-s wrap" style={{ marginTop: 6 }}><div className="field-label">Models to download</div>
+          <div className="row gap-s wrap">{[["", "All"], ["tts", "Speech"], ["stt", "Transcription"], ["music", "Music"], ["talk", "Talking and more"]].map(([k, l]) => (
+            <button key={k} className={`chip${show === k ? " chip-on" : ""}`} onClick={() => setShow(k)}>{l} <span className="chip-n">{state.catalog.filter((c: any) => !c.installed && inGroup(c, k)).length}</span></button>))}</div></div>
+        {state.catalog.filter((c: any) => !c.installed && inGroup(c, show)).sort((a: any, b: any) => Number(b.usable) - Number(a.usable)).map((c: any) => {
           const d = downloads[c.key] || c.download, active = d && ["starting", "downloading", "unpacking"].includes(d.state);
           return (
             <div key={c.key} className="recipe">
               <div className="grow">
-                <div className="row gap-s wrap"><b>{c.name}</b><Badge>{ROLE[c.role]}</Badge><span className="small muted">{c.mb >= 1000 ? `${(c.mb / 1000).toFixed(1)} GB` : `${c.mb} MB`}{c.voices ? ` · ${c.voices} voice${c.voices === 1 ? "" : "s"}` : ""}</span>
+                <div className="row gap-s wrap"><b>{c.name}</b><Badge>{ROLE[c.role]}</Badge><span className="small muted">{c.mb >= 1000 ? `${(c.mb / 1000).toFixed(1)} GB` : `${c.mb} MB`}{c.voices ? ` · ${c.voices} voice${c.voices === 1 ? "" : "s"}` : ""}{c.languages > 1 ? ` · ${c.languages} languages` : ""}{c.ram ? ` · uses ${c.ram >= 1000 ? `${(c.ram / 1000).toFixed(1)} GB` : `${c.ram} MB`} of memory` : ""}</span>
                   {c.recommended && <Badge kind="accent">a good start</Badge>}{!c.usable && <Badge kind="warn" title={state.note}>not with this speech library</Badge>}
                   {c.usable && !c.fits && <Badge kind="warn">may be too big for this computer</Badge>}</div>
                 <div className="small">{c.about}</div>

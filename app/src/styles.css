@@ -445,6 +445,8 @@ input.cast-name { width: 120px; }
 
 /* 2.14.0: what a task is doing (Activity, the task opened, job cards, a chat's tool step) */
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0 14px; }
+.skill-files .chip { max-width: 260px; }
+.skill-code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
 .chip-on { background: var(--coral); border-color: var(--coral); color: white; }
 .chip-n { background: rgba(0, 0, 0, .12); border-radius: 10px; padding: 0 6px; font-size: 11px; }
 .chip-on .chip-n { background: rgba(255, 255, 255, .28); }

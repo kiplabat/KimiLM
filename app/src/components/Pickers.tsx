@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Bot, ChevronDown, Cloud, Cpu, CornerDownRight, Eye, FolderOpen, Gauge, ListPlus, Paperclip, Plug, Plus, Send, Sparkles, Square, Users, X, Lightbulb } from "lucide-react";
+import { AudioLines, Bot, ChevronDown, Cloud, Cpu, CornerDownRight, Eye, FolderOpen, Gauge, ListPlus, Paperclip, Plug, Plus, Send, Sparkles, Square, Users, X, Lightbulb } from "lucide-react";
 import { api, desktop, fmtBytes } from "../api";
-import { useApp, useShown } from "../store";
+import { useApp, useEvent, useShown } from "../store";
 import { Button, Toggle } from "./ui";
 import { DictateButton } from "./Audio";
 
@@ -126,7 +126,7 @@ export function LimitsEditor({ value = {}, onChange, compact, effective }: any) 
 export function LimitsPicker({ value = {}, onChange, effective }: any) {
   const [draft, setDraft] = useState<any>(value || {});
   useEffect(() => setDraft(value || {}), [JSON.stringify(value || {})]);
-  const n = Object.keys(value || {}).filter((k) => k !== "tools").length;
+  const n = Object.keys(value || {}).filter((k) => k !== "tools" && k !== "sound").length;
   const ctx = (value || {}).ctx || effective?.ctx;
   const steps = (value || {}).max_steps || effective?.max_steps;
   const label = [ctx ? `${short(Number(ctx))} context` : "", steps ? `${steps} steps` : ""].filter(Boolean).join(" · ") || "Limits";
@@ -137,7 +137,7 @@ export function LimitsPicker({ value = {}, onChange, effective }: any) {
           <div className="menu-sub">{effective ? <>In use{effective.model_name ? <> for <b>{effective.model_name}</b></> : null}{effective.harness ? <> with the <b>{effective.harness}</b> harness</> : null}. Leave a box empty to keep that value; type one to set it for this chat.{effective.ctx_max ? <> The model can hold up to {Number(effective.ctx_max).toLocaleString()} tokens.</> : null}</> : "Leave empty to use the harness's own settings."}</div>
           <LimitsEditor value={draft} onChange={setDraft} effective={effective} />
           <div className="row gap-s"><Button small kind="primary" onClick={() => { onChange(draft); close(); }}>Save</Button>
-            {n > 0 && <Button small kind="ghost" onClick={() => { onChange({}); close(); }}>Clear</Button>}</div>
+            {n > 0 && <Button small kind="ghost" onClick={() => { onChange(value?.sound ? { sound: value.sound } : {}); close(); }}>Clear</Button>}</div>
         </div>
       )}
     </Popover>
@@ -291,6 +291,29 @@ export function Composer({ onSend, running, onStop, status, placeholder, autoFoc
         </div>
       </div>
     </div>
+  );
+}
+
+// 2.71.0: the audio models of this chat: what "say this", "write this down" and "make a tune" use here and in its agents
+export function AudioPicker({ value = {}, onChange }: any) {
+  const [state, setState] = useState<any>(null);
+  useEffect(() => { api.get("/sound").then(setState).catch(() => {}); }, []);
+  useEvent((e) => { if (e.kind === "sound_changed") api.get("/sound").then(setState).catch(() => {}); });
+  const roles = [["tts", "Speech"], ["stt", "Transcription"], ["music", "Music"]].filter(([r]) => (state?.models || []).some((m: any) => m.role === r && m.ready));
+  if (!roles.length) return null;
+  const picked = value.sound || {}, count = roles.filter(([r]) => picked[r]).length;
+  return (
+    <Popover label={count ? `Audio models · ${count} set` : "Audio models"} icon={<AudioLines size={14} />} title="Which models speak, write down and make music in this chat">
+      <div className="menu pad stack-s">
+        <div className="menu-sub">For what is said, written down and composed in this chat, also by its agents. You can name a model in your message too.</div>
+        {roles.map(([r, label]) => (
+          <label key={r} className="stack-s"><span className="field-label">{label}</span>
+            <select className="input" value={picked[r] || ""} onChange={(e) => onChange({ ...value, sound: { ...picked, [r]: e.target.value } })}>
+              <option value="">Default ({state.models.find((m: any) => m.id === state.defaults[r])?.name})</option>
+              {state.models.filter((m: any) => m.role === r && m.ready).map((m: any) => <option key={m.id} value={m.id}>{m.name}{m.kind === "online" ? " · online" : ""}</option>)}
+            </select></label>))}
+      </div>
+    </Popover>
   );
 }
 

@@ -91,15 +91,21 @@ export function Progress({ value, total }: any) {
   return <div className="progress"><div className="progress-bar" style={{ width: `${pct}%` }} /></div>;
 }
 
-export function Markdown({ children }: { children: string }) {
+// 2.71.0: a link without an address of its own ("references/spaces.md" in a skill) leads to a file, not to a page. Where the
+// caller knows that file it opens it (onFile); elsewhere it is shown as what it is, a name: before, it was joined to the
+// address of this window and opened an empty page.
+export const isPage = (href?: string) => /^(https?:|mailto:|tel:)/i.test(href || "");
+export function Markdown({ children, onFile }: { children: string; onFile?: (path: string) => void }) {
   return (
     <div className="md">
       <ReactMarkdown remarkPlugins={[remarkGfm]}
         components={{
-          a: ({ href, children }: any) => (
+          a: ({ href, children }: any) => isPage(href) ? (
             <a href={href} onClick={(e) => { if (desktop && href?.startsWith("http")) { e.preventDefault(); desktop.openExternal(href); } }}
               target="_blank" rel="noreferrer">{children}</a>
-          ),
+          ) : onFile && href && !href.startsWith("#") ? (
+            <a href="#" role="button" title={href} onClick={(e) => { e.preventDefault(); onFile(decodeURIComponent(href)); }}>{children}</a>
+          ) : <span title={href || undefined}>{children}</span>,
         }}>
         {children || ""}
       </ReactMarkdown>

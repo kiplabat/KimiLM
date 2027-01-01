@@ -1144,6 +1144,11 @@ def create_app(data_dir=None, resources_dir=None, token=None):
             if data["voice"]:
                 a.sound.voice(data["voice"])                 # must be a voice that exists
             a.db.set_setting("sound_voice", data["voice"] or "")
+        if "parallel" in data:                               # 2.71.0: jobs at the same time (0: chosen for you)
+            a.db.set_setting("sound_parallel", max(0, min(12, int(data["parallel"] or 0))))
+            a.sound.pool.changed.set()
+        if "keep_seconds" in data:                           # how long a speech model stays loaded after its last job
+            a.db.set_setting("sound_keep_seconds", max(0, min(3600, float(data["keep_seconds"] or 0))))
         a.bus.publish("sound_changed")
         return await asyncio.to_thread(a.sound.status)
 
@@ -2127,6 +2132,18 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         if not s:
             raise KeyError(skill_id)
         return s
+
+    @api.get("/api/skills/{skill_id:path}/file")
+    async def skill_file(skill_id: str, path: str):
+        """2.71.0: a file a skill's instructions link to (references/…, scripts/…)."""
+        return A().skills.file(skill_id, path)
+
+    @api.put("/api/skills/{skill_id:path}/file")
+    async def skill_file_save(skill_id: str, path: str, request: Request):
+        a = A()
+        out = a.skills.save_file(skill_id, path, (await body(request)).get("text", ""))
+        a.bus.publish("skills_changed")
+        return out
 
     @api.post("/api/skills")
     async def skill_create(request: Request):

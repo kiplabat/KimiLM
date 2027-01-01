@@ -8,22 +8,53 @@ name ("says-good-morning-1a2b3c.webm" is heard as "good morning": the last part 
 import json
 import os
 import sys
+import threading
 import wave
 from pathlib import Path
 
 import numpy as np
 
 
+HERE, OUT = threading.local(), threading.Lock()
+
+
 def say(**data):
-    sys.stdout.write(json.dumps(data) + "\n")
-    sys.stdout.flush()
+    if getattr(HERE, "id", None):
+        data["id"] = HERE.id
+    with OUT:
+        sys.stdout.write(json.dumps(data) + "\n")
+        sys.stdout.flush()
 
 
-def main(argv):
-    job = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
+def serve():
+    """The process that stays (2.71.0): requests as lines, each in a thread. A text with "take your time" is slow until it is
+    stopped or two seconds are over; "pull the plug" ends the whole process, as a crash would."""
+    def work(rid, job, stop):
+        HERE.id = rid
+        texts = " ".join(s["text"] for s in job.get("segments") or [])
+        if "pull the plug" in texts:
+            os._exit(3)
+        if "take your time" in texts and stop.wait(2):
+            return say(error="Stopped", stopped=True)
+        main([], job)
+    stops = {}
+    for line in sys.stdin:
+        told = json.loads(line)
+        if told.get("stop") in stops:
+            stops[told["stop"]].set()
+        elif told.get("job"):
+            stops[told["id"]] = stop = threading.Event()
+            threading.Thread(target=work, args=(told["id"], told["job"], stop), daemon=True).start()
+    return 0
+
+
+def main(argv, job=None):
+    if argv[:1] == ["--serve"]:
+        return serve()
+    job = job or json.loads(Path(argv[0]).read_text(encoding="utf-8"))
     if os.environ.get("KIMILM_SOUND_LOG"):
         with open(os.environ["KIMILM_SOUND_LOG"], "a", encoding="utf-8") as f:
-            f.write(json.dumps(job) + "\n")
+            f.write(json.dumps({**job, "pid": os.getpid()}) + "\n")
     if job["kind"] == "speak":
         rate, pieces, marks, at = 24000, [], [], 0.0
         for i, seg in enumerate(job["segments"]):

@@ -16,6 +16,10 @@ Music here         ACE-Step 1.5 through acestep.cpp (2.13.0): two programs, `ace
 Online             OpenAI (speech, transcription) and Google (speech with one or two speakers, transcription,
                    music with Lyria), with the keys saved for those providers, counted against the monthly budget
                    with estimated prices. Anthropic's Claude neither speaks nor listens through its interface.
+At once            Several jobs run at the same time when memory allows, and those that need the same speech or
+                   transcription model share the one that is loaded (2.71.0, sound_pool.py).
+Which model        Every job can name its model (the window's lists, a chat's "Audio models", a tool's `model`); without
+                   one, the default of that role is used.
 Voices             A voice is a speaker of an installed model, a provider's voice, or a voice made from a
                    recording. A recording of your own voice needs your confirmation; someone else's voice needs a
                    recording of that person agreeing. Agents can use voices; only the user makes them.
@@ -41,8 +45,8 @@ import httpx
 from .db import new_id, now
 from .download import download, fetch_json
 from .images import HF, fetch, pick_file
-from .jobs import turn
 from .providers import cloud_id, month_key
+from .sound_pool import Pool, folder_bytes
 
 RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 AUDIO_EXT = (".wav", ".mp3", ".m4a", ".ogg", ".flac", ".opus", ".webm", ".aac")
@@ -90,9 +94,60 @@ CATALOG = [
        "recommended": size == "base", "url": f"{RELEASES}/asr-models/sherpa-onnx-whisper-{size}.tar.bz2",
        "licence": "MIT", "page": "https://github.com/openai/whisper", "about": about, "voices": []}
       for size, mb, about in (("tiny", 111, "Fastest; fine for clear speech and dictation."),
-                              ("base", 198, "A good start: quick on a laptop, 99 languages."),
+                              ("base", 198, "Small and quick on a laptop, 99 languages."),
                               ("small", 610, "More accurate, slower."),
-                              ("turbo", 538, "The most accurate here; needs patience without a graphics card."))],
+                              ("turbo", 538, "Close to the largest Whisper in accuracy, and faster; still needs patience on a processor."))],
+]
+# 2.71.0: a wider choice. Every file was looked up in the library's releases; those marked (tried) were run here on real speech.
+# `ram` is the memory in use while it works, in MB. `languages`: what a voice or a recogniser knows.
+LANGUAGES = {"en": "English", "ko": "Korean", "ja": "Japanese", "ar": "Arabic", "bg": "Bulgarian", "cs": "Czech", "da": "Danish", "de": "German",
+             "el": "Greek", "es": "Spanish", "et": "Estonian", "fi": "Finnish", "fr": "French", "hi": "Hindi", "hr": "Croatian", "hu": "Hungarian",
+             "id": "Indonesian", "it": "Italian", "lt": "Lithuanian", "lv": "Latvian", "nl": "Dutch", "pl": "Polish", "pt": "Portuguese",
+             "ro": "Romanian", "ru": "Russian", "sk": "Slovak", "sl": "Slovenian", "sv": "Swedish", "tr": "Turkish", "uk": "Ukrainian", "vi": "Vietnamese"}
+
+
+def supertonic(key, name, file, mb, langs, about):
+    """Ten voices (five women, five men by their pitch), each of which speaks every language of the model (tried)."""
+    many = f"{len(langs)} languages"
+    return {"key": key, "role": "tts", "family": "supertonic", "name": name, "mb": mb, "ram": 250, "languages": langs,
+            "url": f"{RELEASES}/tts-models/{file}.tar.bz2", "licence": "OpenRAIL-M (rules on use apply)", "page": "https://github.com/supertone-inc/supertonic",
+            "about": about, "voices": [{"speaker": f"{'F' if i < 5 else 'M'}{i % 5 + 1}", "sid": i, "name": f"{name.split(' (')[0]} {'F' if i < 5 else 'M'}{i % 5 + 1}",
+                                        "language": many, "gender": "woman" if i < 5 else "man"} for i in range(10)]}
+
+
+def hears(key, family, name, file, mb, ram, licence, page, about, **more):
+    return {"key": key, "role": "stt", "family": family, "name": name, "mb": mb, "ram": ram, "licence": licence, "page": page, "about": about, "voices": [],
+            "url": f"{RELEASES}/asr-models/sherpa-onnx-{file}.tar.bz2", **more}
+
+
+CATALOG += [
+    supertonic("supertonic-3", "Supertonic 3 (31 languages)", "sherpa-onnx-supertonic-3-tts-int8-2026-05-11", 123, list(LANGUAGES),
+               "Fast: at least three times faster than it speaks on two processor cores. Reads 31 languages, among them Spanish, French, "
+               "Portuguese, Arabic, Hindi, German, Japanese and Russian."),
+    supertonic("supertonic-2", "Supertonic 2 (fastest)", "sherpa-onnx-supertonic-tts-int8-2026-03-06", 81, ["en", "ko", "es", "pt", "fr"],
+               "The fastest voice here: about ten times faster than it speaks on two processor cores. English, Korean, Spanish, Portuguese and French."),
+    hears("parakeet-v3", "parakeet", "Parakeet v3 (25 European languages)", "nemo-parakeet-tdt-0.6b-v3-int8", 466, 1200, "CC-BY-4.0",
+          "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3", "The best balance here: accurate, with punctuation, and an hour of speech in a few "
+          "minutes on two processor cores. It finds the language itself (European languages only).", recommended=True),
+    hears("parakeet-v2", "parakeet", "Parakeet v2 (English)", "nemo-parakeet-tdt-0.6b-v2-int8", 460, 1200, "CC-BY-4.0",
+          "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2", "English only, with punctuation. As fast as v3."),
+    hears("whisper-distil-large-v3.5", "whisper", "Whisper distil-large v3.5 (English)", "whisper-distil-large-v3.5", 505, 1700, "MIT",
+          "https://huggingface.co/distil-whisper/distil-large-v3.5", "The large Whisper made smaller for English: accurate with accents and noise."),
+    hears("whisper-medium", "whisper", "Whisper medium", "whisper-medium", 1842, 2600, "MIT", "https://github.com/openai/whisper",
+          "99 languages, clearly more accurate than small on the rarer ones. Slow without patience.", min_ram_gb=8),
+    hears("whisper-large-v3", "whisper", "Whisper large v3", "whisper-large-v3", 1019, 3200, "MIT", "https://github.com/openai/whisper",
+          "The most accurate Whisper for the widest range of languages, and the slowest.", min_ram_gb=12),
+    hears("qwen3-asr", "qwen-asr", "Qwen3-ASR 0.6B", "qwen3-asr-0.6B-int8-2026-03-25", 838, 2300, "Apache-2.0", "https://github.com/QwenLM/Qwen3-ASR",
+          "A language model that listens: good with mixed languages, songs and background noise; 30 languages, among them Arabic, Chinese, Hindi and Japanese.", min_ram_gb=8),
+    hears("canary-180m", "canary", "Canary 180M flash (small)", "nemo-canary-180m-flash-en-es-de-fr-int8", 147, 400, "CC-BY-4.0",
+          "https://huggingface.co/nvidia/canary-180m-flash", "Small, with punctuation: English, Spanish, German and French. Say which language it is: it does not find it."),
+    hears("sense-voice", "sense", "SenseVoice small", "sense-voice-zh-en-ja-ko-yue-int8-2024-07-17", 155, 400, "FunASR Model License (attribution)",
+          "https://github.com/FunAudioLLM/SenseVoice", "Very fast for Chinese, Cantonese, Japanese, Korean and English."),
+    hears("omnilingual-300m", "omnilingual", "Omnilingual 300M (1,600 languages)", "omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12", 279, 600, "Apache-2.0",
+          "https://github.com/facebookresearch/omnilingual-asr", "For languages the others do not know: over 1,600, among them Swahili, Yoruba, Hausa and "
+          "Quechua. Writes small letters without punctuation."),
+    hears("omnilingual-1b", "omnilingual", "Omnilingual 1B (1,600 languages)", "omnilingual-asr-1600-languages-1B-ctc-int8-2025-11-12", 750, 1600, "Apache-2.0",
+          "https://github.com/facebookresearch/omnilingual-asr", "The larger one of the two: more accurate, slower.", min_ram_gb=8),
 ]
 # 2.61.0: talking with Kimi (live.py): a recogniser fast enough to follow a person, and the ear for "Hey Kimi"
 CATALOG += [
@@ -121,12 +176,12 @@ CATALOG += [
 ACE_REPO = "Serveurperso/ACE-Step-1.5-GGUF"
 
 
-def ace(key, name, mb, ram, about, lm, dit, recommended=False):
+def ace(key, name, mb, ram, about, lm, dit, recommended=False, lm_files=("Q8_0", "Q6_K", "Q5_K_M"), renderer="turbo"):
     part = lambda slot, match, prefer: {"slot": slot, "sources": [{"repo": ACE_REPO, "match": match}], "prefer": prefer}  # noqa: E731
     return {"key": key, "role": "music", "family": "ace", "name": name, "mb": mb, "min_ram_gb": ram, "about": about,
             "recommended": recommended, "licence": "MIT", "page": f"https://huggingface.co/{ACE_REPO}", "voices": [],
-            "hf": [part("lm", rf"^acestep-5Hz-lm-{lm}-.*\.gguf$", ["Q8_0", "Q6_K", "Q5_K_M"]),
-                   part("dit", r"^acestep-v15-turbo-(Q|BF)[^-]*\.gguf$", dit),
+            "hf": [part("lm", rf"^acestep-5Hz-lm-{lm}-.*\.gguf$", list(lm_files)),
+                   part("dit", rf"^acestep-v15-{renderer}-(Q|BF)[^-]*\.gguf$", dit),
                    part("encoder", r"^Qwen3-Embedding-0\.6B-.*\.gguf$", ["Q8_0"]),
                    part("vae", r"^vae-.*\.gguf$", ["BF16"])]}
 
@@ -138,6 +193,15 @@ CATALOG += [
     ace("ace-step", "ACE-Step 1.5 (better)", 5700, 16, "The same model with a larger planner and finer weights: "
         "better structure and words, slower, and it wants 16 GB of memory or a graphics card.",
         "1\\.7B", ["Q8_0", "Q6_K"]),
+    # 2.71.0: larger planners and renderers, for computers that have the memory. The parts they share are not downloaded twice.
+    ace("ace-step-writer", "ACE-Step 1.5 (large planner)", 7000, 16, "The largest planner (4B) with the fast renderer: the best "
+        "song structure and words of the fast sets.", "4B", ["Q8_0", "Q6_K"], lm_files=("Q5_K_M", "Q6_K")),
+    ace("ace-step-fine", "ACE-Step 1.5 (fine render, 50 steps)", 5700, 16, "The renderer that takes its time: 50 steps instead of 8, "
+        "so about six times longer, for a cleaner sound. For finished pieces.", "1\\.7B", ["Q8_0", "Q6_K"], renderer="sft"),
+    ace("ace-step-xl", "ACE-Step 1.5 XL (fast)", 6200, 16, "The renderer of twice the size, still in 8 steps: fuller sound. A graphics "
+        "card helps a lot.", "1\\.7B", ["Q4_K_M", "Q5_K_M"], renderer="xl-turbo"),
+    ace("ace-step-xl-fine", "ACE-Step 1.5 XL (fine render, 50 steps)", 7900, 24, "The large planner and the large renderer in 50 steps: the "
+        "best this family can do. Wants a graphics card, or a night.", "4B", ["Q5_K_M", "Q4_K_M"], lm_files=("Q5_K_M", "Q6_K"), renderer="xl-sft"),
 ]
 ACE_LM, ACE_SYNTH = ("ace-lm.exe", "ace-synth.exe") if os.name == "nt" else ("ace-lm", "ace-synth")
 ACE_ASSET = {"nt": "acestep-windows-x64.zip"}.get(os.name, "acestep-linux-x64.tar.gz")   # no ARM64 build is published yet
@@ -212,6 +276,33 @@ def spell_english(text):
     text = re.sub(r"(?<![\d.,])(1[1-9]\d\d|20\d\d)(?!\d|,\d|\.\d)", year, text)
     text = re.sub(r"(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?", number, text)
     return re.sub(r"\s{2,}", " ", text)
+
+
+# the most common small words of the languages a voice may know: enough to tell which one a text is in
+COMMON = {"en": "the and of to is in that it was for", "es": "el los las que y en una por con del", "fr": "le les des et est une dans pour que qui", "de": "der die und das ist nicht ein eine mit den",
+          "pt": "os as que não uma para com em do da", "it": "il gli che di una per con sono del della", "nl": "de het een en van is niet dat op met", "pl": "i w nie na że się jest do z to",
+          "ro": "și de la în nu este un cu pe care", "sv": "och att det som en är inte på av för", "da": "og at det er en ikke på af til der", "fi": "ja on ei se että oli hän mutta kun niin",
+          "cs": "a je se že na v to není s jako", "sk": "a je sa že na v to nie s ako", "hu": "a az és hogy nem is egy van ez meg", "tr": "ve bir bu da için ile çok ne olarak daha", "id": "yang dan di ini itu dengan untuk tidak dari ke",
+          "vi": "và là của không có một cho được những trong", "hr": "i je u se da na nije su za što", "sl": "in je da na se ni so za pa ki", "et": "ja on ei see et oli ta kui aga ning", "lt": "ir yra kad į su tai ne iš kaip bet", "lv": "un ir ka uz ar tas nav no kā bet"}
+SCRIPTS = (("ko", "\uac00-\ud7af"), ("ja", "\u3040-\u30ff"), ("ar", "\u0600-\u06ff"), ("el", "\u0370-\u03ff"), ("hi", "\u0900-\u097f"))
+
+
+def language_of(text, known, wanted=""):
+    """The language of a text among those a voice knows (two letters). `wanted` wins when the voice knows it."""
+    wanted = str(wanted or "").lower()[:2]
+    if wanted in known:
+        return wanted
+    text = str(text or "").lower()
+    for code, letters in SCRIPTS:
+        if code in known and len(re.findall(f"[{letters}]", text)) >= 2:
+            return code
+    if re.search(r"[\u0400-\u04ff]{2}", text):
+        code = "uk" if re.search("[іїєґ]", text) else "bg" if "ъ" in text and not re.search("[ыэё]", text) else "ru"
+        return code if code in known else "ru" if "ru" in known else "en"
+    words = re.findall(r"[^\W\d_]+", text)
+    score = {code: sum(w in common for w in words) for code, common in ((c, set(v.split())) for c, v in COMMON.items()) if code in known}
+    best = max(score, key=score.get, default="en")
+    return best if score.get(best, 0) > score.get("en", 0) else "en"
 
 
 def read_pcm(path, rate=44100, channels=2):
@@ -293,7 +384,7 @@ def srt(segments):
 class Sound:
     def __init__(self, app):
         self.app, self.db = app, app.db
-        self.lock = asyncio.Lock()            # one local job at a time
+        self.pool = Pool(app)                 # several local jobs at a time, as many as memory allows
         self.downloads, self.jobs, self.tasks = {}, {}, {}
 
     # ------------------------------------------------------------------ what this computer can do
@@ -314,7 +405,7 @@ class Sound:
         """Sound tools that have no model to work with right now (they are not offered to an agent)."""
         from .tools.sound import NEEDS
         can = self.can()
-        return {name for name, role in NEEDS.items() if not can[role]}
+        return {name for name, role in NEEDS.items() if not (any(can[r] for r in ("tts", "stt", "music")) if role == "any" else can[role])}
 
     def folder(self):
         return self.app.paths.models_dir({"models_dir": self.db.setting("models_dir")}) / "sound"
@@ -404,7 +495,9 @@ class Sound:
         if not lm or not dit or not any(n.startswith("vae") for n in names) or not any("Embedding" in n for n in names):
             raise ValueError("A music model needs four files: the planner (…-lm-…), the renderer (acestep-v15-…), "
                              "the text encoder (Qwen3-Embedding-…) and the VAE (vae-…)")
-        return {"lm": lm, "dit": dit, "steps": 8, "shift": 3.0}
+        # the turbo renderers are made for 8 steps; the others (sft, base) need 50
+        fast = "turbo" in dit
+        return {"lm": lm, "dit": dit, "steps": 8 if fast else 50, "shift": 3.0 if fast else 1.0}
 
     def update(self, model_id, data):
         row = self.db.get("sound_models", model_id)
@@ -433,7 +526,7 @@ class Sound:
             ram_gb = psutil.virtual_memory().total / 2**30
         except Exception:
             ram_gb = 0
-        return [{k: c[k] for k in ("key", "role", "name", "mb", "licence", "page", "about")}
+        return [{k: c[k] for k in ("key", "role", "name", "mb", "licence", "page", "about")} | {"ram": c.get("ram"), "languages": len(c.get("languages") or [])}
                 | {"installed": c["key"] in have, "usable": self.usable(c), "recommended": bool(c.get("recommended")),
                    "fits": not c.get("min_ram_gb") or not ram_gb or ram_gb >= c["min_ram_gb"] * 0.93,
                    "voices": len(c["voices"]), "download": self.downloads.get(c["key"])} for c in CATALOG]
@@ -518,6 +611,13 @@ class Sound:
             def progress(done, total, rate, before=before):
                 state.update(state="downloading", done=before + done)
                 publish()
+            twin = next((p for p in self.folder().glob(f"*/{dest.name}") if p != dest and f["size"] and p.stat().st_size == f["size"]), None)
+            if twin and not dest.exists():         # 2.71.0: another set has this very file: one copy on the disk, two names
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.link(twin, dest)
+                except OSError:
+                    await asyncio.to_thread(shutil.copyfile, twin, dest)
             if not (dest.exists() and f["size"] and dest.stat().st_size == f["size"]):
                 await fetch(f"{HF}/{repo}/resolve/main/{quote(f['path'])}?download=true", dest, state=state, headers=headers,
                             expected_size=f["size"] or None, progress=progress)
@@ -589,9 +689,26 @@ class Sound:
             v["default"] = v["id"] == default
         return out
 
-    def voice(self, wanted=None):
-        """A voice by id or by name (as an agent would say it); without one, the default voice."""
-        voices = [v for v in self.voices() if v["ready"]]
+    def named(self, wanted, role):
+        """2.71.0: a model by its id or its name, as a person or an agent says it ("parakeet", "Whisper large"). None when
+        nothing was asked for; a SoundError with the choices when there is no such model."""
+        want = " ".join(str(wanted or "").lower().split())
+        if not want or want in ("default", "auto"):
+            return None
+        rows = [m for m in self.models() if m["role"] == role]
+        plain = lambda t: re.sub(r"[^a-z0-9.]+", " ", str(t).lower()).strip()          # noqa: E731
+        hit = next((m for m in rows if want in (m["id"].lower(), m["name"].lower())), None) or \
+            next((m for m in rows if m["ready"] and set(plain(want).split()) <= set(plain(m["name"] + " " + m["id"]).split())), None)
+        if hit and hit["ready"]:
+            return hit
+        ready = ", ".join(m["name"] for m in rows if m["ready"]) or "none yet"
+        raise SoundError((f"{hit['name']} is not ready: {hit['why']}." if hit else f"There is no {ROLES.get(role, role)} model called {wanted!r} here.")
+                         + f" Ready for {ROLES.get(role, role)}: {ready}. More can be downloaded in Audio → Voices & models.")
+
+    def voice(self, wanted=None, model=None):
+        """A voice by id or by name (as an agent would say it); without one, the default voice. `model`: only voices of
+        this speech model (the default voice when it is one of them, else the model's first)."""
+        voices = [v for v in self.voices() if v["ready"] and (not model or v["model"] == model)]
         if not voices:
             raise SoundError("No voice is set up yet. Open Audio → Models and download Kokoro for this computer, or "
                              "switch on an online voice (OpenAI or Google).")
@@ -657,6 +774,23 @@ class Sound:
 
     # ------------------------------------------------------------------ the worker process
     async def _worker(self, job, status, track=None):
+        """Run one job and return its last message: on the shared, loaded model when it is speech or transcription
+        (2.71.0, sound_pool.py), else, or when that process died, in a process of its own."""
+        if job.get("kind") in ("speak", "transcribe"):
+            last = await self.pool.ask(job, status, track)
+            if last is not None:
+                if last.get("error"):
+                    self.app.log(f"sound worker: {last['error']} | " + " | ".join(last.get("errors") or []))
+                    raise SoundError(self._explain(last["error"], last.get("errors") or [], 1))
+                return last
+            if track:
+                track.note("The shared sound process ended before this was done. Doing it again in a process of its own.")
+            from .sound_pool import need_of
+            async with self.pool.room(need_of(job), status, what=job["kind"]):
+                return await self._worker_once(job, status, track)
+        return await self._worker_once(job, status, track)
+
+    async def _worker_once(self, job, status, track=None):
         """Run one job in its own process and return its last message."""
         folder = self.app.paths.data / "tmp"
         folder.mkdir(exist_ok=True)
@@ -812,9 +946,12 @@ class Sound:
         return lines
 
     async def speak(self, lines, *, out_dir, voice=None, voices=None, speed=1.0, fmt="mp3", name=None, chat_id=None,
-                    job_id=None, on_status=None):
+                    job_id=None, on_status=None, model=None, language=""):
         """Say `lines` ([{"text", "speaker", "voice", "style"}] or one text) and save one recording.
-        `voices` maps speaker names to voices; a line's own "voice" wins; `voice` is used for the rest."""
+        `voices` maps speaker names to voices; a line's own "voice" wins; `voice` is used for the rest. `model`: the
+        speech model whose voices are used where no voice is named. `language`: for a voice that knows several; without
+        it, it is read off the text."""
+        chosen_model = (self.named(model, "tts") or {}).get("id") if model else None
         status, track = self.app.jobs.reporter(on_status, job_id)
         if isinstance(lines, str):
             lines = self.parse_script(lines)
@@ -831,7 +968,7 @@ class Sound:
             elif who in chosen:
                 v = chosen[who]
             else:                       # a speaker without a voice: the default first, then one not used yet
-                first = self.voice(voice)
+                first = self.voice(voice) if voice else self.voice(model=chosen_model)
                 heard = {c["gender"] for c in chosen.values()}       # the next speaker should sound different
                 others = [x for x in ready if x["model"] == first["model"] and x["id"] != first["id"]
                           and x["language"] == first["language"]]
@@ -872,7 +1009,10 @@ class Sound:
                         v = ln["_voice"]
                         m = models[v["model"]]
                         job["models"][m["id"]] = {"family": m["family"], "dir": m["path"]}
-                        seg = {"model": m["id"], "text": spell_english(ln["text"]) if v["language"].startswith("English") else ln["text"],
+                        entry = next((c for c in CATALOG if c["key"] == m["id"]), {})
+                        lang = (language_of(ln["text"], entry["languages"], ln.get("language") or language) if entry.get("languages")
+                                else "en" if v["language"].startswith("English") else "")
+                        seg = {"model": m["id"], "text": spell_english(ln["text"]) if lang == "en" else ln["text"], "lang": lang, "english": lang == "en",
                                "speaker": ln.get("speaker") or "", "speed": float(ln.get("speed") or speed or 1.0)}
                         if ln.get("pause") is not None:        # the silence after this line (a script's own rhythm)
                             seg["pause"] = float(ln["pause"])
@@ -880,11 +1020,9 @@ class Sound:
                             row = self.db.get("voices", v["id"].removeprefix("voice:"))
                             seg.update(ref_audio=row["ref_audio"], ref_text=row.get("ref_text") or "")
                         else:
-                            entry = next(c for c in CATALOG if c["key"] == m["id"])
                             seg["sid"] = next(x["sid"] for x in entry["voices"] if x["speaker"] == v["id"].split(":", 1)[1])
                         job["segments"].append(seg)
-                    async with turn(self.lock, status, "Waiting for another sound job on this computer to finish…"):
-                        done = await self._worker(job, status, track)
+                    done = await self._worker(job, status, track)
                     marks.append(done.get("segments") or [])
                 else:
                     m = run["model"]
@@ -935,7 +1073,7 @@ class Sound:
         audio = Path(audio)
         if not audio.is_file():
             raise SoundError(f"There is no file at {audio}")
-        row = self.get(model) if model else self.default("stt")
+        row = (self.named(model, "stt") if model else None) or self.default("stt")
         if not row or row["role"] != "stt" or not row["ready"]:
             raise SoundError("No transcription model is set up. Open Audio → Models and download Whisper for this "
                              "computer, or switch on an online one.")
@@ -951,8 +1089,7 @@ class Sound:
             job = {"kind": "transcribe", "audio": str(audio), "vad": str(vad),
                    "model": {"family": row["family"], "dir": row["path"], "language": language or ""}}
             track.at("Write down what is said")
-            async with turn(self.lock, status, "Waiting for another sound job on this computer to finish…"):
-                done = await self._worker(job, status, track)
+            done = await self._worker(job, status, track)
             result = {"text": done["text"], "segments": done["segments"], "seconds": done["seconds"]}
         else:
             conf = self._online_ok(row)
@@ -1112,7 +1249,7 @@ class Sound:
     # 2.65.2: what the graphics chip's driver says when it was reset in the middle of the work, or never could do it
     GPU_GAVE_UP = re.compile(r"device ?lost|vk::|vulkan|ggml_vk|cuda error|out of device memory|outofdevicememory|pipeline creation", re.I)
 
-    async def _program(self, cmd, cwd, status, label, minutes, track=None):
+    async def _program(self, cmd, cwd, status, label, minutes, track=None, entry=None):
         """Run one of the music programs. 2.65.2: when the graphics chip gives up (a laptop's own chip is reset by its
         driver when one piece of work takes it too long: "ErrorDeviceLost"), the same step is done again on the
         processor: slower, and it gets there. After that this step goes to the processor straight away, until another
@@ -1120,8 +1257,8 @@ class Sound:
         phase, chosen = Path(cmd[0]).stem, self.db.setting("music_device", "auto")
         lost = self.db.setting("music_gpu_lost", {}) or {}
         if chosen == "cpu" or (chosen == "auto" and lost.get(phase)):
-            return await self._program_once(cmd, cwd, status, f"{label} on the processor", minutes, track, cpu=True)
-        code, tail = await self._program_once(cmd, cwd, status, label, minutes, track)
+            return await self._program_once(cmd, cwd, status, f"{label} on the processor", minutes, track, cpu=True, entry=entry)
+        code, tail = await self._program_once(cmd, cwd, status, label, minutes, track, entry=entry)
         if code == 0 or chosen == "gpu" or not self.GPU_GAVE_UP.search(" ".join(tail[-25:])):
             return code, tail
         self.app.log(f"music engine: {phase} lost the graphics chip (exit {code}): " + " | ".join(tail[-4:]))
@@ -1129,9 +1266,9 @@ class Sound:
         if track:
             track.note("The graphics chip gave up (its driver reset it). Doing this step again on the processor, which takes longer. "
                        "From now on it starts there; you can change that in Audio → Voices & models.")
-        return await self._program_once(cmd, cwd, status, f"{label} on the processor", minutes, track, cpu=True)
+        return await self._program_once(cmd, cwd, status, f"{label} on the processor", minutes, track, cpu=True, entry=entry)
 
-    async def _program_once(self, cmd, cwd, status, label, minutes, track=None, cpu=False):
+    async def _program_once(self, cmd, cwd, status, label, minutes, track=None, cpu=False, entry=None):
         """One run of a program to its end; returns its last lines. Stops it when the job is stopped."""
         env = {**os.environ}
         if cpu:
@@ -1146,6 +1283,8 @@ class Sound:
                                                     stderr=asyncio.subprocess.STDOUT,
                                                     creationflags=0x08000000 if os.name == "nt" else 0)
         tail, began = [], time.monotonic()
+        if entry is not None:
+            entry["pids"] = [proc.pid]            # what it already uses is not counted twice (sound_pool.py)
 
         async def pump():
             buffer = b""
@@ -1178,7 +1317,23 @@ class Sound:
             raise
         return code, tail
 
-    async def _music_local(self, row, prompt, seconds, instrumental, lyrics, language, seed, status, track=None):
+    def music_need(self, row, versions=1):
+        """(the memory the larger of the two programs takes, whether it runs on the graphics chip). They run one after
+        the other: the planner, then the renderer with its text encoder and decoder."""
+        files = {p.name: p.stat().st_size for p in Path(row["path"]).glob("*.gguf")}
+        s = row.get("settings") or {}
+        planner = files.get(s.get("lm") or "", 0)
+        rest = sum(v for k, v in files.items() if "-lm-" not in k)
+        chosen, lost = self.db.setting("music_device", "auto"), self.db.setting("music_gpu_lost", {}) or {}
+        try:
+            from .hardware import gpus
+            card = bool(gpus())
+        except Exception:
+            card = False
+        chip = chosen == "gpu" or (chosen == "auto" and card and not (lost.get(Path(ACE_LM).stem) and lost.get(Path(ACE_SYNTH).stem)))
+        return int(max(planner, rest) * 1.15) + 2**30 + (max(1, versions) - 1) * 400 * 2**20, chip
+
+    async def _music_local(self, row, prompt, seconds, instrumental, lyrics, language, seed, status, track=None, versions=1, entry=None):
         engine = self.music_engine()
         if not engine:
             raise SoundError("The music engine is not installed (Audio → Voices & models → Music on this computer).")
@@ -1191,6 +1346,8 @@ class Sound:
                    "lm_model": s.get("lm") or "", "synth_model": s.get("dit") or "", "output_format": "mp3"}
         if language:
             request["vocal_language"] = language
+        if versions > 1:                      # the planner writes them in one pass, the renderer renders them in one
+            request["lm_batch_size"] = versions
         (work / "request.json").write_text(json.dumps(request), encoding="utf-8")
         track = track or self.app.jobs.track(None)
         track.stages(["Plan the piece", "Render the sound", "Save"])
@@ -1198,7 +1355,7 @@ class Sound:
                           "programs": ["ace-lm plans the piece (structure, words, audio codes)", "ace-synth renders the sound"],
                           "request": request})
         folder = Path(row["path"])
-        need = int(sum(p.stat().st_size for p in folder.glob("*.gguf")) * 1.1) + 2**30
+        need = self.music_need(row, versions)[0]
         minutes = float(self.db.setting("music_timeout_minutes", 90))
         try:
             status("Making room in memory for the music model…")
@@ -1209,27 +1366,33 @@ class Sound:
             exe = Path(engine["dir"])
             track.at("Plan the piece")
             code, tail = await self._program([str(exe / ACE_LM), "--models", str(folder), "--request", str(work / "request.json")],
-                                             exe, status, "Planning the piece", minutes, track)
-            planned = work / "request0.json"
-            if code != 0 or not planned.exists():
+                                             exe, status, "Planning the piece" if versions == 1 else f"Planning {versions} versions", minutes, track, entry)
+            planned = [p for p in (work / f"request{i}.json" for i in range(versions)) if p.exists()]
+            if code != 0 or not planned:
                 raise SoundError(self._music_error(tail, code, "planning"))
             track.at("Render the sound")
-            code, tail = await self._program([str(exe / ACE_SYNTH), "--models", str(folder), "--request", str(planned)],
-                                             exe, status, "Rendering the sound", minutes, track)
-            made = next(iter(sorted(work.glob("request0*.mp3")) + sorted(work.glob("request0*.wav"))), None)
-            if code != 0 or not made:
+            code, tail = await self._program([str(exe / ACE_SYNTH), "--models", str(folder), "--request", *map(str, planned)],
+                                             exe, status, "Rendering the sound" if versions == 1 else f"Rendering {len(planned)} versions together", minutes, track, entry)
+            out = []
+            for i, plan_file in enumerate(planned):
+                made = next(iter(sorted(work.glob(f"{plan_file.stem}0.mp3")) + sorted(work.glob(f"{plan_file.stem}0*.wav"))), None)
+                if not made:
+                    continue
+                try:
+                    plan = json.loads(plan_file.read_text(encoding="utf-8"))
+                except ValueError:
+                    plan = {}
+                if not out:
+                    track.plan(music_plan={k: plan[k] for k in ("bpm", "keyscale", "timesignature", "vocal_language", "lyrics") if plan.get(k)})
+                keep = work.with_name(f"{work.name}-{i}{made.suffix}")
+                shutil.move(str(made), str(keep))
+                words = plan.get("lyrics") or ""
+                facts = {k: plan[k] for k in ("bpm", "keyscale", "timesignature", "vocal_language") if plan.get(k)}
+                out.append((keep, "" if words.strip() == "[Instrumental]" else words, facts))
+            if code != 0 or not out:
                 raise SoundError(self._music_error(tail, code, "rendering"))
-            try:
-                plan = json.loads(planned.read_text(encoding="utf-8"))
-            except ValueError:
-                plan = {}
-            track.plan(music_plan={k: plan[k] for k in ("bpm", "keyscale", "timesignature", "vocal_language", "lyrics") if plan.get(k)})
-            keep = work.with_suffix(made.suffix)
-            shutil.move(str(made), str(keep))
             track.at("Save")
-            words = plan.get("lyrics") or ""
-            facts = {k: plan[k] for k in ("bpm", "keyscale", "timesignature", "vocal_language") if plan.get(k)}
-            return keep, ("" if words.strip() == "[Instrumental]" else words), facts
+            return out
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -1244,26 +1407,41 @@ class Sound:
 
     # ------------------------------------------------------------------ music
     async def music(self, prompt, *, out_dir, model=None, seconds=None, instrumental=False, lyrics="", chat_id=None,
-                    job_id=None, on_status=None, language="", seed=None):
+                    job_id=None, on_status=None, language="", seed=None, versions=1):
+        """One piece of music, or several versions of it (`versions`, up to 4, on this computer: planned and rendered
+        together with the model loaded once). The answer is the first one; the others are in its "versions"."""
         status, track = self.app.jobs.reporter(on_status, job_id)
         prompt = (prompt or "").strip()
         if not prompt:
             raise SoundError("Describe the music: the style, the instruments, the mood, the tempo")
-        row = self.get(model) if model else self.default("music")
+        row = (self.named(model, "music") if model else None) or self.default("music")
+        versions = max(1, min(4, int(versions or 1)))
         if not row or row["role"] != "music" or not row["ready"]:
             raise SoundError("No music model is set up. Open Audio → Voices & models: install the music engine and "
                              "download ACE-Step for this computer, or add an online music model (Google's Lyria).")
         if row["kind"] == "local":
             started = time.monotonic()
-            async with turn(self.lock, status, "Waiting for another sound job on this computer to finish…"):
-                made, words, facts = await self._music_local(row, prompt, seconds, instrumental, lyrics, language, seed, status, track)
-            dest = Path(out_dir) / f"{slug(prompt)[:40]}-{time.strftime('%Y%m%d-%H%M%S')}{made.suffix}"
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(made), str(dest))
+            need, chip = self.music_need(row, versions)
+            if need > self.pool.free():
+                self.pool.drop_idle()
+                try:
+                    await self.app.images._free_memory(need)
+                except Exception:
+                    pass
+            async with self.pool.room(need, status, alone="graphics chip" if chip else None, what="music") as entry:
+                made = await self._music_local(row, prompt, seconds, instrumental, lyrics, language, seed, status, track, versions, entry)
             self.db.update("sound_models", row["id"], {"last_used": now()})
-            params = {"mode": "music", "seconds": seconds_of(dest), "words": words[:2000], **facts,
-                      "took": round(time.monotonic() - started, 1)}
-            return self._record(dest, prompt, row["name"], params, chat_id, "local")
+            records, stem = [], f"{slug(prompt)[:40]}-{time.strftime('%Y%m%d-%H%M%S')}"
+            for i, (file, words, facts) in enumerate(made):
+                dest = Path(out_dir) / f"{stem}{f'-{i + 1}' if len(made) > 1 else ''}{file.suffix}"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                while dest.exists():               # two pieces of the same description, finished in the same second
+                    dest = dest.with_name(f"{dest.stem}-{new_id('')[-4:]}{dest.suffix}")
+                shutil.move(str(file), str(dest))
+                params = {"mode": "music", "seconds": seconds_of(dest), "words": words[:2000], **facts,
+                          "took": round(time.monotonic() - started, 1), **({"version": i + 1} if len(made) > 1 else {})}
+                records.append(self._record(dest, prompt, row["name"], params, chat_id, "local"))
+            return {**records[0], "versions": records} if len(records) > 1 else records[0]
         conf = self._online_ok(row)
         ask = prompt
         if seconds:
@@ -1367,14 +1545,14 @@ class Sound:
                 "default_voice": (self.voice() if can["tts"] and any(v["ready"] for v in self.voices()) else {}).get("id"),
                 "online": [{"id": p, "name": s["name"], "ready": self.app.providers.ready(p),
                             "roles": [r for r in ("tts", "stt", "music") if r in s]} for p, s in ONLINE.items()],
-                "jobs": list(self.jobs.values())[-8:],
+                "jobs": list(self.jobs.values())[-8:], "pool": self.pool.view(), "languages": LANGUAGES,
                 "text_model": bool(self.app.router.pick("worker")[0]),
                 "claude": "Claude does not speak, listen or make music through its interface. A chat that runs on "
                           "Claude can still use the sound tools: they work with the models chosen here.",
                 "note": "" if self.espeak() else
-                        "Voices on this computer read English and Chinese. The speech library's current version left "
-                        "out the pronunciation component for other languages because of its licence; Piper voices "
-                        "(Swahili, French and more) and Kitten need the earlier version. Online voices read many languages."}
+                        "Kokoro reads English and Chinese; Supertonic 3 reads 31 languages. Piper voices (Swahili, French and "
+                        "more) and Kitten need an earlier version of the speech library: the current one left out their "
+                        "pronunciation component because of its licence. Online voices read many languages."}
 
     def audio_library(self, limit=80, chat_id=None):
         sql, args = "SELECT * FROM media WHERE kind='audio'", []
@@ -1408,6 +1586,7 @@ class Sound:
                 if kind == "speak":
                     job["result"] = await self.speak(data.get("lines") or str(data.get("text") or ""), out_dir=out,
                                                      voice=data.get("voice"), voices=data.get("voices"),
+                                                     model=data.get("model"), language=data.get("language") or "",
                                                      speed=data.get("speed") or 1.0, fmt=data.get("format") or "mp3",
                                                      name=data.get("name"), on_status=status, job_id=jid)
                 elif kind == "transcribe":
@@ -1418,13 +1597,14 @@ class Sound:
                     job["result"] = await self.music(data.get("prompt"), out_dir=out, model=data.get("model"),
                                                      seconds=data.get("seconds"), instrumental=bool(data.get("instrumental")),
                                                      lyrics=data.get("lyrics") or "", language=data.get("language") or "",
-                                                     seed=data.get("seed"), on_status=status, job_id=jid)
+                                                     seed=data.get("seed"), versions=data.get("versions") or 1, on_status=status, job_id=jid)
                 elif kind == "podcast":
                     from . import podcast
                     job["result"] = await podcast.make(self.app, sources=data.get("sources") or [], text=data.get("text") or "",
                                                        minutes=data.get("minutes") or 5, style=data.get("style") or "conversation",
                                                        hosts=data.get("hosts"), voices=data.get("voices"),
                                                        focus=data.get("focus") or "", model=data.get("model"),
+                                                       speech_model=data.get("speech_model"), music_model=data.get("music_model"),
                                                        music=bool(data.get("music")), out_dir=out, on_status=status, job_id=jid)
                 elif kind == "mix":
                     preview = bool(data.get("preview"))                      # heard once, not kept in the library
@@ -1449,7 +1629,7 @@ class Sound:
                 self.tasks.pop(job["id"], None)
                 publish()
             r = job["result"] or {}
-            return {"media": [r]} if r.get("path") else {"text": r.get("text", ""), "files": [r.get(k) for k in ("file", "subtitles") if r.get(k)]}
+            return {"media": r.get("versions") or [r]} if r.get("path") else {"text": r.get("text", ""), "files": [r.get(k) for k in ("file", "subtitles") if r.get(k)]}
         # a task of its own, so that Activity lists it and its trail can be read (2.14.0)
         names = {"speak": "Speak", "transcribe": "Transcribe", "music": "Music", "mix": "Mix", "podcast": "Podcast"}
         title = job["title"] if kind == "podcast" else f"{names.get(kind, kind)}: {job['title']}"

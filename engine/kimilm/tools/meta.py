@@ -1,4 +1,5 @@
 """Tools about the agent itself: memory, skills, scheduled tasks and harnesses."""
+import os
 from pathlib import Path
 
 from . import Tool, ToolError
@@ -79,7 +80,14 @@ async def load_skill(ctx, name):
         raise ToolError(f"No enabled skill named {name!r}. Available: {names}")
     ctx.loaded_skills.add(skill["id"])
     ctx.emit("skill_loaded", skill=skill["name"])
-    files = ("\n\nFiles in this skill (read with read_skill_file): " + ", ".join(skill["files"])) if skill["files"] else ""
+    files = ""
+    if skill["files"]:                         # 2.71.0: how the links in the text are followed, and where its programs are
+        files = ("\n\nFiles in this skill: " + ", ".join(skill["files"]) + f".\nA link in the text above, such as [Title](references/x.md), is "
+                 f"one of these files: read it with read_skill_file(name=\"{skill['name']}\", path=\"references/x.md\"). Read only the ones the task needs.")
+        if any(f.replace("\\", "/").startswith("scripts/") for f in skill["files"]):
+            files += (f"\nIts programs are in {Path(skill['dir']) / 'scripts'}. Run one in run_python, for example: import subprocess, sys; "
+                      f"r = subprocess.run([sys.executable, r\"{Path(skill['dir']) / 'scripts'}{os.sep}NAME.py\", \"--help\"], capture_output=True, text=True); "
+                      "print(r.stdout, r.stderr). Results go to your own working folder, never into the skill's.")
     if skill.get("imported"):                  # 2.56.0: written for another app: its tools have other names here
         from ..skills import TOOL_NAMES
         files += (f"\n\nThis skill was written for another app. Its folder is {skill['dir']}. The tools it names are "
@@ -91,9 +99,10 @@ async def read_skill_file(ctx, name, path):
     skill = ctx.app.skills.get(name)
     if not skill:
         raise ToolError(f"No skill named {name!r}")
-    p = (Path(skill["dir"]) / path).resolve()
-    if Path(skill["dir"]).resolve() not in p.parents or not p.is_file():
-        raise ToolError("No such file in that skill")
+    try:
+        p = ctx.app.skills.path_of(skill, path)
+    except KeyError as exc:
+        raise ToolError(f"{skill['name']} has no file {path!r}. It has: {', '.join(skill['files']) or 'no other files'}") from exc
     return p.read_text(encoding="utf-8", errors="replace")[:30000]
 
 
