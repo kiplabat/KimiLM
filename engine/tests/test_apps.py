@@ -165,6 +165,18 @@ def test_kimi_lab_comes_as_a_tool(engine):
     assert c.put("/api/apps/kimi-lab", json={"permissions": {"files": True}}).json()["permissions"]["files"] is True
 
 
+def test_talk_of_nuclear_plants_brings_the_lab_in():
+    """2.72.0: Kimi Lab 0.5 has reactors, their safety systems and what an accident does; a nuclear family is none of that."""
+    import re
+    from kimilm.apps import USE_WORDS
+    source = (Path(__file__).parents[2] / "app/src/beside.ts").read_text(encoding="utf-8")
+    window = re.compile(re.search(r"LAB_WORDS = /(.+)/i;", source).group(1), re.I)
+    for text in ("Simulate a nuclear power plant", "what if there is a meltdown", "how thick must a gamma shield be", "the spent fuel pool leaks", "dose in sieverts at 5 km", "iodine-131 in milk"):
+        assert USE_WORDS.search(text) and window.search(text), text
+    for text in ("my nuclear family", "the steam room at the gym", "radiate confidence"):
+        assert not USE_WORDS.search(text) and not window.search(text), text
+
+
 def test_kimi_works_in_an_open_app_with_the_tools_it_offers(engine):
     """2.68.0: the app says what Kimi may do in it; an agent's calls go to the open app and its answers come back."""
     import threading

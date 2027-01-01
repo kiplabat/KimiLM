@@ -52,7 +52,11 @@ USE_WORDS = re.compile(r"\b(?:kimi ?lab|simulat\w*|circuit\w*|schematic|breadboa
                        # 2.70.0: Kimi Lab 0.4: fast air, space, engines, chemistry, composites and its optimizer
                        r"supersonic|hypersonic|shock ?waves?|sonic boom|mach \d+|rocket (?:engine|nozzle|motor)s?|heat ?shields?|re-?entry|spacecraft|satellite design|jet engines?|turbofan|ramjet|scramjet|"
                        r"propellers?|turbine blades?|battery cells?|solid-state battery|composite (?:layup|laminate|panel)s?|carbon fib(?:re|er) (?:layup|laminate|part)s?|heat pipes?|cold plate|"
-                       r"specific impulse|monte carlo)\b", re.I)
+                       r"specific impulse|monte carlo|"
+                       # 2.72.0: Kimi Lab 0.5: nuclear energy, its safety systems and what an accident does outside
+                       r"nuclear (?:reactor|power|plant|energy|safety|fuel|accident)s?|reactor core|chain reaction|control rods?|fission|enrichment of uranium|spent fuel|"
+                       r"steam generator|steam turbine|containment building|core melt\w*|meltdown|radionuclides?|radioactiv\w*|fallout|gamma shield\w*|"
+                       r"radiation (?:shield\w*|dose)|becquerels?|sieverts?|defen[cs]e in depth|caesium-137|iodine-131)\b", re.I)
 MAX_STORAGE = 4 * 1024 * 1024         # 2.44.0: a game keeps the session it was left in (Apex Grand Prix: up to 0.5 MB each)
 SKIP = re.compile(r"(^|/)(\.|__pycache__|node_modules)")
 EXAMPLES = BUILTIN / "apps"
