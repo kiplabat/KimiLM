@@ -1286,6 +1286,9 @@ def create_app(data_dir=None, resources_dir=None, token=None):
                 raise ValueError("Choose auto, gpu or cpu")
             a.db.set_setting("music_device", data["device"])
             a.db.set_setting("music_gpu_lost", {})
+            a.db.set_setting("music_beside", None)
+            a.sound.pool.drawing.clear()
+            a.sound.pool.drawing_model.clear()
         elif "timeout_minutes" in data:
             n = int(data["timeout_minutes"] or 0)             # 2.73.0: 0 takes the limit away
             a.db.set_setting("music_limit_minutes", max(5, min(2880, n)) if n > 0 else 0)

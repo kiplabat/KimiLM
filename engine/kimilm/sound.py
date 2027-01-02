@@ -49,7 +49,7 @@ from .forecast import pretty_seconds
 from .images import HF, fetch, pick_file
 from .providers import cloud_id, month_key
 from . import tunes
-from .sound_pool import Pool, folder_bytes
+from .sound_pool import CHIP, PROCESSOR, Pool, folder_bytes
 from .work import OPEN, Control, Works, watch
 
 RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
@@ -207,7 +207,7 @@ CATALOG += [
     ace("ace-step-xl-fine", "ACE-Step 1.5 XL (fine render, 50 steps)", 7900, 24, "The large planner and the large renderer in 50 steps: the "
         "best this family can do. Wants a graphics card, or a night.", "4B", ["Q5_K_M", "Q4_K_M"], lm_files=("Q5_K_M", "Q6_K"), renderer="xl-sft"),
 ]
-ACE_LM, ACE_SYNTH = ("ace-lm.exe", "ace-synth.exe") if os.name == "nt" else ("ace-lm", "ace-synth")
+ACE_LM, ACE_SYNTH, ACE_CODEC = ("ace-lm.exe", "ace-synth.exe", "neural-codec.exe") if os.name == "nt" else ("ace-lm", "ace-synth", "neural-codec")
 ACE_ASSET = {"nt": "acestep-windows-x64.zip"}.get(os.name, "acestep-linux-x64.tar.gz")   # no ARM64 build is published yet
 VAD_URL = f"{RELEASES}/asr-models/silero_vad.onnx"
 ONLINE = {
@@ -1271,8 +1271,9 @@ class Sound:
             shutil.move(str(exe.parent), str(target))
             shutil.rmtree(tmp, ignore_errors=True)
             if os.name != "nt":
-                for name in (ACE_LM, ACE_SYNTH):
-                    (target / name).chmod(0o755)
+                for name in (ACE_LM, ACE_SYNTH, ACE_CODEC):
+                    if (target / name).exists():
+                        (target / name).chmod(0o755)
             self.db.set_setting("music_engine_tag", src["tag"])
             state.update(state="done")
             publish(action="installed")
@@ -1297,23 +1298,54 @@ class Sound:
     GPU_GAVE_UP = re.compile(r"device ?lost|vk::|vulkan|ggml_vk|cuda error|out of device memory|outofdevicememory|pipeline creation", re.I)
 
     def _chip(self):
-        try:
-            from .hardware import gpus
-            return bool(gpus())
-        except Exception:
-            return False
+        fake = os.environ.get("KIMILM_TEST_CHIP")             # tests only: "1" or "0"
+        if fake:
+            return fake == "1"
+        known = getattr(self, "_chip_seen", None)
+        if not known or time.monotonic() - known[0] > 120:     # (asking a driver can take half a second)
+            try:
+                from .hardware import gpus
+                known = self._chip_seen = (time.monotonic(), bool(gpus()))
+            except Exception:
+                return False
+        return known[1]
+
+    def _lost(self, phase):
+        """Did the graphics chip give up on this: "ace-lm" (the plan), "draw" or "decode"? True, "short" (also with short
+        parts) or None. Before 2.74.0 drawing and decoding were one, and it was the decoding that failed: a chip that was
+        given up then draws again, in short parts, and the processor decodes."""
+        lost = self.db.setting("music_gpu_lost", {}) or {}
+        return lost[phase] if phase in lost else True if lost.get(Path(ACE_SYNTH).stem) and phase in ("draw", "decode") else None
 
     def _where(self, phase, model_id, short=False):
-        """Where a music program runs: "cpu", or "chip" (its own choice: the graphics chip when there is one). 2.73.0: a
-        chip that gave up on a long piece is tried once more with short parts, and is left alone when it is the slower."""
-        chosen, lost = self.db.setting("music_device", "auto"), (self.db.setting("music_gpu_lost", {}) or {}).get(phase)
+        """Where a part of the work runs: "cpu", or "chip" (the programs' own choice: the graphics chip when there is one).
+        2.73.0: a chip that gave up on a long piece is tried once more with short parts, and draws nothing when it is the
+        slower of the two."""
+        chosen, lost = self.db.setting("music_device", "auto"), self._lost(phase)
+        if phase == "decode" and lost:
+            return "cpu"                                  # also when the chip was chosen: the other way is no music at all
         if chosen != "auto":
             return "cpu" if chosen == "cpu" else "chip"
         if lost and not (short and lost is True and self._chip()):
             return "cpu"
         kept = self.db.setting(tunes.speed_key(model_id), {}) or {}
         cost = {k: kept[k]["step"] * 8 + kept[k]["decode"] for k in ("cpu", "gpu") if (kept.get(k) or {}).get("step") and kept[k].get("decode")}
-        return "cpu" if phase == Path(ACE_SYNTH).stem and len(cost) == 2 and cost["cpu"] < cost["gpu"] else "chip"
+        return "cpu" if phase == "draw" and len(cost) == 2 and cost["cpu"] < cost["gpu"] else "chip"
+
+    def _place(self, where):
+        return CHIP if where == "chip" and self._chip() else PROCESSOR
+
+    def _beside(self, model_id=None):
+        """May a piece be made on the processor while another one has the graphics chip? Not when that was measured here and
+        did not pay, nor to draw where the processor is known to be more than three times slower."""
+        if self.db.setting("music_device", "auto") != "auto":
+            return False
+        seen = self.db.setting("music_beside", None) or {}
+        if seen.get("gain", 9) < tunes.PAYS and time.time() - seen.get("at", 0) < tunes.AGAIN:
+            return False
+        kept = self.db.setting(tunes.speed_key(model_id), {}) or {} if model_id else {}
+        cpu, gpu = (kept.get("cpu") or {}).get("step"), (kept.get("gpu") or {}).get("step")
+        return not (cpu and gpu and cpu > 3 * gpu)
 
     def _gave_up(self, phase, short, track, tail):
         """The graphics chip's driver reset it in the middle of the work: written down, and said."""
@@ -1322,6 +1354,7 @@ class Sound:
         self.db.set_setting("music_gpu_lost", {**lost, phase: "short" if short else True})
         if track:
             track.note("The graphics chip gave up (its driver reset it). " + (
+                "What it had drawn is kept; the processor turns it into sound, and does so from now on." if phase == "decode" else
                 "Doing this step again on the processor, which takes longer. From now on it starts there; you can change that in "
                 "Audio → Voices & models."))
 
@@ -1398,17 +1431,14 @@ class Sound:
         return code, tail, worked()
 
     def music_need(self, row, versions=1):
-        """(the memory the larger of the two programs takes, whether it runs on the graphics chip). They run one after
-        the other: the planner, then the renderer with its text encoder and decoder."""
+        """The memory the larger of the two programs takes. They run one after the other: the planner, then the renderer
+        with its text encoder and decoder."""
         files = {p.name: p.stat().st_size for p in Path(row["path"]).glob("*.gguf")}
-        s = row.get("settings") or {}
-        planner = files.get(s.get("lm") or "", 0)
+        planner = files.get((row.get("settings") or {}).get("lm") or "", 0)
         rest = sum(v for k, v in files.items() if "-lm-" not in k)
-        chosen, lost, card = self.db.setting("music_device", "auto"), self.db.setting("music_gpu_lost", {}) or {}, self._chip()
-        chip = chosen == "gpu" or (chosen == "auto" and card and not (lost.get(Path(ACE_LM).stem) and lost.get(Path(ACE_SYNTH).stem)))
-        return int(max(planner, rest) * 1.15) + 2**30 + (max(1, versions) - 1) * 400 * 2**20, chip
+        return int(max(planner, rest) * 1.15) + 2**30 + (max(1, versions) - 1) * 400 * 2**20
 
-    async def _music_local(self, row, prompt, seconds, instrumental, lyrics, language, seed, status, track=None, versions=1, entry=None,
+    async def _music_local(self, row, prompt, seconds, instrumental, lyrics, language, seed, status, track=None, versions=1, places=None,
                            keep=None, quick=False, parts=None, ctl=None, on_part=None):
         """A piece on this computer (tunes.py says how and why). `keep`: the folder of its plan and its finished parts;
         what lies there is not made again. Returns [(file, words, facts)]."""
@@ -1446,11 +1476,21 @@ class Sound:
                           "programs": ["ace-lm plans the piece (structure, words, audio codes)", "ace-synth renders the sound"],
                           "expected": f"about {pretty_seconds(guess)} (from how long earlier pieces took here)" if guess else "not known yet: the first piece shows it",
                           "request": request})
-        status("Making room in memory for the music model…")
-        try:
-            await self.app.images._free_memory(self.music_need(row, versions)[0])
-        except Exception:
-            pass
+        said = False
+
+        async def take(name):
+            """Hold this place, with room in memory for the model."""
+            nonlocal said
+            if places.held == name and said:
+                return await places.take(name)
+            await places.take(name)
+            if not said:
+                status("Making room in memory for the music model…")
+            said = True
+            try:
+                await self.app.images._free_memory(self.music_need(row, versions))
+            except Exception:
+                pass
         kind = lambda where: "gpu" if where == "chip" and self._chip() else "cpu"         # noqa: E731
         # ---- the plan, once
         track.at("Plan the piece")
@@ -1462,11 +1502,15 @@ class Sound:
                 p.unlink()
             cmd = [str(exe / ACE_LM), "--models", str(folder), "--request", str(keep / "request.json")]
             label, where = "Planning the piece" if versions == 1 else f"Planning {versions} versions", self._where(lm, row["id"])
-            code, tail, took = await self._program(cmd, exe, status, label, track, where == "cpu", entry, ctl)
+            if self._place(where) == CHIP and not places.could(CHIP) and places.could(PROCESSOR) and self._beside():
+                where = "cpu"                                 # the chip draws another piece: this one is planned meanwhile
+            await take(self._place(where))
+            code, tail, took = await self._program(cmd, exe, status, label, track, where == "cpu", places.entry, ctl)
             if code != 0 and where == "chip" and self.db.setting("music_device", "auto") == "auto" and self.GPU_GAVE_UP.search(" ".join(tail[-25:])):
                 self._gave_up(lm, True, track, tail)
                 where = "cpu"
-                code, tail, took = await self._program(cmd, exe, status, label, track, True, entry, ctl)
+                await take(PROCESSOR)
+                code, tail, took = await self._program(cmd, exe, status, label, track, True, places.entry, ctl)
             planned = [p for p in (keep / f"request{i}.json" for i in range(versions)) if p.exists()]
             if code != 0 or not planned:
                 raise SoundError(self._music_error(tail, code, "planning"))
@@ -1484,64 +1528,148 @@ class Sound:
         words = (request.get("lyrics") or "").strip() not in ("", "[Instrumental]")
 
         def decide(short=False):
-            where = self._where(synth, row["id"], short)
+            where = self._where("draw", row["id"], short)
             cut = can and (parts == "always" or (parts == "auto" and not words and (short or where == "cpu" or not self._chip())))
             return where, cut
 
         def cuts_of(length, plan, short):
             return tunes.seams(length, float(plan.get("bpm") or 0), tunes.signature_of(plan.get("timesignature")),
                                first=tunes.FIRST, part=tunes.CHIP_PART if short else tunes.PART)
-        lost = (self.db.setting("music_gpu_lost", {}) or {}).get(synth)
-        short = bool(can and lost is True and self._where(synth, row["id"], True) == "chip" and self.db.setting("music_device", "auto") == "auto")
+        codec = (exe / ACE_CODEC).exists()                    # (a build of your own may lack it: then the chip has to do both)
+        short = bool(can and self._lost("draw") is True and self._where("draw", row["id"], True) == "chip" and self.db.setting("music_device", "auto") == "auto")
         where, cut = decide(short)
-        clock = {"draw": 0.0, "decode": 0.0}
+        vae = next(iter(sorted(folder.glob("vae*.gguf"))), None)
 
-        def listener(say, size):
-            marks = {}
+        share = steps / (steps + 5.5)                         # decoding takes about as long as five or six steps
+        usual = ((self.db.setting(tunes.speed_key(row["id"]), {}) or {}).get("gpu") or {}).get("step")
 
-            def heard(line, t):
-                if line.startswith("[DiT]") and "draw" not in marks:
-                    marks["draw"] = t
-                if line.startswith("[VAE") and "decode" not in marks and "draw" in marks:
-                    marks["decode"] = t
-                m = re.match(r"\[DiT\]\s*step (\d+)\s*(?:/|of)\s*(\d+)", line, re.I)
-                return say(int(m.group(1)) / max(1, int(m.group(2))) * 0.75) if m else say(0.8) if line.startswith("[VAE") else None
-
-            def over(t, where):
-                if marks.get("decode", 0) > marks.get("draw", 0) > 0:
-                    tunes.learn(self.db, row["id"], kind(where), "step", marks["decode"] - marks["draw"], size, steps)
-                    tunes.learn(self.db, row["id"], kind(where), "decode", t - marks["decode"], size)
-            return heard, over
-
-        async def draw(files, size, label, place, where, short):
-            """Run the renderer on these requests; on the processor when the graphics chip gives up. False: give up this way
-            of cutting, the chip wants shorter parts."""
-            began = time.monotonic() - ctl.paused_for()
+        async def draw(files, size, label, place, where, short, beside=False):
+            """Draw these requests and turn them into samples: (did it work, where). Not when the chip wants shorter parts.
+            `beside`: on the processor while the chip draws another piece; tunes.Beside when that does not pay."""
+            pool, name = self.pool, self._place(where)
+            bare = files[0].with_suffix(".vae") if codec and vae and len(files) == 1 else None      # what was drawn, kept
+            dump = files[0].with_suffix(".steps")
+            began, idle = time.monotonic(), ctl.paused_for()
 
             def say(part):
                 done = place[0] + (place[1] - place[0]) * part
-                spent, left = time.monotonic() - ctl.paused_for() - began, None
-                if part > 0.1 and spent > 5:
-                    left = spent / (part * (place[1] - place[0])) * (1 - done)
+                spent, left = time.monotonic() - began - (ctl.paused_for() - idle), None
+                if part - so_far[0] > 0.02 and spent > 5:
+                    left = spent / ((part - so_far[0]) * (place[1] - place[0])) * (1 - done)
                 text = label + f" · {round(done * 100)}%" + (f" · about {pretty_seconds(left)} left" if left and left > 20 else "")
                 if track.id:
                     self.app.jobs.progress(track.id, text, fraction=done)
                 return text
-            cmd = [str(exe / ACE_SYNTH), "--models", str(folder), "--request", *map(str, files), *tunes.TILES]
-            heard, over = listener(say, size)
-            code, tail, took = await self._program(cmd, exe, status, label, track, where == "cpu", entry, ctl, heard)
-            if code != 0 and where == "chip" and self.db.setting("music_device", "auto") == "auto" and self.GPU_GAVE_UP.search(" ".join(tail[-25:])):
+
+            async def decode():
+                """The drawing that was kept, as samples, on the processor."""
+                nonlocal began, idle
+                began, idle, so_far[0] = time.monotonic(), ctl.paused_for(), share
+                out = files[0].with_name(files[0].stem + "0.wav")
+                code, tail, took = await self._program(
+                    [str(exe / ACE_CODEC), "--vae", str(vae), "--decode", "-i", str(bare), "-o", str(out), *tunes.TILES],
+                    exe, status, f"{label}: turning it into sound",
+                    track, True, places.entry, ctl, lambda line, t: say(share) if line.startswith("[VAE") else None)
+                if code != 0 or not out.exists():
+                    raise SoundError(self._music_error(tail, code, "turning the drawing into sound"))
+                bare.unlink(missing_ok=True)
+                tunes.learn(self.db, row["id"], "cpu", "decode", took, size)
+                return took
+
+            async def run():
+                """ace-synth once. Returns (its code, its last lines, where the time went)."""
+                nonlocal began, idle
+                began, idle, so_far[0] = time.monotonic(), ctl.paused_for(), 0.0
+                marks, mine = {}, []
+                cmd = [str(exe / ACE_SYNTH), "--models", str(folder), "--request", *map(str, files), *tunes.TILES]
+                if bare:
+                    shutil.rmtree(dump, ignore_errors=True)
+                    dump.mkdir()
+                    cmd += ["--dump", str(dump)]
+                leave = bool(bare) and where == "chip" and self._where("decode", row["id"]) == "cpu"
+
+                def heard(line, t):
+                    if line.startswith("[DiT]") and "draw" not in marks:
+                        marks["draw"] = t
+                        pool.drawn_now += 1
+                        if pool.drawing_model.get(name) != row["id"]:
+                            pool.drawing[name], pool.drawing_model[name] = [], row["id"]
+                    if "draw" in marks and "drawn" not in marks and (line.startswith(("[DiT-Generate]", "[VAE")) or "dit_output:" in line):
+                        marks["drawn"] = t
+                        pool.drawn_now -= 1
+                    if bare and "dit_output:" in line and tunes.latent(dump / "dit_output.bin", bare):
+                        shutil.rmtree(dump, ignore_errors=True)
+                        if leave:
+                            raise tunes.Drawn()
+                    m = re.match(r"\[DiT\]\s*step (\d+)\s*(?:/|of)\s*(\d+)", line, re.I)
+                    if not m:
+                        return say(share) if line.startswith("[VAE") else None
+                    now_, before = time.monotonic(), marks.get("at")
+                    marks["at"] = (now_, ctl.paused_for(), company := pool.company())
+                    if before and before[1] == ctl.paused_for():
+                        mine.append((before[0], now_, (now_ - before[0]) / size, company or before[2]))
+                        seen = pool.drawing.setdefault(name, [])
+                        seen.append(mine[-1])
+                        del seen[:-60]
+                    if bare:                                  # the other numbers of each step are not needed
+                        for f in dump.glob("*step*"):
+                            f.unlink(missing_ok=True)
+                    if beside and pool.drawing.get(CHIP):
+                        same = pool.drawing_model.get(CHIP) == row["id"]
+                        gain = tunes.together(pool.drawing[CHIP], mine, usual if same else None, None if same else usual)
+                        if gain is not None and (same or usual):
+                            if "gain" not in marks or len(mine) % 10 == 0:
+                                self.db.set_setting("music_beside", {"gain": gain, "at": time.time()})
+                            if "gain" not in marks and gain < tunes.PAYS:
+                                raise tunes.Beside(gain)
+                            if "gain" not in marks:
+                                track.note(f"Drawn on the processor while the graphics chip draws another piece: both together do {gain:g} times the work of the chip alone.")
+                            marks["gain"] = gain
+                    return say(int(m.group(1)) / max(1, int(m.group(2))) * share)
+                try:
+                    code, tail, took = await self._program(cmd, exe, status, label, track, where == "cpu", places.entry, ctl, heard)
+                except tunes.Drawn:
+                    code, tail, took = 0, [], None
+                finally:
+                    if "draw" in marks and "drawn" not in marks:
+                        pool.drawn_now -= 1
+                    shutil.rmtree(dump, ignore_errors=True)
+                marks["took"] = took
+                if "drawn" in marks and not any(s[3] for s in mine):          # (what two at once took is no measure of one)
+                    tunes.learn(self.db, row["id"], kind(where), "step", marks["drawn"] - marks["draw"], size, steps)
+                return code, tail, marks
+
+            so_far = [0.0]
+            if bare and bare.exists():
+                track.note("This was drawn before and only has to be turned into sound.")
+                await decode()
+                return True, where
+            code, tail, marks = await run()
+            auto, chip_gone = self.db.setting("music_device", "auto") == "auto", bool(self.GPU_GAVE_UP.search(" ".join(tail[-25:])))
+            if bare and bare.exists() and (code != 0 or marks["took"] is None):
+                if code != 0:
+                    self._gave_up("decode", False, track, tail) if where == "chip" and chip_gone else \
+                        track.note("The drawing is kept; turning it into sound is tried once more by itself.")
+                spent = await decode()
+                if where == "chip":
+                    tunes.learn(self.db, row["id"], kind(where), "decode", spent, size)
+                return True, where
+            if code != 0 and where == "chip" and auto and chip_gone:
                 if can and not words and not short and self._chip() and parts != "never":
-                    self._gave_up(synth, False, None, tail)
+                    self._gave_up("draw", False, None, tail)
                     track.note("The graphics chip gave up on the whole piece (its driver reset it). Trying it with parts of half a minute.")
                     return False, where
-                self._gave_up(synth, short or not self._chip(), track, tail)
+                self._gave_up("draw", short or not self._chip(), track, tail)
                 where = "cpu"
-                heard, over = listener(say, size)
-                code, tail, took = await self._program(cmd, exe, status, label, track, True, entry, ctl, heard)
+                name = self._place(where)
+                await take(name)
+                code, tail, marks = await run()
             if code != 0:
                 raise SoundError(self._music_error(tail, code, "rendering"))
-            over(took, where)
+            if marks.get("took") and marks.get("drawn"):
+                tunes.learn(self.db, row["id"], kind(where), "decode", marks["took"] - marks["drawn"], size)
+            if bare:
+                bare.unlink(missing_ok=True)
             return True, where
 
         def facts(plan):
@@ -1549,10 +1677,17 @@ class Sound:
             return ("" if text.strip() == "[Instrumental]" else text), {k: plan[k] for k in ("bpm", "keyscale", "timesignature", "vocal_language") if plan.get(k)}
         out = []
         if not cut and not state.get("cuts"):
+            # the chip has another piece: this one waits, or is drawn in parts beside it
+            cut = can and parts != "never" and not words and self._place(where) == CHIP and not places.could(CHIP) and places.could(PROCESSOR) and self._beside(row["id"])
+        if not cut and not state.get("cuts"):
+            await take(self._place(where))
             whole = lambda p: next(iter(sorted(keep.glob(f"{p.stem}0.mp3")) + sorted(keep.glob(f"{p.stem}0*.wav"))), None)       # noqa: E731
             fine, where = await draw(planned, longest * len(planned), "Rendering the sound" if versions == 1 else f"Rendering {len(planned)} versions together",
                                      (0.0, 1.0), where, False)
             if fine:
+                for p in planned:                             # (the processor's decoder writes WAV)
+                    if (w := whole(p)) and w.suffix == ".wav":
+                        await asyncio.to_thread(lambda w=w: write_audio(w.with_suffix(".mp3"), read_pcm(w, 48000, 2), 48000))
                 out = [(whole(p), *facts(plan)) for p, plan in zip(planned, plans) if whole(p)]
                 if not out:
                     raise SoundError("The music engine ended without a recording. Its last lines are in the app's log.")
@@ -1576,8 +1711,20 @@ class Sound:
                         old.unlink()
                     label = f"Drawing part {i + 1} of {n}" + (f" of version {v + 1}" if versions > 1 else "")
                     # a chip that gave up in this very piece is not asked again
-                    where = "cpu" if where == "cpu" else self._where(synth, row["id"], short)
-                    _, where = await draw([ask], (b - a) / tunes.CODES, label, ((before + cuts[i]) / whole, (before + cuts[i + 1]) / whole), where, True)
+                    where = "cpu" if where == "cpu" else self._where("draw", row["id"], short)
+                    size, span = (b - a) / tunes.CODES, ((before + cuts[i]) / whole, (before + cuts[i + 1]) / whole)
+                    beside = (self._place(where) == CHIP and places.held != CHIP and not places.could(CHIP)
+                              and places.could(PROCESSOR) and self._beside(row["id"]))
+                    if beside:
+                        await take(PROCESSOR)
+                        try:
+                            await draw([ask], size, label, span, "cpu", True, beside=True)
+                        except tunes.Beside as exc:
+                            track.note(f"Two pieces at once did only {exc.args[0]:g} times the work of one on this computer. This one waits for the graphics chip, which is faster for both.")
+                            beside = False
+                    if not beside:
+                        await take(self._place(where))
+                        _, where = await draw([ask], size, label, span, where, True)
                     made = next(iter(sorted(keep.glob(f"{ask.stem}0*.wav"))), None)
                     if not made:
                         raise SoundError("The music engine ended without a recording. Its last lines are in the app's log.")
@@ -1628,7 +1775,7 @@ class Sound:
             raise SoundError("No music model is set up. Open Audio → Voices & models: install the music engine and "
                              "download ACE-Step for this computer, or add an online music model (Google's Lyria).")
         if row["kind"] == "local":
-            need, chip = self.music_need(row, versions)
+            need = self.music_need(row, versions)
             held, own = self._keep(keep, "music", [prompt, row["id"], seconds, bool(instrumental), lyrics, language, seed, versions, bool(quick)])
             if need > self.pool.free():
                 self.pool.drop_idle()
@@ -1636,18 +1783,18 @@ class Sound:
                     await self.app.images._free_memory(need)
                 except Exception:
                     pass
-            # 2.73.0: also on the processor one piece at a time. Several at once shared its cores, and all of them took too long
-            async with self.pool.room(need, status, alone="graphics chip" if chip else "processor for music", what="music") as entry:
+            # 2.74.0: a piece holds the graphics chip or the processor, and another one goes on in the place that is free
+            async with self.pool.places(need, status) as places:
                 started, ctl = time.monotonic(), self.app.jobs.control(job_id)
                 idle = ctl.paused_for()
                 try:
-                    made = await self._music_local(row, prompt, seconds, instrumental, lyrics, language, seed, status, track, versions, entry,
+                    made = await self._music_local(row, prompt, seconds, instrumental, lyrics, language, seed, status, track, versions, places,
                                                    keep=held, quick=quick, parts=parts, ctl=ctl, on_part=on_part)
                 except SoundError:
                     if own and not (tunes.read(held / "state.json") or {}).get("planned"):
                         shutil.rmtree(held, ignore_errors=True)
                     raise
-                took = round(time.monotonic() - started - (ctl.paused_for() - idle), 1)
+                took = round(max(0.0, time.monotonic() - started - (ctl.paused_for() - idle) - places.waited), 1)
             self.db.update("sound_models", row["id"], {"last_used": now()})
             records, stem = [], f"{slug(prompt)[:40]}-{time.strftime('%Y%m%d-%H%M%S')}"
             for i, (file, words, facts) in enumerate(made):
@@ -1760,7 +1907,8 @@ class Sound:
                                  {k: v for k, v in self.engine_installing.items() if k != "cancel"},
                                  "limit_minutes": self.db.setting("music_limit_minutes", 0), "parts": self.db.setting("music_parts", "auto"),
                                  "speed": {m["id"]: self.db.setting(tunes.speed_key(m["id"]), {}) for m in self.models() if m["role"] == "music"},
-                                 "device": self.db.setting("music_device", "auto"), "gpu_lost": bool(self.db.setting("music_gpu_lost", {}))},
+                                 "device": self.db.setting("music_device", "auto"), "gpu_lost": next((k for k in ("draw", "decode", Path(ACE_LM).stem) if (self.db.setting("music_gpu_lost", {}) or {}).get(k)), None),
+                                 "places": self.pool.size[PROCESSOR] + self._chip(), "beside": self.db.setting("music_beside", None)},
                 "catalog": self.catalog(), "voices": self.voices(),
                 "defaults": {role: (self.default(role) or {}).get("id") for role in ROLES},
                 "default_voice": (self.voice() if can["tts"] and any(v["ready"] for v in self.voices()) else {}).get("id"),
