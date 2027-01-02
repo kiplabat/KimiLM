@@ -34,7 +34,7 @@ from .images import step_line, step_time
 from .jobs import turn
 from .providers import cloud_id, month_key
 from .sound import SoundError, read_pcm, slug, srt
-from .work import OPEN, Works, watch
+from .work import OPEN, Works, watch, Moving
 
 RATE = 44100
 FPS = 24
@@ -596,7 +596,11 @@ class Video:
         return {"title": title, "scenes": scenes, "sources": names, "writer": writer}
 
     # ------------------------------------------------------------------ 1. the assembled video
-    async def make(self, scenes, *, out_dir, title="", shape="landscape", voice=None, music=None, captions=True,
+    async def make(self, scenes, *, chat_id=None, job_id=None, **how):
+        with self.app.meter.making("video", chat_id, job_id) as made:
+            return made.of(await self._make(scenes, chat_id=chat_id, job_id=job_id, **how))
+
+    async def _make(self, scenes, *, out_dir, title="", shape="landscape", voice=None, music=None, captions=True,
                    motion=True, chat_id=None, job_id=None, on_status=None, keep=None, on_picture=None, made=()):
         """Build a video from scenes: [{"narration", "picture" (a description: the image model makes it), "image" (a
         picture file, used as it is), "caption", "seconds" (for a scene without narration)}]. `music` is a
@@ -823,7 +827,11 @@ class Video:
             raise
 
     # ------------------------------------------------------------------ 2. changing a video
-    async def edit(self, source=None, *, clips=None, out_dir, start=None, end=None, mute=False, sound=None,
+    async def edit(self, source=None, *, chat_id=None, job_id=None, **how):
+        with self.app.meter.making("video", chat_id, job_id) as made:
+            return made.of(await self._edit(source, chat_id=chat_id, job_id=job_id, **how))
+
+    async def _edit(self, source=None, *, clips=None, out_dir, start=None, end=None, mute=False, sound=None,
                    sound_volume=None, subtitles=None, shape=None, name=None, chat_id=None, job_id=None, on_status=None):
         """Cut a video to a part (`start`, `end` in seconds), join several (`clips`: paths, or {"path", "start",
         "end"}), take its sound away (`mute`), lay a recording over or under it (`sound`, at `sound_volume`), and
@@ -921,7 +929,11 @@ class Video:
         return self._record(dest, name or first["path"].stem, "edited on this computer", params, chat_id, "local")
 
     # ------------------------------------------------------------------ 3. a clip made by a video model
-    async def clip(self, prompt, *, out_dir, model=None, image=None, shape="landscape", seed=None, chat_id=None,
+    async def clip(self, prompt, *, chat_id=None, job_id=None, **how):
+        with self.app.meter.making("clip", chat_id, job_id) as made:
+            return made.of(await self._clip(prompt, chat_id=chat_id, job_id=job_id, **how))
+
+    async def _clip(self, prompt, *, out_dir, model=None, image=None, shape="landscape", seed=None, chat_id=None,
                    job_id=None, on_status=None):
         """A short clip from a description (and, online, optionally from a picture). `model` is a video model's id
         on this computer, "google", or None for the first that is ready (this computer first)."""
@@ -974,13 +986,14 @@ class Video:
                 "--video-frames", str(frames), "--fps", str(fps), "--steps", str(steps), "-s", str(seed), "-o", str(raw)]
         if self.db.setting("image_compute", "auto") == "cpu" and backend not in ("cpu", "custom"):
             cmd += ["--backend", "cpu"]
-        cmd += shlex.split(str(s.get("args") or ""), posix=os.name != "nt")
+        extra = shlex.split(str(s.get("args") or ""), posix=os.name != "nt")
+        cmd += await asyncio.to_thread(self.app.images.reuse, exe, row, steps, extra) + extra
         minutes = float(self.db.setting("video_timeout_minutes", 240))
         track.stages(["Get ready", "Load the model", "Make the frames", "Save"])
         track.plan(clip={"prompt": prompt[:600], "model": row["name"], "where": "on this computer",
                          "engine": f"stable-diffusion.cpp ({backend})", "size": f"{width} × {height}", "frames": frames,
                          "frames_a_second": fps, "steps": steps, "seed": seed,
-                         "limit": f"{minutes:g} minutes of work (pauses do not count)",
+                         "limit": f"{minutes:g} minutes of work, and longer while its steps keep coming (pauses do not count)",
                          "files": {slot: Path(p).name for slot, p in (row.get("files") or {}).items()}})
         track.at("Get ready")
         need = int(sum(Path(p).stat().st_size for p in (row.get("files") or {}).values()) * 1.1) + int(2 * 2**30)
@@ -1020,6 +1033,7 @@ class Video:
                     step = step_line(line)             # the engine's own step lines and its own total (2.15.0)
                     if step:
                         n, total, per = step
+                        moving.step(per)
                         if not drawing[0]:
                             drawing[0] = True
                             track.at("Make the frames")
@@ -1031,7 +1045,8 @@ class Video:
                             # a step of a clip takes minutes on a processor: that silence is normal
                             self.app.jobs.expect(job_id, per if n < total else max(300.0, per * 2))
         try:
-            code = await watch(proc, pump(), minutes * 60, ctl)       # pauses do not count against the limit
+            moving = Moving(minutes * 60, ctl)                        # pauses do not count, and steps that keep coming go on
+            code = await watch(proc, pump(), moving, ctl)
             made = raw if raw.exists() else next(iter(sorted(work.glob("clip*.avi")) + sorted(work.glob("clip*.webm"))), None)
             if code != 0 or not made:
                 self.app.log(f"video engine ({backend}) exit {code}: " + " | ".join(tail[-12:]))
@@ -1045,7 +1060,7 @@ class Video:
             await self._encode(dest, lambda: sample(made, 0.0, facts["seconds"] or frames / fps, rate, size), rate, size, None,
                                int((facts["seconds"] or frames / fps) * rate), status, job_id)
         except asyncio.TimeoutError:
-            raise VideoError(f"{row['name']} worked for longer than the limit of {minutes:g} minutes and was stopped. "
+            raise VideoError(f"{row['name']} worked for longer than the limit of {minutes:g} minutes without getting further and was stopped. "
                              "Raise the limit in Video → Models, or make the video from pictures, voice and music instead.")
         except asyncio.CancelledError:
             if proc.returncode is None:

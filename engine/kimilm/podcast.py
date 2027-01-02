@@ -20,11 +20,15 @@ gets a recording of two people talking about it. Nothing has to be set up beyond
 The text model is the chat's own when an agent asks (tool make_podcast), else the one the router picks. Every step
 is a small request with a fixed answer shape, so that a small model on a laptop can do it."""
 import asyncio
+import contextlib
+import hashlib
 import math
 import re
+import shutil
 import time
 from pathlib import Path
 
+from . import tunes
 from .sound import SoundError, slug
 
 WORDS_A_MINUTE = 150
@@ -158,7 +162,7 @@ def script_markdown(title, summary, sources, lines, names):
 
 
 async def make(app, *, sources=(), text="", minutes=5, style="conversation", hosts=None, voices=None, focus="",
-               model=None, music=False, out_dir, chat_id=None, job_id=None, on_status=None, speech_model=None, music_model=None):
+               model=None, music=False, out_dir, chat_id=None, job_id=None, on_status=None, speech_model=None, music_model=None, keep=None):
     """Returns the recording's record (see Sound._record), with params: title, summary, script (path), lines."""
     from .knowledge import extract_text
     from .ocr import Reader
@@ -194,6 +198,10 @@ async def make(app, *, sources=(), text="", minutes=5, style="conversation", hos
     if len(full) < 200:
         raise SoundError("There is too little text to make a podcast from (under 200 characters).")
     chunks = pieces(full)
+    # 2.73.0: every answer of the text model is kept until the episode is done, by its question. Going on after a stop asks
+    # the same questions and gets the kept answers at once; only what was not written yet is written
+    keep, own = sound._keep(keep, "podcast", [full, minutes, style, [a, b], focus, model, bool(music)])
+    answers = tunes.read(keep / "answers.json") or {}
     model_id = model if model and model != "auto" else app.router.pick("worker")[0]
     if not model_id:
         raise SoundError("No text model is installed to write the script. Download one in Models first.")
@@ -207,8 +215,18 @@ async def make(app, *, sources=(), text="", minutes=5, style="conversation", hos
     status(f"Starting the text model ({(writer or {}).get('name') or model_id})…")
     system = {"role": "system", "content": "You make podcasts from documents. You are accurate: every fact you use is in "
                                            "the material you are given. You write for the ear, in plain spoken English."}
-    async with app.runtime.lease(model_id, as_loaded=True) as server:
+    done = bool(answers.get("finished"))                 # the whole script is there: the text model is not even loaded
+    if answers:
+        track.note(f"Going on: {len(answers) - done} pieces of the script's work exist already and are used.")
+    async with contextlib.nullcontext() if done else app.runtime.lease(model_id, as_loaded=True) as server:
         async def ask(prompt, schema, max_tokens, temperature=0.4, doing=""):
+            name = hashlib.sha1(prompt.encode()).hexdigest()[:20]
+            if name not in answers:
+                answers[name] = await asked(prompt, schema, max_tokens, temperature, doing)
+                tunes.write(keep / "answers.json", answers)
+            return answers[name]
+
+        async def asked(prompt, schema, max_tokens, temperature, doing):
             written = [0, 0.0]
 
             def token(kind, value):               # the model is writing: a sign of life, with how far it is
@@ -302,7 +320,10 @@ async def make(app, *, sources=(), text="", minutes=5, style="conversation", hos
             track.plan(script=[{"speaker": names_of(ln["speaker"], a, b), "text": ln["text"][:600]} for ln in lines][-200:],
                        written={"parts": i + 1, "of": len(segments), "words": sum(len(ln["text"].split()) for ln in lines)})
     if not lines:
+        shutil.rmtree(keep, ignore_errors=True)               # asked again, it should think again
         raise SoundError("The model wrote no script. Try again, or use a larger text model.")
+    answers["finished"] = True
+    tunes.write(keep / "answers.json", answers)
     # 5. record
     names_map = {"A": a, "B": b}
     if style != "narration":
@@ -314,14 +335,14 @@ async def make(app, *, sources=(), text="", minutes=5, style="conversation", hos
     track.at("Record the voices")
     track.note(f"The script is written: {len(lines)} turns, {sum(len(ln['text'].split()) for ln in lines)} words. Recording it now.")
     record = await sound.speak(spoken, out_dir=out_dir, model=speech_model, voices=cast or None, name=title, chat_id=chat_id, job_id=job_id,
-                               on_status=on_status)
+                               on_status=on_status, keep=keep / "voices")
     if music and sound.can()["music"]:
         try:
             track.at("Opening music")
             status("Making the opening music…")
             tune = await sound.music(f"Short podcast opening theme for an episode called “{title}”: warm, modern, "
                                      "light percussion, positive", out_dir=out_dir, seconds=14, instrumental=True, model=music_model,
-                                     chat_id=chat_id, job_id=job_id, on_status=on_status)
+                                     chat_id=chat_id, job_id=job_id, on_status=on_status, keep=keep / "tune")
             mixed = await sound.mix([{"path": record["path"], "start": 6.0},
                                      {"path": tune["path"], "volume": 0.55, "fade_in": 0.5, "fade_out": 6.0}],
                                     out_dir=out_dir, name=title, length="longest", fade=0, chat_id=chat_id, job_id=job_id)
@@ -339,6 +360,8 @@ async def make(app, *, sources=(), text="", minutes=5, style="conversation", hos
               "sources": names, "words": sum(len(ln["text"].split()) for ln in lines), "parts": len(segments),
               "took": round(time.monotonic() - started, 1)}
     app.db.update("media", record["id"], {"params": params, "prompt": f"{title}: {summary}"[:4000]})
+    if own:
+        shutil.rmtree(keep, ignore_errors=True)
     return {**record, "params": params, "prompt": f"{title}: {summary}",
             "lines": [{"speaker": names_map[ln["speaker"]], "text": ln["text"]} for ln in lines]}
 

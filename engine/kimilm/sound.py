@@ -31,6 +31,7 @@ import asyncio
 import base64
 import json
 import os
+import random
 import re
 import shutil
 import sys
@@ -44,9 +45,12 @@ import httpx
 
 from .db import new_id, now
 from .download import download, fetch_json
+from .forecast import pretty_seconds
 from .images import HF, fetch, pick_file
 from .providers import cloud_id, month_key
+from . import tunes
 from .sound_pool import Pool, folder_bytes
+from .work import OPEN, Control, Works, watch
 
 RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 AUDIO_EXT = (".wav", ".mp3", ".m4a", ".ogg", ".flac", ".opus", ".webm", ".aac")
@@ -385,7 +389,22 @@ class Sound:
     def __init__(self, app):
         self.app, self.db = app, app.db
         self.pool = Pool(app)                 # several local jobs at a time, as many as memory allows
-        self.downloads, self.jobs, self.tasks = {}, {}, {}
+        self.downloads = {}
+        self.work = Works(app, "sound", "sound_job")       # 2.73.0: its jobs outlive the app and can be continued
+        for old in (app.paths.data / "work").glob("auto_*"):       # what chats began and never asked for again
+            if time.time() - old.stat().st_mtime > 7 * 86400:
+                shutil.rmtree(old, ignore_errors=True)
+
+    @property
+    def jobs(self):
+        return self.work.jobs
+
+    def _keep(self, folder, what, asked):
+        """(the folder in which work keeps what is finished, whether it is this work's own). Work of the window has its
+        job's folder; work of a chat or an agent gets one named by what was asked, so that asking again goes on."""
+        path = Path(folder) if folder else self.app.paths.data / "work" / tunes.folder_name(f"auto_{what}", asked)
+        path.mkdir(parents=True, exist_ok=True)
+        return path, not folder
 
     # ------------------------------------------------------------------ what this computer can do
     @staticmethod
@@ -945,12 +964,16 @@ class Sound:
             return [{"speaker": "", "text": " ".join(str(text).split()), "voice": default_voice}]
         return lines
 
-    async def speak(self, lines, *, out_dir, voice=None, voices=None, speed=1.0, fmt="mp3", name=None, chat_id=None,
-                    job_id=None, on_status=None, model=None, language=""):
+    async def speak(self, lines, *, chat_id=None, job_id=None, **how):
+        with self.app.meter.making("speech", chat_id, job_id) as made:
+            return made.of(await self._speak(lines, chat_id=chat_id, job_id=job_id, **how))
+
+    async def _speak(self, lines, *, out_dir, voice=None, voices=None, speed=1.0, fmt="mp3", name=None, chat_id=None,
+                     job_id=None, on_status=None, model=None, language="", keep=None):
         """Say `lines` ([{"text", "speaker", "voice", "style"}] or one text) and save one recording.
         `voices` maps speaker names to voices; a line's own "voice" wins; `voice` is used for the rest. `model`: the
         speech model whose voices are used where no voice is named. `language`: for a voice that knows several; without
-        it, it is read off the text."""
+        it, it is read off the text. `keep`: the folder where finished lines are kept until all are said (2.73.0)."""
         chosen_model = (self.named(model, "tts") or {}).get("id") if model else None
         status, track = self.app.jobs.reporter(on_status, job_id)
         if isinstance(lines, str):
@@ -997,14 +1020,19 @@ class Sound:
                 runs[-1]["lines"].append(ln)
             else:
                 runs.append({"key": key, "model": m, "lines": [ln]})
-        tmp = self.app.paths.data / "tmp" / new_id("say_")
-        tmp.mkdir(parents=True)
+        tmp, own = self._keep(keep, "say", [[ln["text"], ln.get("speaker"), ln["_voice"]["id"], ln.get("speed") or speed, ln.get("pause"),
+                                             ln.get("language") or language] for ln in lines])
         started, files, marks, cost = time.monotonic(), [], [], 0.0
         try:
             for i, run in enumerate(runs):
                 part = tmp / f"{i:03d}.wav"
+                there = tunes.read(part.with_suffix(".json"))
+                if there is not None and part.is_file():                       # said before the work was cut off
+                    marks.append(there)
+                    files.append(part)
+                    continue
                 if run["key"][0] == "local":
-                    job = {"kind": "speak", "out": str(part), "models": {}, "segments": []}
+                    job = {"kind": "speak", "out": str(part), "models": {}, "segments": [], "keep": str(tmp / "lines")}
                     for ln in run["lines"]:
                         v = ln["_voice"]
                         m = models[v["model"]]
@@ -1037,13 +1065,20 @@ class Sound:
                     marks.append([{"start": 0.0, "end": length, "text": " ".join(x["text"] for x in run["lines"]),
                                    "speaker": run["lines"][0].get("speaker") or ""}])
                 files.append(part)
+                tunes.write(part.with_suffix(".json"), marks[-1])
             track.at("Join and save")
             status("Putting the recording together…")
             out_dir = Path(out_dir)
             stem = slug(name or lines[0]["text"])[:40] + "-" + time.strftime("%Y%m%d-%H%M%S")
             dest = out_dir / f"{stem}.{fmt if fmt in ('wav', 'mp3', 'm4a') else 'mp3'}"
             dest, seconds, segments = await asyncio.to_thread(self._join, files, marks, dest)
-        finally:
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if own and not any(tmp.rglob("*.wav")):        # nothing to go on from
+                shutil.rmtree(tmp, ignore_errors=True)
+            raise
+        if own:
             shutil.rmtree(tmp, ignore_errors=True)
         params = {"mode": "script" if len({ln.get("speaker") for ln in lines}) > 1 else "speech", "seconds": seconds,
                   "voices": cast, "segments": segments, "took": round(time.monotonic() - started, 1)}
@@ -1067,7 +1102,11 @@ class Sound:
         return write_audio(dest, out, rate), round(len(out) / rate, 2), segments
 
     # ------------------------------------------------------------------ listening
-    async def transcribe(self, audio, *, model=None, language="", out_dir=None, chat_id=None, job_id=None, on_status=None):
+    async def transcribe(self, audio, *, chat_id=None, job_id=None, **how):
+        with self.app.meter.making("transcription", chat_id, job_id) as made:
+            return made.of(await self._transcribe(audio, chat_id=chat_id, job_id=job_id, **how))
+
+    async def _transcribe(self, audio, *, model=None, language="", out_dir=None, chat_id=None, job_id=None, on_status=None, keep=None):
         """The words of a recording (or of a video's sound), with times. Returns {"text", "segments", "seconds"…}."""
         status, track = self.app.jobs.reporter(on_status, job_id)
         audio = Path(audio)
@@ -1086,11 +1125,19 @@ class Sound:
             if not vad.exists():
                 status("Fetching the small model that finds speech…")
                 await download(VAD_URL, vad)
-            job = {"kind": "transcribe", "audio": str(audio), "vad": str(vad),
+            held, own = self._keep(keep, "hear", [str(audio), audio.stat().st_size, audio.stat().st_mtime, row["id"], language])
+            job = {"kind": "transcribe", "audio": str(audio), "vad": str(vad), "keep": str(held / "heard.json"),
                    "model": {"family": row["family"], "dir": row["path"], "language": language or ""}}
             track.at("Write down what is said")
-            done = await self._worker(job, status, track)
+            try:
+                done = await self._worker(job, status, track)
+            except SoundError:
+                if own and not any(held.iterdir()):
+                    held.rmdir()
+                raise
             result = {"text": done["text"], "segments": done["segments"], "seconds": done["seconds"]}
+            if own:
+                shutil.rmtree(held, ignore_errors=True)
         else:
             conf = self._online_ok(row)
             track.at("Write down what is said")
@@ -1123,7 +1170,7 @@ class Sound:
             self._usage(row, float((row.get("settings") or {}).get("per_minute") or 0.006) * length / 60, chat_id, job_id,
                         "transcription")
             result = {"text": text, "segments": [], "seconds": length}
-        result.update(model=row["name"], source=row["kind"], took=round(time.monotonic() - started, 1))
+        result.update(model=row["name"], model_id=row["id"], source=row["kind"], took=round(time.monotonic() - started, 1))
         track.at("Save the text")
         track.plan(transcript={"words": len(result["text"].split()), "seconds": result["seconds"], "text": result["text"][:1500]})
         if out_dir:
@@ -1249,47 +1296,84 @@ class Sound:
     # 2.65.2: what the graphics chip's driver says when it was reset in the middle of the work, or never could do it
     GPU_GAVE_UP = re.compile(r"device ?lost|vk::|vulkan|ggml_vk|cuda error|out of device memory|outofdevicememory|pipeline creation", re.I)
 
-    async def _program(self, cmd, cwd, status, label, minutes, track=None, entry=None):
-        """Run one of the music programs. 2.65.2: when the graphics chip gives up (a laptop's own chip is reset by its
-        driver when one piece of work takes it too long: "ErrorDeviceLost"), the same step is done again on the
-        processor: slower, and it gets there. After that this step goes to the processor straight away, until another
-        engine is installed or the user chooses the graphics chip again (setting `music_device`)."""
-        phase, chosen = Path(cmd[0]).stem, self.db.setting("music_device", "auto")
-        lost = self.db.setting("music_gpu_lost", {}) or {}
-        if chosen == "cpu" or (chosen == "auto" and lost.get(phase)):
-            return await self._program_once(cmd, cwd, status, f"{label} on the processor", minutes, track, cpu=True, entry=entry)
-        code, tail = await self._program_once(cmd, cwd, status, label, minutes, track, entry=entry)
-        if code == 0 or chosen == "gpu" or not self.GPU_GAVE_UP.search(" ".join(tail[-25:])):
-            return code, tail
-        self.app.log(f"music engine: {phase} lost the graphics chip (exit {code}): " + " | ".join(tail[-4:]))
-        self.db.set_setting("music_gpu_lost", {**lost, phase: True})
-        if track:
-            track.note("The graphics chip gave up (its driver reset it). Doing this step again on the processor, which takes longer. "
-                       "From now on it starts there; you can change that in Audio → Voices & models.")
-        return await self._program_once(cmd, cwd, status, f"{label} on the processor", minutes, track, cpu=True, entry=entry)
+    def _chip(self):
+        try:
+            from .hardware import gpus
+            return bool(gpus())
+        except Exception:
+            return False
 
-    async def _program_once(self, cmd, cwd, status, label, minutes, track=None, cpu=False, entry=None):
-        """One run of a program to its end; returns its last lines. Stops it when the job is stopped."""
+    def _where(self, phase, model_id, short=False):
+        """Where a music program runs: "cpu", or "chip" (its own choice: the graphics chip when there is one). 2.73.0: a
+        chip that gave up on a long piece is tried once more with short parts, and is left alone when it is the slower."""
+        chosen, lost = self.db.setting("music_device", "auto"), (self.db.setting("music_gpu_lost", {}) or {}).get(phase)
+        if chosen != "auto":
+            return "cpu" if chosen == "cpu" else "chip"
+        if lost and not (short and lost is True and self._chip()):
+            return "cpu"
+        kept = self.db.setting(tunes.speed_key(model_id), {}) or {}
+        cost = {k: kept[k]["step"] * 8 + kept[k]["decode"] for k in ("cpu", "gpu") if (kept.get(k) or {}).get("step") and kept[k].get("decode")}
+        return "cpu" if phase == Path(ACE_SYNTH).stem and len(cost) == 2 and cost["cpu"] < cost["gpu"] else "chip"
+
+    def _gave_up(self, phase, short, track, tail):
+        """The graphics chip's driver reset it in the middle of the work: written down, and said."""
+        lost = self.db.setting("music_gpu_lost", {}) or {}
+        self.app.log(f"music engine: {phase} lost the graphics chip: " + " | ".join(tail[-4:]))
+        self.db.set_setting("music_gpu_lost", {**lost, phase: "short" if short else True})
+        if track:
+            track.note("The graphics chip gave up (its driver reset it). " + (
+                "Doing this step again on the processor, which takes longer. From now on it starts there; you can change that in "
+                "Audio → Voices & models."))
+
+    async def _program(self, cmd, cwd, status, label, track=None, cpu=False, entry=None, ctl=None, heard=None):
+        """One run of a music program to its end; returns (its exit code, its last lines, seconds it worked). It is ended
+        when the job is stopped, when it worked longer than the limit the user set (none by default), or when it has done
+        nothing for a quarter of an hour: no line, and no use of the processor."""
+        import psutil
+        ctl = ctl or Control()
+        await ctl.wait()
         env = {**os.environ}
         if cpu:
             env["GGML_BACKEND"] = "CPU"                   # acestep.cpp, backend.h: this device and no other
         env.pop("KIMILM_TOKEN", None)
         if os.name != "nt":
             env["LD_LIBRARY_PATH"] = f"{cwd}{os.pathsep}{env.get('LD_LIBRARY_PATH', '')}"
+        label += " on the processor" if cpu else ""
         status(f"{label}…")
         if track:
             track.note(("Started on the processor: " if cpu else "Started: ") + " ".join(Path(c).name if i == 0 else c for i, c in enumerate(cmd)))
         proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(cwd), env=env, stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.STDOUT,
                                                     creationflags=0x08000000 if os.name == "nt" else 0)
-        tail, began = [], time.monotonic()
+        tail, began, idle = [], time.monotonic(), ctl.paused_for()
         if entry is not None:
             entry["pids"] = [proc.pid]            # what it already uses is not counted twice (sound_pool.py)
 
+        def worked():
+            return time.monotonic() - began - (ctl.paused_for() - idle)
+
+        def used():
+            try:
+                return sum(sum(p.cpu_times()[:2]) for p in [psutil.Process(proc.pid), *psutil.Process(proc.pid).children(recursive=True)])
+            except psutil.Error:
+                return 0.0
+
         async def pump():
-            buffer = b""
+            buffer, quiet, before = b"", worked(), 0.0
             while True:
-                chunk = await proc.stdout.read(512)
+                reading = asyncio.ensure_future(proc.stdout.read(512))
+                try:
+                    while not reading.done():
+                        await asyncio.wait({reading}, timeout=30)
+                        spent = used()
+                        if reading.done() or spent - before > 1 or ctl.paused:
+                            quiet, before = worked(), spent
+                        elif worked() - quiet > tunes.QUIET_MINUTES * 60:
+                            raise SoundError(f"The music engine did nothing for {tunes.QUIET_MINUTES} minutes and was ended. What was "
+                                             "finished is kept: press Continue.")
+                    chunk = reading.result()
+                finally:
+                    reading.cancel()
                 if not chunk:
                     break
                 buffer += chunk
@@ -1301,21 +1385,17 @@ class Sound:
                         del tail[:-40]
                         if track:
                             track.output(line)
+                        said = heard(line, worked()) if heard else None
                         m = re.match(r"\[([\w-]+)\]\s*(Step \d+)?", line)
-                        if m:
-                            getattr(status, "beat", status)(
-                                f"{label} ({int(time.monotonic() - began)} s{', ' + m.group(2).lower() if m.group(2) else ''})")
+                        if said or m:
+                            getattr(status, "beat", status)(said or f"{label} ({int(worked())} s{', ' + m.group(2).lower() if m.group(2) else ''})")
+        limit = float(self.db.setting("music_limit_minutes", 0) or 0)
         try:
-            await asyncio.wait_for(pump(), minutes * 60)
-            code = await proc.wait()
+            code = await watch(proc, pump(), limit * 60 if limit else float("inf"), ctl)
         except asyncio.TimeoutError:
-            proc.kill()
-            raise SoundError(f"The music took longer than the limit of {minutes:g} minutes and was stopped. Ask for a "
-                             "shorter piece, or raise the limit in Audio → Voices & models.")
-        except asyncio.CancelledError:
-            proc.kill()
-            raise
-        return code, tail
+            raise SoundError(f"The music took longer than the limit of {limit:g} minutes you set and was stopped. What was finished is "
+                             "kept: press Continue, or take the limit away in Audio → Voices & models.")
+        return code, tail, worked()
 
     def music_need(self, row, versions=1):
         """(the memory the larger of the two programs takes, whether it runs on the graphics chip). They run one after
@@ -1324,77 +1404,201 @@ class Sound:
         s = row.get("settings") or {}
         planner = files.get(s.get("lm") or "", 0)
         rest = sum(v for k, v in files.items() if "-lm-" not in k)
-        chosen, lost = self.db.setting("music_device", "auto"), self.db.setting("music_gpu_lost", {}) or {}
-        try:
-            from .hardware import gpus
-            card = bool(gpus())
-        except Exception:
-            card = False
+        chosen, lost, card = self.db.setting("music_device", "auto"), self.db.setting("music_gpu_lost", {}) or {}, self._chip()
         chip = chosen == "gpu" or (chosen == "auto" and card and not (lost.get(Path(ACE_LM).stem) and lost.get(Path(ACE_SYNTH).stem)))
         return int(max(planner, rest) * 1.15) + 2**30 + (max(1, versions) - 1) * 400 * 2**20, chip
 
-    async def _music_local(self, row, prompt, seconds, instrumental, lyrics, language, seed, status, track=None, versions=1, entry=None):
+    async def _music_local(self, row, prompt, seconds, instrumental, lyrics, language, seed, status, track=None, versions=1, entry=None,
+                           keep=None, quick=False, parts=None, ctl=None, on_part=None):
+        """A piece on this computer (tunes.py says how and why). `keep`: the folder of its plan and its finished parts;
+        what lies there is not made again. Returns [(file, words, facts)]."""
         engine = self.music_engine()
         if not engine:
             raise SoundError("The music engine is not installed (Audio → Voices & models → Music on this computer).")
-        s = row.get("settings") or {}
-        work = self.app.paths.data / "tmp" / new_id("mus_")
-        work.mkdir(parents=True)
-        request = {"caption": prompt, "lyrics": lyrics.strip() or ("[Instrumental]" if instrumental else ""),
-                   "duration": float(max(10, min(600, int(seconds or 30)))), "seed": int(seed) if seed not in (None, "") else -1,
-                   "inference_steps": int(s.get("steps") or 8), "shift": float(s.get("shift") or 3.0),
-                   "lm_model": s.get("lm") or "", "synth_model": s.get("dit") or "", "output_format": "mp3"}
-        if language:
-            request["vocal_language"] = language
-        if versions > 1:                      # the planner writes them in one pass, the renderer renders them in one
-            request["lm_batch_size"] = versions
-        (work / "request.json").write_text(json.dumps(request), encoding="utf-8")
-        track = track or self.app.jobs.track(None)
+        exe, folder, keep = Path(engine["dir"]), Path(row["path"]), Path(keep)
+        s, lm, synth = row.get("settings") or {}, Path(ACE_LM).stem, Path(ACE_SYNTH).stem
+        state = tunes.read(keep / "state.json") or {}
+        if state.get("model") != row["id"]:                   # (another model was chosen since: from the start)
+            for old in keep.glob("*"):
+                old.unlink() if old.is_file() else shutil.rmtree(old, ignore_errors=True)
+            state = {"model": row["id"]}
+        request = tunes.read(keep / "request.json")
+        if not request:
+            request = {"caption": prompt, "lyrics": lyrics.strip() or ("[Instrumental]" if instrumental else ""),
+                       "duration": float(max(10, min(600, int(seconds or 30)))), "seed": int(seed) if seed not in (None, "", -1) else random.randint(1, 2**31 - 1),
+                       "inference_steps": 4 if quick else int(s.get("steps") or 8), "shift": float(s.get("shift") or 3.0),
+                       "lm_model": s.get("lm") or "", "synth_model": s.get("dit") or "", "output_format": "mp3"}
+            if quick:                                         # the planner says each thing once instead of weighing it twice
+                request["lm_cfg_scale"] = 1.0
+            if tunes.tempo(prompt):
+                request["bpm"] = tunes.tempo(prompt)
+            if language:
+                request["vocal_language"] = language
+            if versions > 1:                                  # the planner writes them in one pass
+                request["lm_batch_size"] = versions
+            tunes.write(keep / "request.json", request)
+            tunes.write(keep / "state.json", state)
+        total, steps = request["duration"], int(request["inference_steps"])
+        track, ctl = track or self.app.jobs.track(None), ctl or Control()
         track.stages(["Plan the piece", "Render the sound", "Save"])
+        guess = tunes.forecast(self.db, row["id"], total, steps, versions)
         track.plan(music={"model": row["name"], "where": "on this computer", "engine": engine["dir"],
                           "programs": ["ace-lm plans the piece (structure, words, audio codes)", "ace-synth renders the sound"],
+                          "expected": f"about {pretty_seconds(guess)} (from how long earlier pieces took here)" if guess else "not known yet: the first piece shows it",
                           "request": request})
-        folder = Path(row["path"])
-        need = self.music_need(row, versions)[0]
-        minutes = float(self.db.setting("music_timeout_minutes", 90))
+        status("Making room in memory for the music model…")
         try:
-            status("Making room in memory for the music model…")
-            try:
-                await self.app.images._free_memory(need)
-            except Exception:
-                pass
-            exe = Path(engine["dir"])
-            track.at("Plan the piece")
-            code, tail = await self._program([str(exe / ACE_LM), "--models", str(folder), "--request", str(work / "request.json")],
-                                             exe, status, "Planning the piece" if versions == 1 else f"Planning {versions} versions", minutes, track, entry)
-            planned = [p for p in (work / f"request{i}.json" for i in range(versions)) if p.exists()]
+            await self.app.images._free_memory(self.music_need(row, versions)[0])
+        except Exception:
+            pass
+        kind = lambda where: "gpu" if where == "chip" and self._chip() else "cpu"         # noqa: E731
+        # ---- the plan, once
+        track.at("Plan the piece")
+        planned = [p for p in (keep / f"request{i}.json" for i in range(versions)) if p.exists()]
+        if state.get("planned") and planned:
+            track.note("The plan of this piece exists already and is used.")
+        else:
+            for p in planned:
+                p.unlink()
+            cmd = [str(exe / ACE_LM), "--models", str(folder), "--request", str(keep / "request.json")]
+            label, where = "Planning the piece" if versions == 1 else f"Planning {versions} versions", self._where(lm, row["id"])
+            code, tail, took = await self._program(cmd, exe, status, label, track, where == "cpu", entry, ctl)
+            if code != 0 and where == "chip" and self.db.setting("music_device", "auto") == "auto" and self.GPU_GAVE_UP.search(" ".join(tail[-25:])):
+                self._gave_up(lm, True, track, tail)
+                where = "cpu"
+                code, tail, took = await self._program(cmd, exe, status, label, track, True, entry, ctl)
+            planned = [p for p in (keep / f"request{i}.json" for i in range(versions)) if p.exists()]
             if code != 0 or not planned:
                 raise SoundError(self._music_error(tail, code, "planning"))
-            track.at("Render the sound")
-            code, tail = await self._program([str(exe / ACE_SYNTH), "--models", str(folder), "--request", *map(str, planned)],
-                                             exe, status, "Rendering the sound" if versions == 1 else f"Rendering {len(planned)} versions together", minutes, track, entry)
-            out = []
-            for i, plan_file in enumerate(planned):
-                made = next(iter(sorted(work.glob(f"{plan_file.stem}0.mp3")) + sorted(work.glob(f"{plan_file.stem}0*.wav"))), None)
-                if not made:
-                    continue
-                try:
-                    plan = json.loads(plan_file.read_text(encoding="utf-8"))
-                except ValueError:
-                    plan = {}
-                if not out:
-                    track.plan(music_plan={k: plan[k] for k in ("bpm", "keyscale", "timesignature", "vocal_language", "lyrics") if plan.get(k)})
-                keep = work.with_name(f"{work.name}-{i}{made.suffix}")
-                shutil.move(str(made), str(keep))
-                words = plan.get("lyrics") or ""
-                facts = {k: plan[k] for k in ("bpm", "keyscale", "timesignature", "vocal_language") if plan.get(k)}
-                out.append((keep, "" if words.strip() == "[Instrumental]" else words, facts))
-            if code != 0 or not out:
+            tunes.learn(self.db, row["id"], kind(where), "plan", took, total * versions)
+            state["planned"] = True
+            tunes.write(keep / "state.json", state)
+        plans = [tunes.read(p) or {} for p in planned]
+        track.plan(music_plan={k: plans[0][k] for k in ("bpm", "keyscale", "timesignature", "vocal_language", "lyrics") if plans[0].get(k)})
+        # ---- the sound, whole or in parts
+        track.at("Render the sound")
+        parts = parts or self.db.setting("music_parts", "auto")
+        codes = [tunes.codes_of(p) for p in plans]
+        longest = max(len(c) for c in codes) / tunes.CODES
+        can = all(len(c) >= tunes.CODES * 20 for c in codes) and longest > tunes.FIRST * 1.5
+        words = (request.get("lyrics") or "").strip() not in ("", "[Instrumental]")
+
+        def decide(short=False):
+            where = self._where(synth, row["id"], short)
+            cut = can and (parts == "always" or (parts == "auto" and not words and (short or where == "cpu" or not self._chip())))
+            return where, cut
+
+        def cuts_of(length, plan, short):
+            return tunes.seams(length, float(plan.get("bpm") or 0), tunes.signature_of(plan.get("timesignature")),
+                               first=tunes.FIRST, part=tunes.CHIP_PART if short else tunes.PART)
+        lost = (self.db.setting("music_gpu_lost", {}) or {}).get(synth)
+        short = bool(can and lost is True and self._where(synth, row["id"], True) == "chip" and self.db.setting("music_device", "auto") == "auto")
+        where, cut = decide(short)
+        clock = {"draw": 0.0, "decode": 0.0}
+
+        def listener(say, size):
+            marks = {}
+
+            def heard(line, t):
+                if line.startswith("[DiT]") and "draw" not in marks:
+                    marks["draw"] = t
+                if line.startswith("[VAE") and "decode" not in marks and "draw" in marks:
+                    marks["decode"] = t
+                m = re.match(r"\[DiT\]\s*step (\d+)\s*(?:/|of)\s*(\d+)", line, re.I)
+                return say(int(m.group(1)) / max(1, int(m.group(2))) * 0.75) if m else say(0.8) if line.startswith("[VAE") else None
+
+            def over(t, where):
+                if marks.get("decode", 0) > marks.get("draw", 0) > 0:
+                    tunes.learn(self.db, row["id"], kind(where), "step", marks["decode"] - marks["draw"], size, steps)
+                    tunes.learn(self.db, row["id"], kind(where), "decode", t - marks["decode"], size)
+            return heard, over
+
+        async def draw(files, size, label, place, where, short):
+            """Run the renderer on these requests; on the processor when the graphics chip gives up. False: give up this way
+            of cutting, the chip wants shorter parts."""
+            began = time.monotonic() - ctl.paused_for()
+
+            def say(part):
+                done = place[0] + (place[1] - place[0]) * part
+                spent, left = time.monotonic() - ctl.paused_for() - began, None
+                if part > 0.1 and spent > 5:
+                    left = spent / (part * (place[1] - place[0])) * (1 - done)
+                text = label + f" · {round(done * 100)}%" + (f" · about {pretty_seconds(left)} left" if left and left > 20 else "")
+                if track.id:
+                    self.app.jobs.progress(track.id, text, fraction=done)
+                return text
+            cmd = [str(exe / ACE_SYNTH), "--models", str(folder), "--request", *map(str, files), *tunes.TILES]
+            heard, over = listener(say, size)
+            code, tail, took = await self._program(cmd, exe, status, label, track, where == "cpu", entry, ctl, heard)
+            if code != 0 and where == "chip" and self.db.setting("music_device", "auto") == "auto" and self.GPU_GAVE_UP.search(" ".join(tail[-25:])):
+                if can and not words and not short and self._chip() and parts != "never":
+                    self._gave_up(synth, False, None, tail)
+                    track.note("The graphics chip gave up on the whole piece (its driver reset it). Trying it with parts of half a minute.")
+                    return False, where
+                self._gave_up(synth, short or not self._chip(), track, tail)
+                where = "cpu"
+                heard, over = listener(say, size)
+                code, tail, took = await self._program(cmd, exe, status, label, track, True, entry, ctl, heard)
+            if code != 0:
                 raise SoundError(self._music_error(tail, code, "rendering"))
-            track.at("Save")
-            return out
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
+            over(took, where)
+            return True, where
+
+        def facts(plan):
+            text = plan.get("lyrics") or ""
+            return ("" if text.strip() == "[Instrumental]" else text), {k: plan[k] for k in ("bpm", "keyscale", "timesignature", "vocal_language") if plan.get(k)}
+        out = []
+        if not cut and not state.get("cuts"):
+            whole = lambda p: next(iter(sorted(keep.glob(f"{p.stem}0.mp3")) + sorted(keep.glob(f"{p.stem}0*.wav"))), None)       # noqa: E731
+            fine, where = await draw(planned, longest * len(planned), "Rendering the sound" if versions == 1 else f"Rendering {len(planned)} versions together",
+                                     (0.0, 1.0), where, False)
+            if fine:
+                out = [(whole(p), *facts(plan)) for p, plan in zip(planned, plans) if whole(p)]
+                if not out:
+                    raise SoundError("The music engine ended without a recording. Its last lines are in the app's log.")
+                track.at("Save")
+                return out
+            short = True
+        if not state.get("cuts"):
+            state["cuts"] = [cuts_of(len(c) / tunes.CODES, p, short) for c, p in zip(codes, plans)]
+            tunes.write(keep / "state.json", state)
+        whole, before = sum(c[-1] for c in state["cuts"]), 0.0
+        for v, (plan, cuts, mine) in enumerate(zip(plans, state["cuts"], codes)):
+            n, pieces = len(cuts) - 1, []
+            for i in range(n):
+                await ctl.wait()
+                a, b = tunes.window(cuts, i, len(mine))
+                wav = keep / f"part-{v}-{i}.wav"
+                if not wav.is_file():
+                    ask = keep / f"ask-{v}-{i}.json"
+                    tunes.write(ask, {**plan, "audio_codes": ",".join(mine[a:b]), "duration": (b - a) / tunes.CODES, "output_format": "wav16"})
+                    for old in keep.glob(f"{ask.stem}0*"):
+                        old.unlink()
+                    label = f"Drawing part {i + 1} of {n}" + (f" of version {v + 1}" if versions > 1 else "")
+                    # a chip that gave up in this very piece is not asked again
+                    where = "cpu" if where == "cpu" else self._where(synth, row["id"], short)
+                    _, where = await draw([ask], (b - a) / tunes.CODES, label, ((before + cuts[i]) / whole, (before + cuts[i + 1]) / whole), where, True)
+                    made = next(iter(sorted(keep.glob(f"{ask.stem}0*.wav"))), None)
+                    if not made:
+                        raise SoundError("The music engine ended without a recording. Its last lines are in the app's log.")
+                    made.replace(wav)
+                    ask.unlink(missing_ok=True)
+                pieces.append((wav, a / tunes.CODES))
+
+                def put(pieces=tuple(pieces), cuts=tuple(cuts), name=f"piece-{v}.mp3" if i == n - 1 else "so-far.mp3"):
+                    samples = tunes.join([(read_pcm(f, 48000, 2), t) for f, t in pieces], cuts, 48000)
+                    if name == "so-far.mp3":
+                        samples = samples[:int(cuts[len(pieces)] * 48000)]
+                    return write_audio(keep / name, samples, 48000)
+                if i == n - 1 or (on_part and v == 0):
+                    done = await asyncio.to_thread(put)
+                    if i == n - 1:
+                        out.append((done, *facts(plan)))
+                    elif on_part:
+                        on_part(done, cuts[i + 1], cuts[-1])
+            before += cuts[-1]
+        track.at("Save")
+        return out
 
     def _music_error(self, tail, code, phase):
         self.app.log(f"music engine ({phase}) exit {code}: " + " | ".join(tail[-10:]))
@@ -1406,8 +1610,12 @@ class Sound:
                 + " Its last lines are in the app's log.")
 
     # ------------------------------------------------------------------ music
-    async def music(self, prompt, *, out_dir, model=None, seconds=None, instrumental=False, lyrics="", chat_id=None,
-                    job_id=None, on_status=None, language="", seed=None, versions=1):
+    async def music(self, prompt, *, chat_id=None, job_id=None, **how):
+        with self.app.meter.making("music", chat_id, job_id) as made:
+            return made.of(await self._music(prompt, chat_id=chat_id, job_id=job_id, **how))
+
+    async def _music(self, prompt, *, out_dir, model=None, seconds=None, instrumental=False, lyrics="", chat_id=None, job_id=None,
+                     on_status=None, language="", seed=None, versions=1, keep=None, quick=False, parts=None, on_part=None):
         """One piece of music, or several versions of it (`versions`, up to 4, on this computer: planned and rendered
         together with the model loaded once). The answer is the first one; the others are in its "versions"."""
         status, track = self.app.jobs.reporter(on_status, job_id)
@@ -1420,16 +1628,26 @@ class Sound:
             raise SoundError("No music model is set up. Open Audio → Voices & models: install the music engine and "
                              "download ACE-Step for this computer, or add an online music model (Google's Lyria).")
         if row["kind"] == "local":
-            started = time.monotonic()
             need, chip = self.music_need(row, versions)
+            held, own = self._keep(keep, "music", [prompt, row["id"], seconds, bool(instrumental), lyrics, language, seed, versions, bool(quick)])
             if need > self.pool.free():
                 self.pool.drop_idle()
                 try:
                     await self.app.images._free_memory(need)
                 except Exception:
                     pass
-            async with self.pool.room(need, status, alone="graphics chip" if chip else None, what="music") as entry:
-                made = await self._music_local(row, prompt, seconds, instrumental, lyrics, language, seed, status, track, versions, entry)
+            # 2.73.0: also on the processor one piece at a time. Several at once shared its cores, and all of them took too long
+            async with self.pool.room(need, status, alone="graphics chip" if chip else "processor for music", what="music") as entry:
+                started, ctl = time.monotonic(), self.app.jobs.control(job_id)
+                idle = ctl.paused_for()
+                try:
+                    made = await self._music_local(row, prompt, seconds, instrumental, lyrics, language, seed, status, track, versions, entry,
+                                                   keep=held, quick=quick, parts=parts, ctl=ctl, on_part=on_part)
+                except SoundError:
+                    if own and not (tunes.read(held / "state.json") or {}).get("planned"):
+                        shutil.rmtree(held, ignore_errors=True)
+                    raise
+                took = round(time.monotonic() - started - (ctl.paused_for() - idle), 1)
             self.db.update("sound_models", row["id"], {"last_used": now()})
             records, stem = [], f"{slug(prompt)[:40]}-{time.strftime('%Y%m%d-%H%M%S')}"
             for i, (file, words, facts) in enumerate(made):
@@ -1439,8 +1657,10 @@ class Sound:
                     dest = dest.with_name(f"{dest.stem}-{new_id('')[-4:]}{dest.suffix}")
                 shutil.move(str(file), str(dest))
                 params = {"mode": "music", "seconds": seconds_of(dest), "words": words[:2000], **facts,
-                          "took": round(time.monotonic() - started, 1), **({"version": i + 1} if len(made) > 1 else {})}
+                          "took": took, **({"version": i + 1} if len(made) > 1 else {}), **({"quick": True} if quick else {})}
                 records.append(self._record(dest, prompt, row["name"], params, chat_id, "local"))
+            if own:
+                shutil.rmtree(held, ignore_errors=True)
             return {**records[0], "versions": records} if len(records) > 1 else records[0]
         conf = self._online_ok(row)
         ask = prompt
@@ -1538,14 +1758,15 @@ class Sound:
                 "music_engine": {"installed": bool(engine), **(engine or {}), **self.engine_source(),
                                  "installing": getattr(self, "engine_installing", None) and
                                  {k: v for k, v in self.engine_installing.items() if k != "cancel"},
-                                 "timeout_minutes": self.db.setting("music_timeout_minutes", 90),
+                                 "limit_minutes": self.db.setting("music_limit_minutes", 0), "parts": self.db.setting("music_parts", "auto"),
+                                 "speed": {m["id"]: self.db.setting(tunes.speed_key(m["id"]), {}) for m in self.models() if m["role"] == "music"},
                                  "device": self.db.setting("music_device", "auto"), "gpu_lost": bool(self.db.setting("music_gpu_lost", {}))},
                 "catalog": self.catalog(), "voices": self.voices(),
                 "defaults": {role: (self.default(role) or {}).get("id") for role in ROLES},
                 "default_voice": (self.voice() if can["tts"] and any(v["ready"] for v in self.voices()) else {}).get("id"),
                 "online": [{"id": p, "name": s["name"], "ready": self.app.providers.ready(p),
                             "roles": [r for r in ("tts", "stt", "music") if r in s]} for p, s in ONLINE.items()],
-                "jobs": list(self.jobs.values())[-8:], "pool": self.pool.view(), "languages": LANGUAGES,
+                "jobs": self.work.list(8), "pool": self.pool.view(), "languages": LANGUAGES,
                 "text_model": bool(self.app.router.pick("worker")[0]),
                 "claude": "Claude does not speak, listen or make music through its interface. A chat that runs on "
                           "Claude can still use the sound tools: they work with the models chosen here.",
@@ -1562,42 +1783,123 @@ class Sound:
         rows = self.db.all(sql + " ORDER BY created DESC LIMIT ?", [*args, limit])
         return [{**r, "name": Path(r["path"]).name, "exists": Path(r["path"]).exists()} for r in rows]
 
-    def start_job(self, kind, data):
-        """A request from the Sound window: runs in the background, reports through event `sound_job`."""
-        # "what" repeats the kind: an event's own field `kind` is the event's name, so `kind` is lost on the way
-        job = {"id": new_id("snd_"), "kind": kind, "what": kind, "state": "running", "text": "Starting…", "result": None, "error": None,
-               "title": (("Podcast: " + ", ".join(Path(str(s)).name for s in data.get("sources") or ["a text"])) if kind == "podcast"
-                         else str(data.get("text") or data.get("prompt") or Path(str(data.get("audio") or "")).name))[:120],
-               "started": now()}
-        self.jobs[job["id"]] = job
-        for old in list(self.jobs)[:-16]:
-            if self.jobs[old]["state"] != "running":
-                self.jobs.pop(old)
-        publish = lambda: self.app.bus.publish("sound_job", **job)        # noqa: E731
+    def music_time(self, model=None, seconds=30, versions=1, quick=False):
+        row = (self.get(model) if model else None) or self.default("music")
+        if not row or row["kind"] != "local":
+            return {"seconds": None, "first": None}
+        seconds, versions = max(10, min(600, float(seconds or 30))), max(1, min(4, int(versions or 1)))
+        steps = 4 if quick else int((row.get("settings") or {}).get("steps") or 8)
+        cut = self.db.setting("music_parts", "auto") != "never" and seconds > tunes.FIRST * 1.5
+        return {"seconds": tunes.forecast(self.db, row["id"], seconds, steps, versions),
+                "first": tunes.forecast(self.db, row["id"], seconds, steps, versions, first=tunes.FIRST + tunes.MARGIN) if cut else None}
+
+    # ------------------------------------------------------------------ a few words in each voice (2.73.0)
+    HELLO = {"Chinese": "你好，我是{name}。很高兴和你聊天。"}
+
+    async def preview(self, voice_id):
+        """A short recording of a voice, and what the mouth does in it: {"path", "text", "seconds", "rows", "face"}. The usual
+        voices' recordings ship with KimiLM and cost nothing; another voice says it once and it is kept."""
+        v = next((x for x in self.voices() if x["id"] == voice_id), None)
+        if not v:
+            raise KeyError(voice_id)
+        folder = self.app.paths.data / "sound" / "samples"
+        stem = re.sub(r"[^a-z0-9]+", "-", voice_id.lower()).strip("-")
+        if v["kind"] == "recording":                      # taken again after the voice was changed
+            stem += f"-{int(Path(self.db.get('voices', voice_id.removeprefix('voice:'))['ref_audio']).stat().st_mtime)}"
+        path, facts = folder / f"{stem}.mp3", folder / f"{stem}.json"
+        shipped = Path(__file__).with_name("previews")
+        if not (path.is_file() and facts.is_file()):
+            folder.mkdir(parents=True, exist_ok=True)
+            if (shipped / path.name).is_file():
+                shutil.copyfile(shipped / path.name, path)
+                text = self.hello(v)
+            else:
+                if not v["ready"]:
+                    raise SoundError(f"{v['name']} cannot speak yet: get {v['model_name']} first")
+                text, tmp = self.hello(v), folder / f"{new_id('p_')}.wav"
+                try:
+                    await self._say_to(v, text, tmp)
+                    path = await asyncio.to_thread(lambda: write_audio(path, read_pcm(tmp, 24000, 1), 24000))
+                finally:
+                    tmp.unlink(missing_ok=True)
+
+            def mouth():
+                from .lips import shapes
+                samples = read_pcm(path, 24000, 1).reshape(-1)
+                try:
+                    rows = shapes(samples, self.app.faces.sounds(text))
+                except Exception:                          # noqa: BLE001 — a face that only smiles is still a preview
+                    rows = []
+                return {"text": text, "seconds": round(len(samples) / 24000, 2), "path": str(path), "rows": [[round(float(t), 3), s, float(w)] for t, s, w in rows]}
+            tunes.write(facts, await asyncio.to_thread(mouth))
+        return {**tunes.read(facts), "voice": voice_id, "name": v["name"], "face": self.app.faces.of(v)}
+
+    def hello(self, v):
+        name = re.sub(r"\s*\(.*\)", "", v["name"])
+        if re.search(r"\d", name):                         # "Supertonic 2 M5" is not a name one says
+            return "Hi there. This is how I sound when we talk."
+        return self.HELLO.get(v["language"], "Hi, I'm {name}. This is how I sound when we talk.").format(name=name)
+
+    async def _say_to(self, v, text, dest):
+        """One text in one voice, into a file; nothing goes into the library."""
+        m = self.get(v["model"])
+        if v["kind"] == "online":
+            self._online_ok(m)
+            await self._say_online(m, [{"text": text, "speaker": "", "speaker_id": v["id"].split(":", 1)[1], "_voice": v}], dest)
+            self._usage(m, float((m.get("settings") or {}).get("per_minute") or 0.015) * seconds_of(dest) / 60, None, None, "speech")
+            return
+        seg = {"model": m["id"], "text": text, "lang": "en", "english": v["language"] != "Chinese", "speaker": "", "speed": 1.0}
+        if v["kind"] == "recording":
+            row = self.db.get("voices", v["id"].removeprefix("voice:"))
+            seg.update(ref_audio=row["ref_audio"], ref_text=row.get("ref_text") or "")
+        else:
+            entry = next(c for c in CATALOG if c["key"] == m["id"])
+            seg["sid"] = next(x["sid"] for x in entry["voices"] if x["speaker"] == v["id"].split(":", 1)[1])
+        await self._worker({"kind": "speak", "out": str(dest), "models": {m["id"]: {"family": m["family"], "dir": m["path"]}}, "segments": [seg]},
+                           self.app.jobs.reporter(None, None)[0], self.app.jobs.track(None))
+
+    def start_job(self, kind, data, job=None):
+        """A request from the Audio window: runs in the background, reports through event `sound_job`. 2.73.0: with `job`, one
+        that was stopped, cut off or failed goes on: what it finished lies in its folder and is not made again."""
+        if job is None:
+            title = (("Podcast: " + ", ".join(Path(str(s)).name for s in data.get("sources") or ["a text"])) if kind == "podcast"
+                     else str(data.get("text") or data.get("prompt") or Path(str(data.get("audio") or "")).name))[:120]
+            # "what" repeats the kind: an event's own field `kind` is the event's name, so `kind` is lost on the way
+            job = self.work.new(kind, title, {**data, "kind": kind}, kind=kind, result=None)
+        else:
+            kind, data = job["what"], job["request"]
+            job.update(state="running", text="Continuing…", error=None)
+        works, out = self.work, self.app.paths.data / "sound"
+        keep = works.folder(job["id"], make=False)
 
         def status(text):
-            job["text"] = text
-            publish()
-        out = self.app.paths.data / "sound"
+            works.tell(job, text)
+
+        def part(path, seconds, of):
+            works.save(job, so_far={"path": str(path), "seconds": seconds, "of": of, "at": time.time()})
 
         async def run(jid):
-            job["job_id"] = jid
+            works.bind(job, jid)
+            works.save(job, job_id=jid)
+            if kind != "mix":
+                keep.mkdir(parents=True, exist_ok=True)
             try:
                 if kind == "speak":
                     job["result"] = await self.speak(data.get("lines") or str(data.get("text") or ""), out_dir=out,
                                                      voice=data.get("voice"), voices=data.get("voices"),
                                                      model=data.get("model"), language=data.get("language") or "",
                                                      speed=data.get("speed") or 1.0, fmt=data.get("format") or "mp3",
-                                                     name=data.get("name"), on_status=status, job_id=jid)
+                                                     name=data.get("name"), on_status=status, job_id=jid, keep=keep)
                 elif kind == "transcribe":
                     job["result"] = await self.transcribe(data.get("audio"), model=data.get("model"),
                                                           language=data.get("language") or "", out_dir=out / "transcripts",
-                                                          on_status=status, job_id=jid)
+                                                          on_status=status, job_id=jid, keep=keep)
                 elif kind == "music":
                     job["result"] = await self.music(data.get("prompt"), out_dir=out, model=data.get("model"),
                                                      seconds=data.get("seconds"), instrumental=bool(data.get("instrumental")),
-                                                     lyrics=data.get("lyrics") or "", language=data.get("language") or "",
-                                                     seed=data.get("seed"), versions=data.get("versions") or 1, on_status=status, job_id=jid)
+                                                     versions=data.get("versions") or 1, quick=bool(data.get("quick")),
+                                                     lyrics=data.get("lyrics") or "", language=data.get("language") or "", seed=data.get("seed"),
+                                                     on_status=status, job_id=jid, keep=keep, on_part=part)
                 elif kind == "podcast":
                     from . import podcast
                     job["result"] = await podcast.make(self.app, sources=data.get("sources") or [], text=data.get("text") or "",
@@ -1605,7 +1907,7 @@ class Sound:
                                                        hosts=data.get("hosts"), voices=data.get("voices"),
                                                        focus=data.get("focus") or "", model=data.get("model"),
                                                        speech_model=data.get("speech_model"), music_model=data.get("music_model"),
-                                                       music=bool(data.get("music")), out_dir=out, on_status=status, job_id=jid)
+                                                       music=bool(data.get("music")), out_dir=out, on_status=status, job_id=jid, keep=keep)
                 elif kind == "mix":
                     preview = bool(data.get("preview"))                      # heard once, not kept in the library
                     if preview:
@@ -1618,29 +1920,31 @@ class Sound:
                                                    fade=float(2.0 if data.get("fade") is None else data["fade"]))
                 else:
                     raise SoundError(f"Unknown kind of sound job: {kind}")
-                job.update(state="done", text="Done")
+                job.pop("so_far", None)
+                works.ended(job, "done", text="Done")
             except asyncio.CancelledError:
-                job.update(state="stopped", text="Stopped")
+                works.ended(job, "stopped", text=self.app.jobs.why(jid) or "Stopped. What was finished is kept.")
                 raise
             except Exception as exc:
-                job.update(state="failed", text="", error=str(exc)[:500])
+                works.ended(job, "failed", text="", error=str(exc)[:500])
                 raise
-            finally:
-                self.tasks.pop(job["id"], None)
-                publish()
             r = job["result"] or {}
             return {"media": r.get("versions") or [r]} if r.get("path") else {"text": r.get("text", ""), "files": [r.get(k) for k in ("file", "subtitles") if r.get(k)]}
         # a task of its own, so that Activity lists it and its trail can be read (2.14.0)
         names = {"speak": "Speak", "transcribe": "Transcribe", "music": "Music", "mix": "Mix", "podcast": "Podcast"}
         title = job["title"] if kind == "podcast" else f"{names.get(kind, kind)}: {job['title']}"
-        row = self.app.jobs.create("sound", title, lambda r: run(r["id"]), payload={"what": kind})
+        row = self.app.jobs.create("sound", title, lambda r: run(r["id"]), payload={"what": kind, "work": job["id"]})
         job["job_id"] = row["id"]
-        self.tasks[job["id"]] = row["id"]
-        return job
+        return works.view(job)
+
+    def continue_job(self, job_id):
+        job = self.work.get(job_id)
+        if job["state"] not in OPEN:
+            raise ValueError("Only a request that was stopped, cut off or failed can be continued")
+        return self.start_job(None, None, job)
 
     def stop_job(self, job_id):
-        if job_id in self.tasks:
-            self.app.jobs.cancel(self.tasks[job_id])
+        self.work.stop(job_id)
 
     def forget(self, media_id, delete_file=False):
         row = self.db.get("media", media_id)

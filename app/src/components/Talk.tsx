@@ -7,6 +7,7 @@ import { api, fileUrl, TOKEN } from "../api";
 import { go, useApp, useEvent } from "../store";
 import { RecordButton } from "./Audio";
 import { clock, facePicture, FaceSetup, TalkFace } from "./Face";
+import { hushPreview } from "./Preview";
 import { Badge, Button, Field, Progress, Toggle } from "./ui";
 
 type Phase = "off" | "starting" | "asleep" | "listening" | "hearing" | "thinking" | "speaking";
@@ -59,7 +60,7 @@ class Player {
 }
 
 export function TalkProvider({ children }: { children: React.ReactNode }) {
-  const { boot, route, toast } = useApp();
+  const { boot, route, toast, refreshBoot } = useApp();
   const wake = !!boot?.settings?.voice_wake;
   const [phase, setPhase] = useState<Phase>("off");
   const [heard, setHeard] = useState("");
@@ -80,7 +81,7 @@ export function TalkProvider({ children }: { children: React.ReactNode }) {
     const c = conn.current;
     conn.current = null;
     if (c) { c.ws?.close(); c.stream?.getTracks().forEach((t: any) => t.stop()); c.mic?.close(); c.player?.close(); }
-    setPhase("off"); setHeard(""); setSays(""); setMuted(false);
+    setPhase("off"); setHeard(""); setSays(""); setMuted(false); setLarge(false);
   };
   const start = async (awake: boolean) => {
     if (conn.current) return;
@@ -110,7 +111,7 @@ export function TalkProvider({ children }: { children: React.ReactNode }) {
           case "phase":
             setPhase(m.phase);
             if (m.phase === "hearing") { setHeard(""); setAside(null); }
-            if (m.phase === "asleep") { setHeard(""); setSays(""); if (!wakeRef.current) end(); }
+            if (m.phase === "asleep") { setHeard(""); setSays(""); setLarge(false); if (!wakeRef.current) end(); }
             break;
           case "woke": player.tone(true); setHeard(""); setSays(""); break;
           case "heard": setHeard(m.text); break;
@@ -164,10 +165,18 @@ export function TalkProvider({ children }: { children: React.ReactNode }) {
      sessionStorage.setItem("kimilm-sound-tab", "talk"); go("sound"); return; }
     if (phase === "off") start(true); else if (phase === "asleep") conn.current?.tell?.({ type: "wake" });
   };
+  // 2.73.0: a button of its own. The face used to be off, and the only way to it was a small smiley in the bar
+  const [large, setLarge] = useState(false);
+  const faceToFace = async () => {
+    hushPreview();
+    setLarge(true);
+    if (!boot?.settings?.voice_face) await api.put("/settings", { voice_face: true }).then(refreshBoot).catch(() => {});
+    talk();
+  };
   const quit = () => { if (wake) conn.current?.tell?.({ type: "stop" }), conn.current?.tell?.({ type: "sleep" }); else end(); };
   const mute = () => { const c = conn.current; if (c) { c.muted = !c.muted; setMuted(c.muted); } };
   const stop = () => conn.current?.tell?.({ type: "stop" });
-  return <Ctx.Provider value={{ bindFace, face: status?.face || "w01", faceOn: !!boot?.settings?.voice_face, phase, aside, heard, says, chat, muted, status, wake, talk, quit, mute, stop, load }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ bindFace, face: status?.face || "w01", faceOn: !!boot?.settings?.voice_face, phase, aside, heard, says, chat, muted, status, wake, talk, quit, mute, stop, load, large, setLarge, faceToFace }}>{children}</Ctx.Provider>;
 }
 
 export function TalkButton() {
@@ -253,7 +262,7 @@ export function TalkSetup() {
           <option value="">Kimi chooses one that answers quickly here{s.model && !v.voice_model ? ` (${s.model})` : ""}</option>{models.map((m: any) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></Field>
         <Field label="Language I speak" help="English uses the quick ear. Other languages use Whisper (Voices & models), which is slower; Kimi's local voices read English and Chinese."><select className="input" value={v.voice_language} onChange={(e) => set({ voice_language: e.target.value })}>
           {[["en", "English"], ["fr", "French"], ["es", "Spanish"], ["de", "German"], ["pt", "Portuguese"], ["it", "Italian"], ["ar", "Arabic"], ["hi", "Hindi"], ["zh", "Chinese"], ["ja", "Japanese"], ["sw", "Swahili"]].map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></Field>
-        <div className="small muted">Voice: {s.voice ? s.voice.name : "none yet"}. Change it under Voices & models.</div></div>
+        <div className="small muted">Voice: {s.voice ? s.voice.name : "none yet"}. Choose another above.</div></div>
       <div className="card stack-s"><h3>Is it for Kimi?</h3>
         <Toggle checked={v.voice_strict} onChange={(x: boolean) => set({ voice_strict: x })} label="Answer only what is said to Kimi, and ask when unsure" />
         <p className="small muted">After you called it, Kimi takes questions, requests and corrections. Other talk, far voices and noise are shown in the bar and are not sent. Starting with “Kimi” always works.</p>

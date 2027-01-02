@@ -28,6 +28,7 @@ import random
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -40,7 +41,7 @@ from .jobs import turn
 from .download import DownloadStalled, download, fetch_json
 from .forecast import pretty_seconds
 from .providers import cloud_id, month_key
-from .work import OPEN, Control, Works, watch
+from .work import OPEN, Control, Works, watch, Moving
 
 HF = "https://huggingface.co"
 EXE = "sd-cli.exe" if os.name == "nt" else "sd-cli"
@@ -582,7 +583,12 @@ class Images:
         except Exception:
             return None, None
 
-    async def generate(self, prompt, *, model=None, out_dir, negative="", width=None, height=None, steps=None,
+    async def generate(self, prompt, *, chat_id=None, job_id=None, **how):
+        """(Counted in Usage, 2.73.0.)"""
+        with self.app.meter.making("picture", chat_id, job_id) as made:
+            return made.of(await self._generate(prompt, chat_id=chat_id, job_id=job_id, **how))
+
+    async def _generate(self, prompt, *, model=None, out_dir, negative="", width=None, height=None, steps=None,
                        cfg=None, seed=None, count=1, image=None, mask=None, strength=None, chat_id=None,
                        job_id=None, on_status=None, effect=None, redraw=False, skip=0, on_picture=None):
         """Make `count` pictures from a prompt; with `image`, change that picture instead (optionally only where
@@ -808,6 +814,25 @@ class Images:
         self.db.delete("media", media_id)
         self.app.bus.publish("images_changed")
 
+    def reuse(self, exe, row, steps, extra=()):
+        """2.73.0: options that let the engine skip steps that would change next to nothing (its step caches: "easycache" for
+        transformer models, "ucache" for the older kind). Only for models of many steps: a model of 4 or 8 steps has none to
+        spare. Empty when the engine here does not know them, or the user switched it off (setting `media_step_reuse`)."""
+        files = row.get("files") or {}
+        if steps < 12 or "--cache-mode" in extra or not self.db.setting("media_step_reuse", True):
+            return []
+        stamp = [str(exe), Path(exe).stat().st_mtime]
+        known = self.db.setting("image_engine_caches", None)
+        if not known or known[:2] != stamp:
+            try:
+                told = subprocess.run([str(exe), "--help"], capture_output=True, text=True, timeout=20, cwd=str(Path(exe).parent),
+                                      errors="replace", creationflags=NO_WINDOW)
+                known = [*stamp, "--cache-mode" in told.stdout + told.stderr]
+            except (OSError, subprocess.SubprocessError):
+                return []
+            self.db.set_setting("image_engine_caches", known)
+        return ["--cache-mode", "ucache" if files.get("model") and not files.get("diffusion_model") else "easycache"] if known[2] else []
+
     async def _local(self, row, prompt, out_dir, negative, width, height, steps, cfg, seed, count, image, mask,
                      strength, status, track=None, skip=0, keep=None, ctl=None):
         """Draw pictures skip+1 … count on this computer, one run of the image engine for each, so that a
@@ -849,6 +874,8 @@ class Images:
         if self.db.setting("image_compute", "auto") == "cpu" and backend not in ("cpu", "custom"):
             base += ["--backend", "cpu"]                       # a graphics-card build told to use the processor
         extra = shlex.split(str(s.get("args") or ""), posix=os.name != "nt")
+        reuse = await asyncio.to_thread(self.reuse, exe, row, steps, extra)
+        base += reuse
         need = int(sum(Path(p).stat().st_size for p in (row.get("files") or {}).values()) * 1.1) + int(1.5 * 2**30)
         # how long a step took the last time this model drew here (seconds a step for a million pixels): the
         # estimate shown before the work starts, and how long a silence is normal while it draws
@@ -865,7 +892,8 @@ class Images:
         track.plan(picture_run={"engine": f"stable-diffusion.cpp ({backend})", "mode": mode, "steps": steps, "guidance": cfg,
                                 "seed": seed, "size": f"{width} × {height}", "memory_needed": f"about {need / 2**30:.1f} GB",
                                 "files": {slot: Path(p).name for slot, p in (row.get("files") or {}).items()},
-                                "expected": expected, "limit": f"{limit:g} minutes of work (pauses do not count)",
+                                "step_reuse": " ".join(reuse) or None,
+                                "expected": expected, "limit": f"{limit:g} minutes of work for a picture, and longer while its steps keep coming (pauses do not count)",
                                 "pictures": f"{skip} of {count} exist already; making the other {todo}" if skip else None})
         track.at("Get ready")
         status("Making room in memory for the image model…")
@@ -880,7 +908,7 @@ class Images:
         if os.name != "nt":
             env["LD_LIBRARY_PATH"] = f"{exe.parent}{os.pathsep}{env.get('LD_LIBRARY_PATH', '')}"
         beat = getattr(status, "beat", status)
-        paces, paths, worked = [], [], 0.0
+        paces, paths = [], []
         for index in range(skip, count):
             await ctl.wait()                                  # paused between two pictures: the next one waits
             which = f" picture {index + 1} of {count}" if count > 1 else ""
@@ -927,6 +955,7 @@ class Images:
                         if not step:
                             continue
                         n, total, per = step
+                        moving.step(per)
                         if not drawing[0]:
                             draws()
                         if per > 0:
@@ -943,13 +972,13 @@ class Images:
                         else:
                             track.expect(per)
             idle = ctl.paused_for()
+            moving = Moving(limit * 60, ctl)                  # each picture has the limit for itself, and more while it moves
             try:
-                code = await watch(proc, pump(), max(1.0, limit * 60 - worked), ctl)
+                code = await watch(proc, pump(), moving, ctl)
             except asyncio.TimeoutError:
-                raise ImageError(f"{row['name']} worked for longer than the limit of {limit:g} minutes and was stopped. "
+                raise ImageError(f"{row['name']} worked for longer than the limit of {limit:g} minutes without getting further and was stopped. "
                                  "Try a smaller picture or fewer steps, or raise the limit in Images.")
             took = time.monotonic() - began - (ctl.paused_for() - idle)
-            worked += took
             track.expect(None)
             made = sorted(p for p in out_dir.glob(f"{out.stem}*") if p.suffix.lower() in IMAGE_EXT)
             if code != 0 or not made:

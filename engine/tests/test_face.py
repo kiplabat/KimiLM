@@ -94,7 +94,7 @@ def recording(engine, kind="a"):                          # noqa: F811
 def test_each_voice_has_its_face_and_another_can_be_chosen(engine):            # noqa: F811
     c = engine["client"]
     s = c.get("/api/faces").json()
-    assert s["voice"]["name"] == "Heart" and s["face"] == "w01" and not s["on"] and c.get("/api/voice").json()["face"] == "w01"
+    assert s["voice"]["name"] == "Heart" and s["face"] == "w01" and s["on"] and c.get("/api/voice").json()["face"] == "w01"
     assert c.put("/api/faces", json={"voice": s["voice"]["id"], "face": "w08"}).json()["face"] == "w08"
     assert c.put("/api/faces", json={"voice": s["voice"]["id"], "face": "nobody"}).status_code == 400
     assert c.put("/api/faces", json={"voice": s["voice"]["id"], "face": None}).json()["face"] == "w01"

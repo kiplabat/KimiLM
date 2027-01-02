@@ -6,10 +6,12 @@ import { AudioLines, Cloud, Copy, Cpu, Download, ExternalLink, FileText, FolderO
 import { api, desktop, fileUrl, fmtBytes, fmtTime } from "../api";
 import { FilmButton } from "../components/Face";
 import { go, useApp, useEvent } from "../store";
-import { Badge, Button, ConfirmButton, Empty, Field, Modal, PageHeader, Progress, Spinner, Tabs } from "../components/ui";
+import { Badge, Button, ConfirmButton, Empty, Field, Modal, PageHeader, Progress, Spinner, Tabs, Toggle } from "../components/ui";
 import { SplitPane } from "../components/Resizable";
 import { AudioClip, RecordButton, composerTracks, newTrack, saveComposer, soundJob } from "../components/Audio";
-import { WorkLine } from "../components/Work";
+import { WorkButtons, WorkLine, WorkNote } from "../components/Work";
+import { span } from "../components/Work";
+import { VoicePlay } from "../components/Preview";
 import { MyVoices } from "../components/Voices";
 
 const ROLE: Record<string, string> = { ear: "talking", wake: "talking", room: "talking", who: "talking", parts: "Songs", tts: "Speech", stt: "Transcription", music: "Music", clone: "Voice from a recording" };
@@ -48,11 +50,11 @@ function ModelSelect({ state, role, value, onChange, toModels, label = "Model" }
 }
 const aboutOf = (state: any, id: string) => state.catalog.find((c: any) => c.key === id)?.about;
 
-function VoiceSelect({ voices, value, onChange, auto }: any) {
+function VoiceSelect({ voices, value, onChange, auto, usual }: any) {
   const groups: [string, any[]][] = [["My recordings", voices.filter((v: any) => v.kind === "recording")],
     ["On this computer", voices.filter((v: any) => v.kind === "local")], ["Online", voices.filter((v: any) => v.kind === "online")]];
   return (
-    <select className="input" value={value} onChange={(e) => onChange(e.target.value)}>
+    <div className="voice-row grow"><select className="input" value={value} onChange={(e) => onChange(e.target.value)}>
       {auto && <option value="">{auto}</option>}
       {groups.filter(([, list]) => list.length).map(([label, list]) => (
         <optgroup key={label} label={label}>
@@ -60,23 +62,26 @@ function VoiceSelect({ voices, value, onChange, auto }: any) {
         </optgroup>
       ))}
     </select>
+      {(value || usual) && <VoicePlay voice={value || usual} name={voices.find((v: any) => v.id === (value || usual))?.name} />}</div>
   );
 }
 
 function Jobs({ jobs, kinds, render }: any) {
-  const mine = jobs.filter((j: any) => kinds.includes(j.kind));
+  const [gone, setGone] = useState<string[]>([]);
+  const mine = jobs.filter((j: any) => kinds.includes(j.kind) && !gone.includes(j.id));
   if (!mine.length) return <div className="card muted">What you make appears here, and stays in the Library.</div>;
   return <>{[...mine].reverse().map((j: any) => (
     <div key={j.id} className="card stack-s">
       <div className="row between gap-s">
         <div className="ellipsis" title={j.title}><b>{j.title}</b></div>
-        {j.state === "running" ? <Button small icon={<Square size={12} />} onClick={() => api.del(`/sound/jobs/${j.id}`)}>Stop</Button>
-          : <Badge kind={j.state === "done" ? "ok" : j.state === "failed" ? "bad" : "neutral"}>{j.state}</Badge>}
+        <WorkButtons base="/sound" job={j} onForget={() => setGone((g) => [...g, j.id])} />
       </div>
-      {j.state === "running" && <div className="note"><Spinner size={14} /> {j.text}</div>}
-      {j.error && <div className="small bad">{j.error}</div>}
+      <WorkNote job={j} />
+      {j.error && j.state === "failed" && <div className="small bad">{j.error}</div>}
+      {j.so_far && j.state !== "done" && <div className="stack-s"><div className="small muted">Ready to hear: the first {span(j.so_far.seconds)} of {span(j.so_far.of)}</div>
+        <audio controls preload="none" style={{ width: "100%" }} src={`${fileUrl(j.so_far.path)}&t=${j.so_far.at}`} /></div>}
       <WorkLine jobId={j.job_id} running={j.state === "running"} />
-      {j.result && render(j.result)}
+      {j.state === "done" && j.result && render(j.result)}
     </div>
   ))}</>;
 }
@@ -221,7 +226,7 @@ function Speak({ state, jobs, toModels }: any) {
         <ModelSelect state={state} role="tts" value={model} onChange={(v: string) => { setModel(v); setVoice(""); setCast({}); }} toModels={toModels} />
         {many && <Field label="Language"><select className="input narrow-auto" value={language} onChange={(e) => setLanguage(e.target.value)}>
           <option value="">Read off the text</option>{Object.entries(state.languages).map(([k, v]: any) => <option key={k} value={k}>{v}</option>)}</select></Field>}
-        {speakers.length === 0 ? <Field label="Voice"><VoiceSelect voices={voices} value={voice} onChange={setVoice} auto={`Default (${voices.find((v: any) => v.id === state.default_voice)?.name || voices.find((v: any) => v.ready)?.name || "first voice"})`} /></Field>
+        {speakers.length === 0 ? <Field label="Voice"><VoiceSelect voices={voices} value={voice} onChange={setVoice} usual={(voices.find((v: any) => v.id === state.default_voice) || voices.find((v: any) => v.ready))?.id} auto={`Default (${voices.find((v: any) => v.id === state.default_voice)?.name || voices.find((v: any) => v.ready)?.name || "first voice"})`} /></Field>
           : <div className="stack-s">
             <div className="field-label">Voices of the {speakers.length} speakers</div>
             {speakers.map((s) => (
@@ -292,6 +297,13 @@ function MusicTab({ state, jobs, toModels }: any) {
   const [lyrics, setLyrics] = useState("");
   const [chosen, setChosen] = useModel("music", state.models);
   const [versions, setVersions] = useState(1);
+  const [quick, setQuick] = useState(false);
+  const [takes, setTakes] = useState<any>(null);
+  const finished = jobs.filter((j: any) => j.kind === "music" && j.state === "done").length;
+  useEffect(() => {                                       // how long it will take, before it is asked for
+    const t = setTimeout(() => api.get(`/sound/music-time?model=${encodeURIComponent(chosen)}&seconds=${seconds || 30}&versions=${versions}&quick=${quick ? 1 : 0}`).then(setTakes).catch(() => setTakes(null)), 250);
+    return () => clearTimeout(t);
+  }, [chosen, seconds, versions, quick, finished]);
   if (!state.can.music) return (
     <Empty icon={<Music size={34} />} title="Choose what makes the music first">
       <p>On this computer: install the music engine and download ACE-Step (about 3.3 GB); music is then made without the internet. Or switch on an online music model (Google's Lyria).</p>
@@ -312,11 +324,13 @@ function MusicTab({ state, jobs, toModels }: any) {
             <select className="input narrow-auto" value={instrumental ? "no" : "yes"} onChange={(e) => setInstrumental(e.target.value === "no")}><option value="no">No singing</option><option value="yes">With singing</option></select>
           </Field>
           {model?.kind !== "online" && <Field label="Versions"><select className="input narrow-auto" title="Several versions of the same piece, planned and rendered together with the model loaded once" value={versions} onChange={(e) => setVersions(Number(e.target.value))}>{[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}</select></Field>}
+          {model?.kind !== "online" && <Field label="Quality"><select className="input narrow-auto" value={quick ? "quick" : "full"} onChange={(e) => setQuick(e.target.value === "quick")}><option value="full">Full</option><option value="quick">Quick draft (half the steps)</option></select></Field>}
         </div>
         {!instrumental && <Field label="Words to sing (optional)" help="Mark the parts: [Verse], [Chorus], [Bridge]"><textarea className="input" rows={4} value={lyrics} onChange={(e) => setLyrics(e.target.value)} /></Field>}
         {model?.kind === "online" ? <div className="small muted"><Cloud size={12} /> Online: the description is sent to {model?.name}; about US${model?.settings?.per_item} per piece from this month's online budget (an estimate: check the provider's prices). The provider marks its music with an inaudible watermark.</div>
-          : <div className="small muted"><Cpu size={12} /> On this computer with {model?.name}: nothing leaves it. It plans the piece first and then renders it; on a processor alone expect several minutes for half a minute of music. Between 10 seconds and 10 minutes. You can start another piece while one is being made: it runs beside it when memory allows, and waits its turn otherwise.</div>}
-        <div><Button kind="primary" icon={<Music size={14} />} disabled={!prompt.trim()} onClick={() => api.post("/sound/jobs", { kind: "music", prompt, seconds, instrumental, lyrics, model: chosen || undefined, versions }).catch((e) => toast(e.message, "error"))}>Make the music</Button></div>
+          : <div className="small muted"><Cpu size={12} /> {takes?.seconds ? <><b>About {span(takes.seconds)} on this computer</b>{takes.first && instrumental ? `, and the first half minute can be heard after about ${span(takes.first)}` : ""} (from how long earlier pieces took). </> : "How long it takes is known after the first piece. "}
+            Nothing leaves this computer. Pieces are made one at a time. What is finished is kept: a piece that is stopped, fails, or is cut off by a restart goes on from there.</div>}
+        <div><Button kind="primary" icon={<Music size={14} />} disabled={!prompt.trim()} onClick={() => api.post("/sound/jobs", { kind: "music", prompt, seconds, instrumental, lyrics, model: chosen || undefined, versions, quick }).catch((e) => toast(e.message, "error"))}>Make the music</Button></div>
       </div>
       <div className="stack-s"><Jobs jobs={jobs} kinds={["music"]} render={(r: any) => <>{(r.versions || [r]).map((v: any) => <React.Fragment key={v.id}><AudioClip item={v} />{v.params?.words && <div className="small muted">{v.params.words}</div>}</React.Fragment>)}</>} /></div>
     </SplitPane>
@@ -546,7 +560,7 @@ function OnlineCard({ provider, reload }: any) {
 const inGroup = (c: any, group: string) => !group || c.role === group || (group === "tts" && c.role === "clone") || (group === "talk" && !["tts", "clone", "stt", "music"].includes(c.role));
 
 function ModelsTab({ state, reload }: any) {
-  const { toast } = useApp();
+  const { toast, boot, refreshBoot } = useApp();
   const [show, setShow] = useState("");
   const [adding, setAdding] = useState(false);
   const [downloads, setDownloads] = useState<any>({});
@@ -560,6 +574,7 @@ function ModelsTab({ state, reload }: any) {
       <div className="card stack-s">
         <MyVoices state={state} reload={reload} onFile={() => setAdding(true)} />
         <Field label="Default voice" inline>
+          <VoicePlay voice={state.voices.find((v: any) => v.default)?.id || state.default_voice} name="the default voice" />
           <select className="input narrow-auto" value={state.voices.find((v: any) => v.default)?.id || ""} onChange={(e) => api.put("/sound/settings", { voice: e.target.value }).then(reload).catch((err) => toast(err.message, "error"))}>
             <option value="">Chosen for you</option>
             {state.voices.filter((v: any) => v.ready).map((v: any) => <option key={v.id} value={v.id}>{v.name} · {v.kind === "recording" ? "recording" : v.kind === "online" ? v.model_name : v.language}</option>)}
@@ -589,6 +604,7 @@ function ModelsTab({ state, reload }: any) {
             <select className="input narrow-auto" value={state.pool.keep_seconds} onChange={(e) => api.put("/sound/settings", { keep_seconds: Number(e.target.value) }).then(reload).catch((err) => toast(err.message, "error"))}>
               {[...new Set([0, 45, 300, 1800, state.pool.keep_seconds])].sort((a: any, b: any) => a - b).map((n: any) => <option key={n} value={n}>{n === 0 ? "Not at all" : n < 60 ? `${n} seconds` : `${Math.round(n / 60)} minutes`}</option>)}</select></Field>
         </div>
+        <Toggle checked={boot?.settings?.media_auto_continue !== false} onChange={(x: boolean) => api.put("/settings", { media_auto_continue: x }).then(refreshBoot).catch((err) => toast(err.message, "error"))} label="Sound, pictures and video that a restart cut off go on by themselves" />
         <div className="row between gap-s wrap" style={{ marginTop: 6 }}><div className="field-label">Models to download</div>
           <div className="row gap-s wrap">{[["", "All"], ["tts", "Speech"], ["stt", "Transcription"], ["music", "Music"], ["talk", "Talking and more"]].map(([k, l]) => (
             <button key={k} className={`chip${show === k ? " chip-on" : ""}`} onClick={() => setShow(k)}>{l} <span className="chip-n">{state.catalog.filter((c: any) => !c.installed && inGroup(c, k)).length}</span></button>))}</div></div>
@@ -626,6 +642,12 @@ function ModelsTab({ state, reload }: any) {
           <select className="input narrow-auto" value={eng.gpu_lost ? "lost" : eng.device} onChange={(e) => api.post("/sound/music-engine", { device: e.target.value }).then(reload).catch((err) => toast(err.message, "error"))}>
             {eng.gpu_lost && <option value="lost" disabled>The processor, since the graphics chip gave up</option>}
             <option value="auto">Chosen for you</option><option value="cpu">The processor</option><option value="gpu">The graphics chip only</option></select></Field>}
+        {eng.installed && <div className="row gap-m wrap">
+          <Field label="Long pieces" help="In parts: each part is kept as soon as it is made and can be heard, and long pieces get done sooner. Joined on a bar line. Songs with words are made in one go unless you choose “Always in parts”.">
+            <select className="input narrow-auto" value={eng.parts} onChange={(e) => api.post("/sound/music-engine", { parts: e.target.value }).then(reload).catch((err) => toast(err.message, "error"))}>
+              <option value="auto">Chosen for you</option><option value="always">Always in parts</option><option value="never">Always in one go</option></select></Field>
+          <Field label="Stop a piece after (minutes, 0: never)" help="Not needed: a piece that gets no further for 15 minutes is ended by itself. What was made is kept either way.">
+            <input className="input narrow" type="number" min={0} max={2880} defaultValue={eng.limit_minutes} onBlur={(e) => api.post("/sound/music-engine", { timeout_minutes: Number(e.target.value) || 0 }).then(reload).catch((err) => toast(err.message, "error"))} /></Field></div>}
         {engine?.action === "failed" && <div className="small bad">{engine.error} <a href={eng.workflow} target="_blank" rel="noreferrer" onClick={external(eng.workflow)}>Open the workflow <ExternalLink size={11} /></a></div>}
         <div className="small muted">Then download “ACE-Step 1.5 (light)” in the list above. Built from {eng.built_from} at {String(eng.commit).slice(0, 7)}.</div>
       </div>

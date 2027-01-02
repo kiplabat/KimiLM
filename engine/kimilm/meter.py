@@ -5,6 +5,8 @@ model, each day, the hours of the week, chats, harnesses, purposes, evaluations,
 
 Calls are recorded where they end: `LLM._events` for local models (llama-server's timings) and `Adapter.meter`
 for online ones. What asked for the call comes from the `USAGE` context (set by a reply, memory, the planner…).
+Sound, pictures and video have no tokens; each piece made is one row of `media_calls` (2.73.0): what, with which model,
+how much (seconds of sound or film, pictures), how long it took, what it cost, and whether it was finished.
 Replies made before 2.27.0 are added once from their messages (one row per reply, `calls` = its model calls)."""
 import contextlib
 import contextvars
@@ -42,6 +44,29 @@ def _pct(values, q):
     return values[lo] if lo == hi else values[lo] + (values[hi] - values[lo]) * (k - lo)
 
 
+class Made:
+    """What one piece of media work made; filled from the work's own answer."""
+    def __init__(self):
+        self.model, self.online, self.amount, self.pieces, self.worked, self.cost = "", False, 0.0, 1, None, 0.0
+
+    def of(self, result):
+        rows = result if isinstance(result, list) else (result.get("versions") or [result]) if isinstance(result, dict) else []
+        rows = [r for r in rows if isinstance(r, dict)]
+        p = [r.get("params") or {} for r in rows]
+        if rows:
+            first = rows[0]
+            self.model = str(first.get("model_name") or first.get("model") or "")
+            self.online = first.get("source") in ("online", "openai", "google")
+            self.pieces = len(rows)
+            self.amount = float(len(rows)) if first.get("kind") == "image" else sum(float(x.get("seconds") or r.get("seconds") or 0) for x, r in zip(p, rows))
+            took = [float(x["took"]) for x in p if x.get("took") is not None] or ([float(first["took"])] if first.get("took") is not None else [])
+            if first.get("kind") == "image":              # a picture's own time: waiting for its turn is not work
+                took = [sum(float(x.get("seconds") or 0) for x in p)] if any(x.get("seconds") for x in p) else []
+            self.worked = max(took) if took else None     # versions of one piece are made together
+            self.cost = sum(float(x.get("cost") or 0) for x in p[:1])
+        return result
+
+
 class Meter:
     def __init__(self, db, usage_var=None, log=None):
         self.db = db
@@ -76,6 +101,85 @@ class Meter:
                  float(total_ms or 0), float(cost or 0), status, (str(error)[:300] if error else None), int(calls or 1))).lastrowid
         except Exception as exc:                       # pragma: no cover - a full disk, a closed database
             self.log(f"usage statistics: {type(exc).__name__}: {exc}")
+
+    @contextlib.contextmanager
+    def making(self, what, chat_id=None, job_id=None):
+        """Around a piece of media work: counts it when it ends, however it ends. Work that refused to start (no model, no
+        text) took no time and is not counted."""
+        import asyncio
+        made, began, status, error = Made(), time.monotonic(), "ok", None
+        try:
+            yield made
+        except asyncio.CancelledError:
+            status = "stopped"
+            raise
+        except Exception as exc:
+            status, error = "failed", str(exc)[:300]
+            raise
+        finally:
+            worked = made.worked if made.worked is not None else time.monotonic() - began
+            if status == "ok" or worked >= 1.0:
+                self.media(what, made, worked, status, error, chat_id, job_id)
+
+    def media(self, what, made, worked, status="ok", error=None, chat_id=None, job_id=None, ts=None):
+        try:
+            if ts is None and self.db.setting("usage_enabled", True) is False:
+                return
+            ts = ts or time.time()
+            self.db.run("INSERT INTO media_calls (ts, day, what, model, online, amount, pieces, worked, cost, status, error, chat_id, job_id) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (ts, _local(ts).strftime("%Y-%m-%d"), what, made.model, int(made.online), made.amount,
+                                                               made.pieces, round(worked, 2), made.cost, status, error, chat_id, job_id))
+        except Exception as exc:                       # pragma: no cover
+            self.log(f"usage statistics: {type(exc).__name__}: {exc}")
+
+    def backfill_media(self):
+        """What was made before 2.73.0, once, from the libraries of Audio, Images and Video."""
+        if self.db.setting("usage_media_backfilled"):
+            return
+        self.db.set_setting("usage_media_backfilled", True)
+        first = (self.db.one("SELECT MIN(ts) AS t FROM media_calls") or {}).get("t") or time.time() + 1
+        for r in self.db.all("SELECT * FROM media ORDER BY created"):
+            try:
+                ts = datetime.fromisoformat(r["created"]).timestamp()
+            except (TypeError, ValueError):
+                continue
+            if ts >= first:
+                continue
+            p = r.get("params") or {}
+            what = {"audio": "music" if p.get("mode") == "music" else "speech", "image": "picture"}.get(r["kind"], "clip" if p.get("mode") == "clip" else "video")
+            if p.get("mode") == "mix":
+                continue
+            made = Made()
+            made.of({**r, "versions": None})
+            self.media(what, made, made.worked or 0.0, chat_id=r.get("chat_id"), ts=ts)
+
+    def made(self, start, now, prev_start, days):
+        """Sound, pictures and video of a range: totals, each kind, each model, each day."""
+        self.backfill_media()
+        rows = self.db.all("SELECT * FROM media_calls WHERE ts >= ? AND ts <= ? ORDER BY ts", (start, now + 1))
+
+        def total(rs):
+            ok = [r for r in rs if r["status"] == "ok"]
+            return {"pieces": sum(r["pieces"] for r in ok), "amount": round(sum(r["amount"] or 0 for r in ok), 1), "worked": round(sum(r["worked"] or 0 for r in rs), 1),
+                    "unfinished": len(rs) - len(ok), "cost": round(sum(r["cost"] or 0 for r in rs), 4)}
+        kinds, models = {}, {}
+        for r in rows:
+            kinds.setdefault(r["what"], []).append(r)
+            if r["status"] == "ok":
+                models.setdefault((r["what"], r["model"] or "", r["online"]), []).append(r)
+        by_model = [{"what": k[0], "model": k[1] or "—", "online": bool(k[2]), **total(rs)} for k, rs in models.items()]
+        for m in by_model:                                # seconds of work for a second of sound or film, or for a picture
+            m["pace"] = round(m["worked"] / m["amount"], 2) if m["amount"] and m["worked"] else None
+        daily = {d: {} for d in days}
+        for r in rows:
+            if r["day"] in daily:
+                daily[r["day"]][r["what"]] = round(daily[r["day"]].get(r["what"], 0) + (r["worked"] or 0), 1)
+        before = self.db.one("SELECT SUM(worked) AS w FROM media_calls WHERE ts >= ? AND ts < ?", (prev_start, start)) or {}
+        sound = [r for r in rows if r["what"] in ("speech", "music")]
+        return {"totals": {**total(rows), "sound_seconds": total(sound)["amount"], "heard_seconds": total(kinds.get("transcription", []))["amount"],
+                           "before": round(before.get("w") or 0, 1)},
+                "by_kind": sorted(({"key": k, **total(rs)} for k, rs in kinds.items()), key=lambda x: -x["worked"]),
+                "by_model": sorted(by_model, key=lambda x: -x["worked"]), "daily": [{"day": d, "kinds": v} for d, v in daily.items()]}
 
     def record_local(self, server, timings, seconds, status="ok", error=None, purpose=None):
         t = timings or {}
@@ -356,7 +460,7 @@ class Meter:
             "by_purpose": grouped("purpose"), "by_harness": grouped("harness"), "top_chats": top_chats,
             "activity": {"daily": list(act.values()), "new_chats": new_chats,
                          "you": sum(a["you"] for a in act.values()), "replies": sum(a["replies"] for a in act.values())},
-            "tests": tests, "media": media, "highlights": highlights, "latency": latency,
+            "tests": tests, "media": media, "made": self.made(start, now, prev_start, list(daily)), "highlights": highlights, "latency": latency,
             "speed_trend": speed_trend, "names": {m["model_id"]: m["name"] for m in by_model},
             "has_history": any(r["status"] == "history" for r in rows),
         }
@@ -374,5 +478,7 @@ class Meter:
 
     def clear(self):
         self.db.run("DELETE FROM model_calls")
+        self.db.run("DELETE FROM media_calls")
+        self.db.set_setting("usage_media_backfilled", True)
         self.db.run("DELETE FROM work_energy")
         self.db.set_setting("usage_backfilled", True)       # cleared means cleared: the old replies stay out

@@ -3,6 +3,9 @@ ace-synth. They take exactly the options of the real programs (read from their s
 their models by file name in --models the way the real registry does, write the numbered files the real ones
 write (request.json → request0.json → request00.mp3) and report on stderr in the same form.
 
+2.73.0: a caption with "long piece" is planned in full (five codes a second) and drawn as long as its codes are; the file
+`stumble` in the models' folder makes the drawing of a second part fail; every drawing is one line of `drawn.log` there.
+
 A caption containing "explode" fails in the planner; one containing "silent" fails in the renderer."""
 import json
 import math
@@ -70,7 +73,7 @@ def main(argv):
         for step in (1, 2, 3):
             sys.stderr.write(f"[LM-Phase2] Step {step}, 1 active, {step * 5} total codes, 21.5 tok/s\n")
         out = {**req, "bpm": req.get("bpm") or 96, "keyscale": req.get("keyscale") or "A minor", "timesignature": "4",
-               "vocal_language": req.get("vocal_language") or "en", "audio_codes": "12,7,33,4",
+               "vocal_language": req.get("vocal_language") or "en", "audio_codes": ",".join(str(k % 640) for k in range(int(5 * req["duration"]))) if "long piece" in req.get("caption", "") else "12,7,33,4",
                "lyrics": req.get("lyrics") or "[Verse]\nA song the stand-in wrote\n[Chorus]\nLa la la"}
         if "take your time" in req.get("caption", ""):
             time.sleep(1.5)
@@ -89,18 +92,26 @@ def main(argv):
     if "silent" in req["caption"]:
         sys.stderr.write("[Ace-Synth] ERROR: batch run failed\n")
         return 1
+    with open(models / "drawn.log", "a") as f:
+        f.write(json.dumps({"request": path.name, "codes": len(req["audio_codes"].split(",")), "first": req["audio_codes"].split(",")[0], "steps": req.get("inference_steps"),
+                            "cpu": os.environ.get("GGML_BACKEND") == "CPU", "options": [a for a in args if a.startswith("--vae")]}) + "\n")
+    if (models / "stumble").exists() and "-1.json" in path.name:
+        sys.stderr.write("[Ace-Synth] ERROR: batch run failed\n")
+        return 1
     fmt = req.get("output_format", "mp3")
     if fmt not in ("mp3", "wav16", "wav24", "wav32"):
         fatal(tag, f"invalid output_format '{fmt}' (use: mp3, wav16, wav24, wav32)")
     import numpy as np
     from kimilm.sound import write_audio
     seconds = float(req.get("duration") or 120)
-    t = np.arange(int(48000 * min(seconds, 20))) / 48000
+    many = len(req["audio_codes"].split(",")) / 5
+    t = np.arange(int(48000 * (many if many > 20 else min(seconds, 20)))) / 48000
     tone = (0.3 * np.sin(2 * math.pi * 220 * t)).astype("float32")
     for step in range(1, int(req.get("inference_steps") or 8) + 1):
         sys.stderr.write(f"[DiT] step {step}/{req.get('inference_steps') or 8}\n")
     for one in [str(path), *got.get("more", [])]:
         write_audio(one[: -len(".json")] + "0" + (".mp3" if fmt == "mp3" else ".wav"), np.stack([tone, tone], axis=1), 48000)
+    sys.stderr.write("[VAE] Tiled decode: 2 tiles (chunk=256, overlap=16, stride=224)\n")
     sys.stderr.write("[Ace-Synth] All done\n")
     return 0
 

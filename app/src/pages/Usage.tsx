@@ -26,6 +26,34 @@ function day(iso: string, d: number) {
   return d <= 31 ? x.toLocaleDateString([], { day: "numeric", month: "short" }) : x.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
+// 2.73.0: sound, pictures and video have no tokens; what counts is how much was made and how long the computer worked
+const MADE: Record<string, [string, string, string]> = { speech: ["Speech", SLOTS[0], "spoken"], music: ["Music", SLOTS[1], "of music"], transcription: ["Transcription", SLOTS[2], "listened to"],
+  picture: ["Pictures", SLOTS[3], ""], clip: ["Clips", SLOTS[4], "of film"], video: ["Videos", SLOTS[5], "of film"] };
+const amount = (k: string, x: any) => k === "picture" ? `${x.pieces} picture${x.pieces === 1 ? "" : "s"}` : `${fmt.dur(x.amount)} ${MADE[k]?.[2] || ""}`;
+
+function MadeCard({ made, days }: { made: any; days: number }) {
+  const t = made.totals, kinds = made.by_kind.map((k: any) => k.key);
+  const series: Series[] = kinds.map((k: string) => ({ key: k, label: MADE[k]?.[0] || k, color: MADE[k]?.[1] || OTHER, values: made.daily.map((d: any) => (d.kinds[k] || 0) / 3600) }));
+  return <div className="card chart-card wide stack-s">
+    <h3>Sound, pictures and video</h3>
+    <div className="tiles">
+      <Tile label="Sound made" value={fmt.dur(t.sound_seconds)} sub="speech and music" />
+      <Tile label="Time making it all" value={fmt.dur(t.worked)} sub={delta(t.worked, t.before)} />
+      <Tile label="Pieces" value={fmt.num(t.pieces)} sub={t.unfinished ? `${t.unfinished} did not finish` : "all finished"} tone={t.unfinished > t.pieces ? "warn" : undefined} />
+      {t.heard_seconds > 0 && <Tile label="Written down" value={fmt.dur(t.heard_seconds)} sub="of recordings" />}
+      {t.cost > 0 && <Tile label="Online" value={`$${t.cost.toFixed(2)}`} sub="an estimate" />}
+    </div>
+    <div className="small muted">Hours of work each day</div>
+    {series.length > 1 && <Legend items={series.map((x) => ({ label: x.label, color: x.color }))} />}
+    <TallBox id="usage.made" initial={170} min={110} max={500}>{(h) => <Columns labels={made.daily.map((d: any) => day(d.day, days))} height={h} series={series} format={(v) => fmt.dur(v * 3600)} />}</TallBox>
+    <div style={{ overflowX: "auto" }}><table className="data-table usage-table">
+      <thead><tr><th>Made with</th><th>What</th><th>Made</th><th>Pieces</th><th>Time</th><th>Pace</th>{t.cost > 0 && <th>Cost</th>}</tr></thead>
+      <tbody>{made.by_model.map((m: any) => <tr key={m.what + m.model}>
+        <td>{m.model}{m.online && <> <Badge>online</Badge></>}</td><td><span className="key-dot" style={{ background: MADE[m.what]?.[1] || OTHER }} />{MADE[m.what]?.[0] || m.what}</td><td>{amount(m.what, m)}</td><td>{fmt.num(m.pieces)}</td><td>{fmt.dur(m.worked)}</td>
+        <td>{m.pace == null ? "—" : m.what === "picture" ? `${fmt.dur(m.pace)} a picture` : m.pace < 1 ? `${(1 / m.pace).toFixed(1)}× faster than it plays` : `${m.pace.toFixed(1)} s for each second`}</td>{t.cost > 0 && <td>{m.cost ? `$${m.cost.toFixed(2)}` : "—"}</td>}</tr>)}</tbody></table></div>
+  </div>;
+}
+
 export default function Usage() {
   const { toast } = useApp();
   const shown = useShown();
@@ -95,7 +123,9 @@ export default function Usage() {
         <Tile label="Days in a row" value={fmt.num(H.streak_days)} sub={`longest ${H.longest_streak} day${H.longest_streak === 1 ? "" : "s"}`} />
       </div>
 
-      {T.calls === 0 && <div className="card empty"><h3>Nothing yet in this period</h3><p>Start a chat; every model call is counted from now on.</p></div>}
+      {data.made?.totals.worked > 0 && <MadeCard made={data.made} days={days} />}
+
+      {T.calls === 0 && !(data.made?.totals.worked > 0) && <div className="card empty"><h3>Nothing yet in this period</h3><p>Start a chat; every model call is counted from now on.</p></div>}
 
       {T.calls > 0 && <div className="chart-grid-2">
         <div className="card chart-card wide">

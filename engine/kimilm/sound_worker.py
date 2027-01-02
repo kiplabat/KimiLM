@@ -23,6 +23,7 @@ Kokoro took 3.9 s together and 6.4 s one after the other on two cores). It ends 
 
 Families: kokoro, kitten, vits (Piper voices), supertonic, pocket (a voice from a recording); whisper, parakeet, canary,
 sense, omnilingual, qwen-asr, moonshine."""
+import hashlib
 import json
 import os
 import re
@@ -344,7 +345,11 @@ def speak(job):
                 text=f"Speaking part {i + 1} of {len(segments)}: {round(100 * float(progress))}%")
             return 0 if stopped() else 1
         speed = float(seg.get("speed") or 1.0)
-        if family == "pocket":
+        kept = said_before(job, seg)
+        if kept and kept.is_file():                      # 2.73.0: said before the work was cut off
+            old, rate_ = read_wav(kept)
+            audio = None
+        elif family == "pocket":
             ref = seg.get("ref_audio")
             if not ref:
                 raise ValueError("This voice model speaks with a voice from a recording: choose such a voice")
@@ -376,14 +381,18 @@ def speak(job):
         if stopped():
             raise Stopped()
         spoken += here
-        samples = np.asarray(audio.samples, dtype="float32")
+        samples, own_rate = (old, rate_) if audio is None else (np.asarray(audio.samples, dtype="float32"), int(audio.sample_rate))
+        if kept and audio is not None and len(samples):
+            beside = kept.with_suffix(".new")
+            write_wav(beside, samples, own_rate)
+            beside.replace(kept)
         if len(samples) == 0:
             empty.append(seg["text"])                     # words of a script this voice cannot read: the rest is still said
-            rate = rate or int(audio.sample_rate)
+            rate = rate or own_rate
             marks.append({"start": round(at, 2), "end": round(at, 2), "text": seg["text"], "speaker": seg.get("speaker") or ""})
             continue
-        rate = rate or int(audio.sample_rate)
-        samples = resample(samples, int(audio.sample_rate), rate)
+        rate = rate or own_rate
+        samples = resample(samples, own_rate, rate)
         pause = float(seg.get("pause", 0.35 if i < len(segments) - 1 else 0.0))
         marks.append({"start": round(at, 2), "end": round(at + len(samples) / rate, 2), "text": seg["text"],
                       "speaker": seg.get("speaker") or ""})
@@ -399,6 +408,20 @@ def speak(job):
     out = np.concatenate(pieces)
     write_wav(job["out"], out, rate)
     say(done=True, out=job["out"], seconds=round(len(out) / rate, 2), rate=rate, segments=marks)
+
+
+def said_before(job, seg):
+    """The file a finished line is kept in until the whole recording is done: named by everything that shapes its sound."""
+    if not job.get("keep"):
+        return None
+    what = [job["models"][seg["model"]].get("dir"), *[seg.get(k) for k in ("text", "sid", "speed", "lang", "steps", "ref_audio", "ref_text", "english")]]
+    return Path(job["keep"]) / (hashlib.sha1(json.dumps(what, ensure_ascii=False).encode()).hexdigest()[:24] + ".wav")
+
+
+def read_wav(path):
+    import numpy as np
+    with wave.open(str(path), "rb") as f:
+        return np.frombuffer(f.readframes(f.getnframes()), dtype="<i2").astype("float32") / 32768, f.getframerate()
 
 
 def load_stt(model, task="transcribe"):
@@ -445,7 +468,15 @@ def transcribe(job):
     vad_config = so.VadModelConfig(silero_vad=so.SileroVadModelConfig(
         model=job["vad"], min_silence_duration=0.4, min_speech_duration=0.25, max_speech_duration=25), sample_rate=16000)
     vad = so.VoiceActivityDetector(vad_config, buffer_size_in_seconds=120)
-    window, segments = vad_config.silero_vad.window_size, []
+    window, segments, skip = vad_config.silero_vad.window_size, [], 0
+    kept = Path(job["keep"]) if job.get("keep") else None           # 2.73.0: what was heard so far, and up to where
+    if kept and kept.is_file():
+        try:
+            held = json.loads(kept.read_text(encoding="utf-8"))
+            segments, skip = held["segments"], int(held["at"]) // window * window
+            say(progress=skip / max(1, len(samples)), text=f"Going on from second {skip // 16000} of {int(total)}")
+        except (ValueError, KeyError, OSError):
+            segments, skip = [], 0
 
     def drain():
         while not vad.empty():
@@ -453,7 +484,8 @@ def transcribe(job):
                 raise Stopped()
             seg = vad.front
             # a little sound before and after what was detected, so the first and last words are whole
-            a, b = max(0, seg.start - 4000), min(len(samples), seg.start + len(seg.samples) + 3200)
+            at = skip + seg.start
+            a, b = max(0, at - 4000), min(len(samples), at + len(seg.samples) + 3200)
             start = a / 16000
             stream = recognizer.create_stream()
             stream.accept_waveform(16000, samples[a:b])
@@ -461,9 +493,14 @@ def transcribe(job):
             text = stream.result.text.strip()
             if text:
                 segments.append({"start": round(start, 2), "end": round(b / 16000, 2), "text": text})
+            if kept:
+                beside = kept.with_suffix(".new")
+                beside.parent.mkdir(parents=True, exist_ok=True)
+                beside.write_text(json.dumps({"segments": segments, "at": at + len(seg.samples)}, ensure_ascii=False), encoding="utf-8")
+                beside.replace(kept)
             vad.pop()
             say(progress=min(0.99, start / total), text=f"Transcribing: {int(start)} of {int(total)} seconds")
-    for i in range(0, len(samples), window):
+    for i in range(skip, len(samples), window):
         vad.accept_waveform(samples[i:i + window])
         drain()
     vad.flush()
