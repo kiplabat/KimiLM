@@ -18,7 +18,13 @@ What happens now
   Kept                The plan and the parts lie in the job's folder until the piece is finished. A stop, a failure, a crash
                       or a restart loses at most the part in hand.
   No clock            A program is ended when it does nothing for a quarter of an hour, not when it works for long.
-  One at a time       Two pieces at once on one processor take more than twice as long each.
+  Drawn, then decoded  2.74.0: what ace-synth has drawn is kept before it is turned into samples (`--dump`; neural-codec,
+                      which comes with the engine, does the rest, with the same samples bit for bit). On a laptop's own
+                      chip the drawing works and the decoding is what its driver resets: ggml's Vulkan code cuts its work
+                      by the size of matrix products, and the decoder has hardly any, so it is handed over in lumps too
+                      long for the driver. So the chip draws, the processor decodes, and no drawing is lost.
+  Two at once         On the chip and on the processor (sound_pool.py, Places). Both share one computer's heat and memory,
+                      so whether drawing on both pays is measured while it happens (`together`).
 
 A song with words is drawn in one go unless parts are asked for: the words of a part are not known."""
 import hashlib
@@ -98,6 +104,53 @@ def signature_of(text):
 
 def codes_of(plan):
     return [c for c in str(plan.get("audio_codes") or "").split(",") if c.strip()]
+
+
+# --------------------------------------------------------------------- two pieces at once
+PAYS = 1.1                # two drawings at once must do this many times the work of the chip alone
+AGAIN = 7 * 86400         # seconds after which a computer where it did not pay is tried again
+
+
+class Beside(Exception):
+    """Drawing this piece beside the other one costs more than it brings."""
+
+
+class Drawn(Exception):
+    """The drawing is on the disk; the program that drew it is not needed any more."""
+
+
+def middle(values):
+    values = sorted(values)
+    return values[len(values) // 2] if values else None
+
+
+def together(chip, mine, usual=None, other=None):
+    """How many times the work of the chip alone both do now. `chip` and `mine` are steps [(began, ended, seconds of
+    work for a second of music, what other music was made meanwhile: Pool.company)], `usual` what a step on the chip takes
+    when none was seen alone, `other` what one of this piece would take there when its model is another. None while too little is known: two steps of the one and three of the other."""
+    # (the latest, because heat changes the pace; and when the chip was never seen alone, its pace beside a plan)
+    alone = middle([s[2] for s in chip if not s[3]][-12:]) or usual or middle([s[2] for s in chip if s[3] == 2][-12:])
+    joined = mine[0][0] if mine else 0
+    both = [s[2] for s in chip if s[3] == 1 and s[0] >= joined]
+    if not alone or len(both) < 2 or len(mine) < 3:
+        return None
+    return round(alone / middle(both[-6:]) + (other or alone) / middle([s[2] for s in mine[-6:]]), 2)
+
+
+def latent(dump, dest):
+    """The drawing ace-synth wrote with --dump (how many dimensions, their sizes, then 64 floats a frame) as the file
+    neural-codec reads (only the floats). False when it is not whole."""
+    try:
+        data = Path(dump).read_bytes()
+    except OSError:
+        return False
+    head = [int.from_bytes(data[i:i + 4], "little") for i in (0, 4, 8)]
+    if head[0] != 2 or head[2] != 64 or head[1] < 1 or len(data) != 12 + head[1] * 256:
+        return False
+    beside = Path(dest).with_name(Path(dest).name + ".new")
+    beside.write_bytes(data[12:])
+    beside.replace(dest)
+    return True
 
 
 # --------------------------------------------------------------------- how fast this computer is

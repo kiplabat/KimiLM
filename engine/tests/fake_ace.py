@@ -6,6 +6,10 @@ write (request.json → request0.json → request00.mp3) and report on stderr in
 2.73.0: a caption with "long piece" is planned in full (five codes a second) and drawn as long as its codes are; the file
 `stumble` in the models' folder makes the drawing of a second part fail; every drawing is one line of `drawn.log` there.
 
+2.74.0: `fake_ace.py codec …` is neural-codec; --dump writes the drawing the way the real program does (debug.h). "weak
+decoder" in the caption: the graphics chip draws and dies when it decodes. `pace.json` in the models' folder gives the
+seconds of a step on the chip and on the processor, and how many times longer they are while another piece is drawn.
+
 A caption containing "explode" fails in the planner; one containing "silent" fails in the renderer."""
 import json
 import math
@@ -18,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 OPTIONS = {"lm": {"--models": 1, "--request": 1, "--max-seq": 1, "--no-fsm": 0, "--no-fa": 0, "--no-batch-cfg": 0, "--clamp-fp16": 0},
            "synth": {"--models": 1, "--request": 1, "--adapters": 1, "--src-audio": 1, "--ref-audio": 1, "--vae-chunk": 1,
-                     "--vae-overlap": 1, "--no-fa": 0, "--no-batch-cfg": 0, "--clamp-fp16": 0}}
+                     "--vae-overlap": 1, "--dump": 1, "--no-fa": 0, "--no-batch-cfg": 0, "--clamp-fp16": 0}}
 
 
 def fatal(tag, text):
@@ -26,7 +30,35 @@ def fatal(tag, text):
     sys.exit(1)
 
 
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def codec(args):
+    assert "--decode" in args
+    args = [a for a in args if a != "--decode"]
+    got = dict(zip(args[::2], args[1::2]))
+    assert set(got) == {"--vae", "-i", "-o", "--vae-chunk", "--vae-overlap"} and Path(got["--vae"]).is_file(), got
+    import numpy as np
+    from kimilm.sound import write_audio
+    data = np.fromfile(got["-i"], "<f4")
+    assert len(data) % 64 == 0 and len(data)
+    sys.stderr.write("[VAE] Backend: CPU\n")
+    t = np.arange(len(data) // 64 * 1920) / 48000
+    tone = (0.3 * np.sin(2 * math.pi * 220 * t)).astype("float32")
+    write_audio(got["-o"], np.stack([tone, tone], axis=1), 48000)
+    with open(Path(got["--vae"]).parent / "decoded.log", "a") as f:
+        f.write(json.dumps({"drawing": Path(got["-i"]).name, "cpu": os.environ.get("GGML_BACKEND") == "CPU"}) + "\n")
+    return 0
+
+
 def main(argv):
+    if argv[0] == "codec":
+        return codec(argv[1:])
     tool, args, got, i = argv[0], argv[1:], {}, 0
     tag = "Ace-LM" if tool == "lm" else "Ace-Synth"
     while i < len(args):
@@ -107,8 +139,31 @@ def main(argv):
     many = len(req["audio_codes"].split(",")) / 5
     t = np.arange(int(48000 * (many if many > 20 else min(seconds, 20)))) / 48000
     tone = (0.3 * np.sin(2 * math.pi * 220 * t)).astype("float32")
-    for step in range(1, int(req.get("inference_steps") or 8) + 1):
-        sys.stderr.write(f"[DiT] step {step}/{req.get('inference_steps') or 8}\n")
+    cpu = os.environ.get("GGML_BACKEND") == "CPU"
+    pace = json.loads((models / "pace.json").read_text()) if (models / "pace.json").exists() else None
+    mark = models / f"busy-{os.getpid()}"
+    mark.touch()
+    try:
+        sys.stderr.write("[DiT] Graph: 1937 nodes\n")
+        for step in range(1, int(req.get("inference_steps") or 8) + 1):
+            time.sleep(pace["cpu" if cpu else "chip"] * (pace["crowded"] if sum(alive(p.name[5:]) for p in models.glob("busy-*")) > 1 else 1) if pace else 0.02)
+            if "--dump" in got:
+                (Path(got["--dump"]) / f"dit_step{step - 1}_vt.bin").write_bytes(b"0" * 99)
+            sys.stderr.write(f"[DiT] Step {step}/{req.get('inference_steps') or 8} t=0.5\n")
+            sys.stderr.flush()
+    finally:
+        mark.unlink()
+    sys.stderr.write("[DiT-Generate] Total: 1.0 ms (1.0 ms/sample)\n")
+    if "--dump" in got:
+        frames = len(tone) // 1920
+        (Path(got["--dump"]) / "dit_output.bin").write_bytes(np.array([2, frames, 64], "<i4").tobytes() + np.zeros(frames * 64, "<f4").tobytes())
+        sys.stderr.write(f"[Debug] dit_output: [{frames}, 64] first4: 0.0 0.0 0.0 0.0\n")
+        sys.stderr.flush()
+    time.sleep(0.5 if "weak decoder" in req["caption"] and not cpu else 0.05)
+    if "weak decoder" in req["caption"] and not cpu:
+        sys.stderr.write("[VAE] Backend: Vulkan0\nterminate called after throwing an instance of 'vk::DeviceLostError'\n  what():  vk::Queue::submit: ErrorDeviceLost\n")
+        sys.stderr.flush()
+        os._exit(134)
     for one in [str(path), *got.get("more", [])]:
         write_audio(one[: -len(".json")] + "0" + (".mp3" if fmt == "mp3" else ".wav"), np.stack([tone, tone], axis=1), 48000)
     sys.stderr.write("[VAE] Tiled decode: 2 tiles (chunk=256, overlap=16, stride=224)\n")

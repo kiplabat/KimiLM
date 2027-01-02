@@ -62,6 +62,9 @@ def engine():
             prog = ace / f"ace-{tool}"
             prog.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{TESTS / "fake_ace.py"}" {tool} "$@"\n')
             prog.chmod(0o755)
+    if os.name != "nt":                              # the decoder that comes with them (2.74.0)
+        (ace / "neural-codec").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{TESTS / "fake_ace.py"}" codec "$@"\n')
+        (ace / "neural-codec").chmod(0o755)
     # KimiLM ships no plugin (2.15.0). The plugin the tests exercise (settings, a set-up script, a pipeline
     # harness, a connector) is installed the way a user installs one: a folder in the data folder's plugins.
     import shutil

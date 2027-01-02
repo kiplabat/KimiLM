@@ -5,8 +5,7 @@ Before, one lock let one job through: a song of ten minutes kept a voice note of
   Room      A job says how much memory it needs and starts when that is free. The rest of the memory of jobs that are
             still loading is counted as taken. The first job always starts (a guess about memory must not stop work
             that may well fit), no more than `sound_parallel` run at once (0: chosen from the processor's cores), and
-            music goes one piece at a time: on a graphics chip its memory cannot be counted here, and on the processor
-            several pieces take each other's cores until none of them gets done (2.73.0).
+            music holds a place while it is made (below).
             A small job may pass a large one that waits for memory, for two minutes; then the large one is next.
   Sharing   Speech and transcription run in processes that stay for a moment (sound_worker.py --serve), one per model.
             Everything that asks for the same model at the same time, whether a window, an agent in a chat, a podcast or a video,
@@ -15,7 +14,13 @@ Before, one lock let one job through: a song of ten minutes kept a voice note of
             If such a process dies, each job it was doing is done once more in a process of its own.
   Music     ACE-Step's programs hold one piece at a time (its server works through a queue too), so two different
             pieces are two processes. What it can do together is several versions of one piece: one loading, all
-            versions in one pass (`music(versions=…)`)."""
+            versions in one pass (`music(versions=…)`).
+  Places    2.74.0: a computer has places where music can be made: its graphics chip, and its processor. Each holds one
+            piece, so two pieces go on at once: one is drawn on the chip while the other is planned, and if that turns
+            out faster also drawn, on the processor. The older piece chooses first. The music programs take half of the
+            logical cores (acestep.cpp, backend.h): with two threads a core that is the whole processor, and a second
+            piece there only takes the first one's time; without, it is half of it, and the processor has two places
+            (measured: two at once 1.92 times the work of one)."""
 import asyncio
 import contextlib
 import json
@@ -29,6 +34,17 @@ from .hardware import keep_fast
 
 AGING = 120           # seconds a job waits before nothing may pass it any more
 SLACK = 700 * 2**20   # memory that stays free for everything else
+
+
+CHIP, PROCESSOR = "graphics chip", "processor"
+
+
+def places_of_processor():
+    """How many pieces of music the processor takes at once without one slowing the other down."""
+    import psutil
+    fake = os.environ.get("KIMILM_TEST_CPU")                  # tests only: "6x12" = 6 cores, 12 threads
+    cores, logical = map(int, fake.split("x")) if fake else (psutil.cpu_count(logical=False), psutil.cpu_count() or 1)
+    return max(1, min(3, (cores or logical) // max(1, logical // 2)))
 
 
 def folder_bytes(path, pattern="*"):
@@ -133,6 +149,10 @@ class Pool:
         self.running, self.queue, self.workers = {}, [], {}
         self.changed = asyncio.Event()
         self._sweep = None
+        self.size = {CHIP: 1, PROCESSOR: places_of_processor()}
+        self.drawing = {}             # place -> the latest steps of the piece drawn there (tunes.together)
+        self.drawing_model = {}       # place -> the model that draws there
+        self.drawn_now = 0            # how many pieces are being drawn at this moment
 
     # ------------------------------------------------------------------ room
     def most(self):
@@ -165,9 +185,10 @@ class Pool:
             return True
         if len(others) >= self.most():
             return False
-        if job["alone"] and any(r["alone"] == job["alone"] for r in others):
-            return False                                   # two pieces on one graphics chip
-        ahead = self.queue[: self.queue.index(job)] if job in self.queue else []
+        if not self.turn(job):
+            return False
+        # (one that waits for its turn and not for memory holds nobody up)
+        ahead = [q for q in self.queue[: self.queue.index(job)] if self.turn(q)] if job in self.queue else []
         if any(time.monotonic() - q["since"] > AGING for q in ahead):
             return False
         # a model that is loaded, or being loaded by another job, is not loaded again
@@ -175,25 +196,38 @@ class Pool:
             return True
         return job["need"] + SLACK <= self.free()
 
+    def turn(self, job):
+        """Is the place this job needs free, and nobody before it in line?"""
+        name = job["alone"]
+        return not name or (sum(r["alone"] == name for r in self.running.values() if r is not job) < self.size.get(name, 1)
+                            and not any(q["alone"] == name and q is not job and q.get("rank", 0) < job.get("rank", 0) for q in self.queue))
+
+    def busy(self, name):
+        """Is a place taken, or is somebody waiting for it?"""
+        return sum(r["alone"] == name for r in self.running.values()) >= self.size.get(name, 1) or any(q["alone"] == name for q in self.queue)
+
     @contextlib.asynccontextmanager
-    async def room(self, need, status, *, key=None, alone=None, what="audio"):
-        """Wait until there is room for this job, then hold it. `alone`: jobs with the same word here never run
-        together (music on the graphics chip). Yields the entry; the caller adds its processes to entry["pids"]."""
+    async def room(self, need, status, *, key=None, alone=None, what="audio", rank=None):
+        """Wait until there is room for this job, then hold it. `alone`: the place it needs; only as many jobs as the
+        place holds (`size`, else one) have it at a time, those with the lowest `rank` first. Yields the entry; the
+        caller adds its processes to entry["pids"]."""
         job = {"need": int(need), "key": key, "alone": alone, "since": time.monotonic(), "pids": [], "what": what}
+        job["rank"] = job["since"] if rank is None else rank
         self.queue.append(job)
         try:
-            told = False
+            told = None
             while True:
                 self.changed.clear()
                 if self.may_start(job):
                     break
-                if not told:
-                    told = True
-                    n = len(self.running)
-                    status(f"Waiting: {n} other audio job{'s' if n != 1 else ''} "
-                           + ("fill the places for work at the same time (Audio → Voices & models)…" if n >= self.most() else
-                              "use the memory this one needs…" if not alone or not any(r["alone"] == alone for r in self.running.values()) else
-                              f"use the {alone}. Two at once would take longer than one after the other…"))
+                # ("Waiting for" at the start: the window then shows "waiting its turn" and not "no sign of life")
+                say = (f"Waiting for one of the {self.most()} audio jobs at work to end (Audio → Voices & models → At the same time)…"
+                       if len(self.running) >= self.most() else
+                       f"Waiting for the {alone}: another piece of music is being made there, and two at once would take longer than one after the other…"
+                       if not self.turn(job) else "Waiting for memory: other audio work uses the memory this one needs…")
+                if say != told:
+                    told = say
+                    status(say)
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self.changed.wait(), 2)
             self.running[id(job)] = job
@@ -204,6 +238,13 @@ class Pool:
         finally:
             self.running.pop(id(job), None)
             self.changed.set()
+
+    def company(self):
+        """What else goes on while a piece is drawn: 0 no other music, 1 another drawing, 2 a plan or a decoder."""
+        return 1 if self.drawn_now > 1 else 2 if sum(r["what"] == "music" for r in self.running.values()) > 1 else 0
+
+    def places(self, need, status):
+        return Places(self, need, status)
 
     # ------------------------------------------------------------------ sharing
     def command(self, *args):
@@ -282,3 +323,36 @@ class Pool:
         """For the window: what runs, what waits, what is loaded."""
         return {"running": len(self.running), "waiting": len(self.queue), "most": self.most(), "chosen": int(self.db.setting("sound_parallel", 0) or 0),
                 "keep_seconds": self.keep(), "loaded": [{"models": [Path(p).name for p in k], "jobs": len(w.waiting)} for k, w in self.workers.items() if w.alive]}
+
+
+class Places:
+    """Where one piece of music is being made. It holds one place at a time and may move between its programs:
+    `await take(CHIP)` gives back the other one first."""
+    def __init__(self, pool, need, status):
+        self.pool, self.need, self.status = pool, need, status
+        self.rank, self.held, self.room, self.entry, self.waited = time.monotonic(), None, None, None, 0.0
+
+    def could(self, name):
+        """Would this piece get that place at once?"""
+        return self.held == name or not self.pool.busy(name)
+
+    async def take(self, name):
+        older = any(q["alone"] == name and q["rank"] < self.rank for q in self.pool.queue)
+        if self.held == name and not older:
+            return
+        await self.leave()
+        began, room = time.monotonic(), self.pool.room(self.need, self.status, alone=name, what="music", rank=self.rank)
+        self.entry = await room.__aenter__()
+        self.room, self.held = room, name
+        self.waited += time.monotonic() - began
+
+    async def leave(self):
+        room, self.room, self.held, self.entry = self.room, None, None, None
+        if room:
+            await room.__aexit__(None, None, None)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.leave()
