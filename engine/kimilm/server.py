@@ -1259,6 +1259,21 @@ def create_app(data_dir=None, resources_dir=None, token=None):
         A().sound.stop_job(job_id)
         return {"ok": True}
 
+    # 2.73.0: pause, continue and forget, as for pictures and video
+    @api.post("/api/sound/jobs/{job_id}/{action}")
+    async def sound_job_action(job_id: str, action: str):
+        return media_job_action(A().sound, job_id, action)
+
+    @api.get("/api/sound/music-time")
+    async def sound_music_time(model: str = "", seconds: float = 30, versions: int = 1, quick: int = 0):
+        """How long a piece will take here, from what earlier ones took; null before the first."""
+        return await asyncio.to_thread(A().sound.music_time, model, seconds, versions, bool(quick))
+
+    @api.get("/api/sound/voices/{voice_id}/preview")
+    async def sound_voice_preview(voice_id: str):
+        """A few words in a voice, to know what one chooses; with what the mouth does, for its face."""
+        return await A().sound.preview(voice_id)
+
     @api.post("/api/sound/music-engine")
     async def sound_music_engine(request: Request):
         """Install the music programs from KimiLM's own release, or point at a folder that holds them."""
@@ -1272,7 +1287,12 @@ def create_app(data_dir=None, resources_dir=None, token=None):
             a.db.set_setting("music_device", data["device"])
             a.db.set_setting("music_gpu_lost", {})
         elif "timeout_minutes" in data:
-            a.db.set_setting("music_timeout_minutes", max(5, min(720, int(data["timeout_minutes"] or 90))))
+            n = int(data["timeout_minutes"] or 0)             # 2.73.0: 0 takes the limit away
+            a.db.set_setting("music_limit_minutes", max(5, min(2880, n)) if n > 0 else 0)
+        elif "parts" in data:
+            if data["parts"] not in ("auto", "always", "never"):
+                raise ValueError("Choose auto, always or never")
+            a.db.set_setting("music_parts", data["parts"])
         elif not getattr(a.sound, "engine_installing", None):
             a.jobs.follow("install", "Install the music engine", a.sound.install_music_engine(),
                           lambda: getattr(a.sound, "engine_last", None) or {},

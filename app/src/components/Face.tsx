@@ -6,6 +6,7 @@ import { Face } from "../../../engine/kimilm/faces/face.js";
 import { api, TOKEN } from "../api";
 import { useApp, useEvent } from "../store";
 import { Button, Field, Modal, Progress, Toggle } from "./ui";
+import { hushPreview, usePreview, VoicePlay } from "./Preview";
 
 const get = (url: string) => fetch(url, { headers: { Authorization: `Bearer ${TOKEN}` } }).then((r) => { if (!r.ok) throw new Error("The face could not be read"); return r.arrayBuffer(); });
 export const facePicture = (id: string) => `/api/faces/${id}.webp?token=${encodeURIComponent(TOKEN)}`;
@@ -40,7 +41,7 @@ export function KimiFace({ id, phase, bind, className }: { id: string; phase: st
 
 /** Beside the bar while you talk; large when you want to sit across from it. */
 export function TalkFace({ t, words }: { t: any; words: string }) {
-  const [large, setLarge] = useState(false);
+  const large = t.large, setLarge = t.setLarge;            // 2.73.0: "Face to face" on Audio → Talk opens it large at once
   useEffect(() => {
     if (!large) return;
     const k = (e: KeyboardEvent) => e.key === "Escape" && setLarge(false);
@@ -61,23 +62,41 @@ export function TalkFace({ t, words }: { t: any; words: string }) {
   </div>;
 }
 
-/** Audio → Talk: a face or not, and which one for this voice */
+/** Audio → Talk: who one talks with: the voice, its face, and a few words of both before choosing (2.73.0) */
 export function FaceSetup({ t }: { t: any }) {
   const { toast, refreshBoot } = useApp();
   const [s, setS] = useState<any>(null);
+  const [look, setLook] = useState<any>(null);          // {face, voice}: what is being tried, not chosen yet
+  const live = useRef<any>(null), playing = usePreview();
   const load = () => api.get("/faces").then(setS).catch(() => {});
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); return hushPreview; }, []);
   useEvent((e) => { if (e.kind === "sound_changed" || e.kind === "settings_changed") load(); });
+  useEffect(() => { if (!playing) setLook(null); }, [playing]);
   if (!s) return null;
   const pick = (id: string) => api.put("/faces", { voice: s.voice.id, face: id }).then((r) => { setS(r); t.load(); }).catch((e) => toast(e.message, "error"));
-  return <div className="card stack-s wide"><h3>Kimi's face</h3>
-    <Toggle checked={s.on} onChange={(x: boolean) => api.put("/settings", { voice_face: x }).then(() => { refreshBoot(); t.load(); load(); }).catch((e) => toast(e.message, "error"))} label="Show a face while we talk" />
+  const speak = (v: any) => api.put("/sound/settings", { voice: v.id }).then(() => { load(); t.load(); }).catch((e) => toast(e.message, "error"));
+  // the sample begins when the face it belongs to is there: a face just opened is given the words late, and catches up
+  const mouth = new Proxy({}, { get: (_x, k) => (...a: any[]) => { const go = (n: number) => { const f = live.current; if (f) f[k as string]?.(...a); else if (n) setTimeout(() => go(n - 1), 80); }; go(12); } });
+  const shown = look?.face || s.face, asleep = ["off", "asleep"].includes(t.phase);
+  return <div className="card stack-s wide"><h3>Who you talk with</h3>
     <div className="face-setup">
-      <KimiFace id={s.face} phase="listening" />
+      <div className="stack-s"><KimiFace id={shown} phase={playing && !playing.endsWith("…") ? "speaking" : "listening"} bind={(f) => { live.current = f; }} />
+        {s.voice && <div className="row gap-s"><VoicePlay id="now" voice={look?.voice || s.voice.id} name={s.voice.name} mouth={mouth} /><span className="small"><b>{s.voice.name}</b></span></div>}</div>
       <div className="grow stack-s">
-        <p className="small muted">{s.voice ? <>Every voice has a face of its own. This one speaks with the voice <b>{s.voice.name}</b>; choose another if you like.</> : "Get a voice first; every voice has a face of its own."} The lips are timed to each sound of the speech. All of it is drawn on this computer.</p>
-        <div className="face-grid">{s.faces.map((f: any, i: number) => <button key={f.id} className={f.id === s.face ? "on" : ""} disabled={!s.voice} onClick={() => pick(f.id)} aria-pressed={f.id === s.face} title={`Face ${i + 1}, a ${f.gender}`}><img src={facePicture(f.id)} alt={`Face ${i + 1}, a ${f.gender}`} loading="lazy" /></button>)}</div>
-        <p className="small muted">These people do not exist. They are characters of Microsoft's Rocketbox library (MIT licence).</p>
+        <div className="row gap-m wrap">
+          <Button kind="primary" icon={<Maximize2 size={14} />} disabled={!t.status?.ready || !asleep} onClick={t.faceToFace}>Talk face to face</Button>
+          <Toggle checked={s.on} onChange={(x: boolean) => api.put("/settings", { voice_face: x }).then(() => { refreshBoot(); t.load(); load(); }).catch((e) => toast(e.message, "error"))} label="Show a face while we talk" /></div>
+        <div className="field-label">Voices</div>
+        {!s.voices.length && <p className="small muted">Get a voice first (Voices & models); every voice has a face of its own.</p>}
+        <div className="voice-grid">{s.voices.map((v: any) => <div key={v.id} className={`voice-card${v.id === s.voice?.id ? " on" : ""}`}>
+          <button type="button" className="voice-pick" aria-pressed={v.id === s.voice?.id} onClick={() => speak(v)} title={`Talk with ${v.name}`}>
+            <img src={facePicture(v.face)} alt="" loading="lazy" /><span className="grow ellipsis"><b>{v.name}</b><br /><span className="small muted">{v.language}</span></span></button>
+          <VoicePlay id={`v:${v.id}`} voice={v.id} name={v.name} mouth={mouth} before={() => setLook({ face: v.face, voice: v.id })} /></div>)}</div>
+        <div className="field-label">{s.voice ? `The face of ${s.voice.name}` : "Faces"}</div>
+        <div className="face-grid">{s.faces.map((f: any, i: number) => { const name = `Face ${i + 1}, a ${f.gender}`; return <div key={f.id} className="face-pick">
+          <button type="button" className={f.id === s.face ? "on" : ""} disabled={!s.voice} onClick={() => pick(f.id)} aria-pressed={f.id === s.face} title={`Choose ${name}`}><img src={facePicture(f.id)} alt={name} loading="lazy" /></button>
+          {s.voice && <VoicePlay id={`f:${f.id}`} voice={s.voice.id} name={`${s.voice.name} with ${name.toLowerCase()}`} mouth={mouth} before={() => setLook({ face: f.id, voice: s.voice.id })} />}</div>; })}</div>
+        <p className="small muted">The play buttons let a voice or a face say a few words before you choose it. The lips are timed to each sound, and all of it is drawn on this computer. These people do not exist: they are characters of Microsoft's Rocketbox library (MIT licence).</p>
       </div></div></div>;
 }
 

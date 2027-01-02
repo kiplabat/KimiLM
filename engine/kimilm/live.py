@@ -44,7 +44,7 @@ DEFAULTS = {"voice_wake": False, "voice_follow_seconds": 12, "voice_interrupt": 
             # keep how a request was done; where the user last asked the weather for
             "voice_reads_computer": True, "voice_confirm_physical": False, "voice_strict": True, "voice_remember_moves": True, "voice_place": "",
             "voice_only_known": False,
-            "voice_face": False, "voice_faces": {}}           # 2.66.0: talk face to face; a face chosen for a voice, by its id
+            "voice_face": True, "voice_faces": {}}           # 2.66.0: talk face to face; a face chosen for a voice, by its id
                                # 2.65.0: answer only the voices Kimi was asked to remember
 PHRASES = {
     "yes": ["Yes?", "I'm listening.", "Hi, go ahead."],

@@ -11,6 +11,7 @@ from .db import DB, new_id, now, after
 from .embed import Embedder, Reranker
 from .events import EventBus
 from .forecast import Forecaster
+from .hardware import keep_fast
 from .harness import Harnesses
 from .images import Images
 from .jobs import Jobs
@@ -120,7 +121,12 @@ DEFAULT_SETTINGS = {
     # image_timeout_minutes: one request on this computer is stopped after this long
     "image_compute": "auto", "image_timeout_minutes": 60,
     # 2.13.0: music on this computer. music_engine_dir: a folder with ace-lm and ace-synth, if the user has one
-    "music_engine_dir": "", "music_timeout_minutes": 90,
+    "music_engine_dir": "",
+    # 2.73.0: music_limit_minutes: a piece is stopped after this much work (0: never while it gets further; before, 90 was
+    # the rule and long pieces never got finished); music_parts: auto | always | never, whether a piece is drawn in parts;
+    # media_auto_continue: sound, pictures and video the app was closed under go on by themselves at the next start
+    # media_step_reuse: pictures and clips of 12 steps and more let the engine reuse steps that change next to nothing
+    "media_step_reuse": True, "music_limit_minutes": 0, "music_parts": "auto", "media_auto_continue": True,
     # 2.14.0: video. video_online: Google's video model may be used (it costs money); video_clip_cost: what a clip
     # is counted as against the online budget (KimiLM does not know the provider's price); video_timeout_minutes:
     # a clip made by a model on this computer is stopped after this long
@@ -337,6 +343,8 @@ class App:
         except Exception as exc:                                        # noqa: BLE001 — never stops the start
             self.log(f"apps: the examples could not be added: {exc}")
         self.log(f"engine started; data {self.paths.data}; secrets backend {self.secrets.backend}")
+        await asyncio.to_thread(keep_fast, os.getpid())                    # films are encoded in this process
+        self._bg.append(asyncio.create_task(self._continue_media()))
         # runs that were going when the app closed or crashed can be continued (2.7.0)
         cut = self.db.all("SELECT id, chat_id, resumes, kind FROM runs WHERE status='running'")
         for row in cut:
@@ -347,6 +355,19 @@ class App:
                                     else self.db.setting("resume_runs", "ask") == "auto")]
         if again:
             self._bg.append(asyncio.create_task(self._resume_cut_runs(again)))
+
+    async def _continue_media(self):
+        """2.73.0: sound, pictures and video that were being made when the app or the computer went away go on."""
+        waiting = [(w, i) for w in (self.sound, self.images, self.video) for i in w.work.cut_off()]
+        if not waiting or not self.db.setting("media_auto_continue", True):
+            return
+        await asyncio.sleep(float(self.db.setting("resume_delay_seconds", 20)))
+        for window, job_id in waiting:
+            try:
+                if (window.work.jobs.get(job_id) or {}).get("state") == "interrupted":
+                    window.continue_job(job_id)
+            except Exception as exc:                       # noqa: BLE001 — its button is still there
+                self.log(f"continuing {job_id}: {type(exc).__name__}: {exc}")
 
     async def _resume_cut_runs(self, rows):
         await asyncio.sleep(float(self.db.setting("resume_delay_seconds", 20)))

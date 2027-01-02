@@ -5,7 +5,8 @@ Before, one lock let one job through: a song of ten minutes kept a voice note of
   Room      A job says how much memory it needs and starts when that is free. The rest of the memory of jobs that are
             still loading is counted as taken. The first job always starts (a guess about memory must not stop work
             that may well fit), no more than `sound_parallel` run at once (0: chosen from the processor's cores), and
-            music on a graphics chip goes one piece at a time, because its memory cannot be counted here.
+            music goes one piece at a time: on a graphics chip its memory cannot be counted here, and on the processor
+            several pieces take each other's cores until none of them gets done (2.73.0).
             A small job may pass a large one that waits for memory, for two minutes; then the large one is next.
   Sharing   Speech and transcription run in processes that stay for a moment (sound_worker.py --serve), one per model.
             Everything that asks for the same model at the same time, whether a window, an agent in a chat, a podcast or a video,
@@ -24,6 +25,7 @@ import time
 from pathlib import Path
 
 from .db import new_id
+from .hardware import keep_fast
 
 AGING = 120           # seconds a job waits before nothing may pass it any more
 SLACK = 700 * 2**20   # memory that stays free for everything else
@@ -62,6 +64,7 @@ class Worker:
             # one line of an answer can be long: every segment of an hour's transcript
             self.proc = await asyncio.create_subprocess_exec(*cmd, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                                                              stderr=asyncio.subprocess.PIPE, limit=2**26, creationflags=0x08000000 if os.name == "nt" else 0)
+            keep_fast(self.proc.pid)
             self.reader = asyncio.ensure_future(self.read(self.proc))
             asyncio.ensure_future(self.listen(self.proc))
 
@@ -189,7 +192,8 @@ class Pool:
                     n = len(self.running)
                     status(f"Waiting: {n} other audio job{'s' if n != 1 else ''} "
                            + ("fill the places for work at the same time (Audio → Voices & models)…" if n >= self.most() else
-                              "use the memory this one needs…" if not alone else "use the graphics chip…"))
+                              "use the memory this one needs…" if not alone or not any(r["alone"] == alone for r in self.running.values()) else
+                              f"use the {alone}. Two at once would take longer than one after the other…"))
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self.changed.wait(), 2)
             self.running[id(job)] = job

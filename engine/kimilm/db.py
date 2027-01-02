@@ -105,6 +105,10 @@ CREATE TABLE IF NOT EXISTS model_calls (
   online INTEGER DEFAULT 0, chat_id TEXT, job_id TEXT, purpose TEXT, harness TEXT, read_tokens INTEGER DEFAULT 0,
   cached_tokens INTEGER DEFAULT 0, written_tokens INTEGER DEFAULT 0, read_ms REAL DEFAULT 0, write_ms REAL DEFAULT 0,
   total_ms REAL DEFAULT 0, cost REAL DEFAULT 0, status TEXT DEFAULT 'ok', error TEXT, calls INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS media_calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, day TEXT, what TEXT, model TEXT, online INTEGER DEFAULT 0, amount REAL DEFAULT 0,
+  pieces INTEGER DEFAULT 1, worked REAL DEFAULT 0, cost REAL DEFAULT 0, status TEXT DEFAULT 'ok', error TEXT, chat_id TEXT, job_id TEXT);
+CREATE INDEX IF NOT EXISTS media_calls_ts ON media_calls(ts);
 CREATE TABLE IF NOT EXISTS work_energy (
   job_id TEXT PRIMARY KEY, kind TEXT, title TEXT, chat_id TEXT, status TEXT, ts REAL, day TEXT, seconds REAL, net_j REAL,
   model_j REAL, gross_j REAL, whole_j REAL, whole_scope TEXT, source TEXT, scope TEXT, samples INTEGER, temp_start REAL,

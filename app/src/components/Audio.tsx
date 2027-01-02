@@ -100,7 +100,7 @@ export function soundJob(body: any): Promise<any> {
   return new Promise(async (resolve, reject) => {
     let id = "";
     const off = onEvent((e) => {
-      if (e.kind !== "sound_job" || e.id !== id || e.state === "running") return;
+      if (e.kind !== "sound_job" || e.id !== id || e.state === "running" || e.state === "paused") return;
       off();
       if (e.state === "done") resolve(e.result); else reject(new Error(e.error || "Stopped"));
     });

@@ -40,7 +40,7 @@ class Faces:
         self.app, self.db, self.films, self.reader = app, app.db, {}, None
 
     # ---------------------------------------------------------------- which face
-    def of(self, voice):
+    def of(self, voice, voices=None):
         """The face of a voice (a row of sound.voices())."""
         if not voice:
             return FACES[0]["id"]
@@ -49,15 +49,17 @@ class Faces:
             return chosen
         gender = voice.get("gender") if voice.get("gender") in ("woman", "man") else "woman"
         mine = [f["id"] for f in FACES if f["gender"] == gender]
-        family = [v["id"] for v in self.app.sound.voices() if (v.get("gender") or "woman") == gender and v["model"] == voice["model"]]
+        family = [v["id"] for v in (voices or self.app.sound.voices()) if (v.get("gender") or "woman") == gender and v["model"] == voice["model"]]
         family.sort(key=lambda v: not v.endswith(":af_heart"))            # the usual voice has the first face
         # the voices people hear first (English ones are listed first) each have their own; far down the list faces come again
         return mine[(family.index(voice["id"]) if voice["id"] in family else 0) % len(mine)]
 
     def status(self):
-        voice = self.app.live.voice()
+        voice, voices = self.app.live.voice(), self.app.sound.voices()
         return {"on": bool(self.app.live.set("voice_face")), "faces": [{"id": f["id"], "gender": f["gender"]} for f in FACES],
-                "voice": voice and {"id": voice["id"], "name": voice["name"]}, "face": self.of(voice)}
+                "voice": voice and {"id": voice["id"], "name": voice["name"]}, "face": self.of(voice),
+                "voices": [{"id": v["id"], "name": v["name"], "language": v["language"] if v["kind"] == "local" else v["model_name"] if v["kind"] == "online" else "your recording",
+                            "face": self.of(v, voices)} for v in voices if v["ready"]]}
 
     def choose(self, voice_id, face_id):
         if face_id and face_id not in IDS:

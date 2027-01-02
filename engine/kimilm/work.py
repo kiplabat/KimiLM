@@ -10,7 +10,7 @@ pay for the finished part again (continue).
             between its parts. Time spent paused does not count against a time limit. A pause that lasts longer
             than `pause_stop_minutes` turns into a stop, because a frozen image engine still holds gigabytes
             of memory; what was finished is kept and the job can be continued.
-  Works     the jobs of a media window (Images, Video), kept in table `media_work` with what was asked and how
+  Works     the jobs of a media window (Images, Video, and since 2.73.0 Audio), kept in table `media_work` with what was asked and how
             far it got. They outlive the app: a job that was running when the app closed comes back as "cut
             off", and one that was stopped, cut off or failed can be continued. Continuing does only what is
             missing: the pictures that were not made yet, with the seeds they would have had; the scenes of a
@@ -30,6 +30,7 @@ import time
 import psutil
 
 from .db import new_id, now
+from .hardware import keep_fast
 
 OPEN = ("stopped", "interrupted", "failed")       # states a job can be continued from
 
@@ -82,6 +83,7 @@ class Control:
             self.pids[proc.pid] = psutil.Process(proc.pid).create_time()
         except psutil.Error:
             self.pids[proc.pid] = 0
+        keep_fast(proc.pid)        # 2.73.0: Windows slows a program without a window down while the app is not looked at
         if self.paused:
             self._freeze([proc.pid], True)
         self.tell()
@@ -144,7 +146,8 @@ def end_leftover(programs):
 
 async def watch(proc, reading, limit, ctl):
     """Follow a program the work started until it ends: `reading` is the coroutine that reads what it prints.
-    Raises asyncio.TimeoutError when it has worked (not counting pauses) longer than `limit` seconds. Whatever
+    Raises asyncio.TimeoutError when it has worked (not counting pauses) longer than `limit` seconds (a number, or a
+    function that gives it: work that still gets further is not cut off, 2.73.0). Whatever
     ends the wait early (the limit, Stop), the program is ended too. Returns the program's exit code."""
     ctl.attach(proc)
     task = asyncio.ensure_future(reading)
@@ -154,7 +157,7 @@ async def watch(proc, reading, limit, ctl):
             done, _ = await asyncio.wait({task}, timeout=1.0)
             if done:
                 break
-            if time.monotonic() - began - (ctl.paused_for() - idle) > limit:
+            if time.monotonic() - began - (ctl.paused_for() - idle) > (limit() if callable(limit) else limit):
                 raise asyncio.TimeoutError()
         task.result()
         return await proc.wait()
@@ -173,6 +176,25 @@ async def watch(proc, reading, limit, ctl):
         raise
     finally:
         ctl.detach(proc)
+
+
+class Moving:
+    """A time limit for work that reports its steps: the limit holds while nothing is known, and as long as steps keep
+    coming (a step may take four times the usual one) the work goes on past it (2.73.0)."""
+    def __init__(self, limit, ctl):
+        self.limit, self.ctl, self.last, self.pace = limit, ctl, None, 0.0
+        self.began, self.idle = self.now(), 0
+
+    def now(self):
+        return time.monotonic() - self.ctl.paused_for()
+
+    def step(self, pace=0.0):
+        self.last, self.pace = self.now(), max(self.pace, float(pace or 0))
+
+    def __call__(self):
+        if self.last is None:
+            return self.limit
+        return max(self.limit, self.last - self.began + max(1800.0, 4 * self.pace))
 
 
 class Works:
@@ -195,7 +217,7 @@ class Works:
             self.jobs[job["id"]] = job
 
     def new(self, what, title, request, **fields):
-        job = {"id": new_id("img_" if self.kind == "images" else "vid_"), "what": what, "title": str(title)[:200],
+        job = {"id": new_id({"images": "img_", "sound": "snd_"}.get(self.kind, "vid_")), "what": what, "title": str(title)[:200],
                "state": "running", "text": "Starting…", "error": None, "started": now(), "request": request,
                "job_id": None, **fields}
         self.jobs[job["id"]] = job
@@ -286,6 +308,20 @@ class Works:
 
     def list(self, n=8):
         return [self.view(j) for j in list(self.jobs.values())[-n:]]
+
+    def cut_off(self):
+        """2.73.0: the jobs the app was closed under (or the computer went away), to go on by themselves. One that was cut
+        off twice without getting further waits for its button: it may be what brought the computer down."""
+        out = []
+        for job in list(self.jobs.values()):
+            if job["state"] != "interrupted" or not job.get("request") or job["request"].get("preview"):
+                continue
+            made = sum(1 for p in self.folder(job["id"], make=False).rglob("*") if p.is_file()) + len(job.get("images") or [])
+            job["again"] = 1 if made > job.get("made", -1) else job.get("again", 0) + 1
+            job["made"] = made
+            if job["again"] <= 2:
+                out.append(job["id"])
+        return out
 
     def get(self, job_id):
         job = self.jobs.get(job_id)
